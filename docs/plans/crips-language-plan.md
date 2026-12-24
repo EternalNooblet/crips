@@ -6,9 +6,12 @@
 
 ## 0. Implementation status (2026-12-24)
 
-A working v0.2 bootstrap exists (committed baseline `db54356` plus the current
-round of memory/dynamic-dispatch/tooling/stdlib/verification work). It is not a
-complete implementation of the 1.0 goals; the plan below remains the target.
+A working v0.2 bootstrap exists (committed baseline `db54356` plus committed
+work through `769c586`: memory/dynamic-dispatch/tooling/stdlib/verification,
+selfhost expansion, async I/O, direct LLVM subset and registry auth). It is not
+a complete implementation of the 1.0 goals; the plan below remains the target.
+For a fresh session, start with `docs/HANDOFF.md` for the committed baseline,
+verified commands, remaining gaps, blocked gates and working rules.
 
 ### What exists now
 

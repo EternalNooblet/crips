@@ -1,5 +1,9 @@
 # Verification Gates and Current Status
 
+**Fresh-session resume point:** read `docs/HANDOFF.md` first for the committed
+baseline, exact verified counts, remaining plan gaps, blocked external gates and
+working rules. This file remains the detailed verification inventory.
+
 **Snapshot:** 2026-12-24, run from the repository root (`/home/papa/projects/crips`)
 with `compiler/target/debug/crips` (and release build for benchmarks) and Node
 v26.15.0. The outputs below are the latest reruns after integrating the memory,

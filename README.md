@@ -72,7 +72,7 @@ Geomean: **1.12× faster than Blood**, **1.04× faster than Rust**; binaries **1
 - `tests/` — 35 conformance files (127 tests) + 13 compile-fail ownership/type/copy/release cases (`tests/run_tests.sh`), 11 native semantic fixtures (`tests/run_native_tests.sh`), ASan/UBSan/leak audit (`tests/sanitize.sh`), direct LLVM backend tests (`tests/direct_llvm_test.sh`), FFI binding fuzzer (`tests/fuzz/run_ffi_fuzz.sh`), extended UB/fuzz/learnability/LSP/registry HTTP+HTTPS/auth scripts.
 - `selfhost/` — crips-written self-hosted compiler fixed point (`bash selfhost/build.sh`) and notes.
 - `benchmarks/` — identical Rust, Blood and crips workloads plus harness, raw results and `REPORT.md`.
-- `docs/` — language plan (`docs/plans/crips-language-plan.md`), `GUIDE.md`, `CONFORMANCE.md`, `ARCHITECTURE.md`, `SEMANTICS.md`, `LEARNABILITY.md`, `REGISTRY_HOSTING.md`, `VERIFICATION.md`.
+- `docs/` — language plan (`docs/plans/crips-language-plan.md`), fresh-session handoff (`docs/HANDOFF.md`), `GUIDE.md`, `CONFORMANCE.md`, `ARCHITECTURE.md`, `SEMANTICS.md`, `LEARNABILITY.md`, `REGISTRY_HOSTING.md`, `VERIFICATION.md`.
 - `deploy/` — deployment artifacts including `crips-registry.service` systemd unit for HTTPS/token-protected registry hosting.
 
 ## Current limitations (v0.2)
