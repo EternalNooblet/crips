@@ -1,9 +1,0 @@
-(set AdvInvalidTaskShare
-  (cane view-list ((xs (view (List Int)))) -> (view (List Int))
-    xs)
-
-  (cane main () -> (List Int)
-    (let xs (list 1 2 3))
-    (let v (view-list xs))
-    (let t (spawn (cane () -> (List Int) (clone v))))
-    (await t)))

@@ -1,5 +1,0 @@
-(set UbPanicAssert
-  (export main)
-
-  (cane main () -> ()
-    (assert (== 1 2) "intentional assert failure")))

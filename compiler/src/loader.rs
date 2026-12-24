@@ -11,30 +11,6 @@ pub struct LoadedSources {
     pub entry_idx: usize,
 }
 
-fn push_vendor_roots(base: &Path, roots: &mut Vec<PathBuf>) {
-    let vendor = base.join(".crips").join("vendor");
-    if let Ok(rd) = std::fs::read_dir(&vendor) {
-        let mut deps: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|s| s.to_str())
-                    .map(|n| !n.starts_with('.'))
-                    .unwrap_or(false)
-            })
-            .collect();
-        deps.sort();
-        for dep in deps {
-            roots.push(dep.join("lib"));
-            roots.push(dep.join("src"));
-            roots.push(dep.join("sets"));
-            roots.push(dep);
-        }
-    }
-}
-
 pub fn lib_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(home) = std::env::var("CRIPS_HOME") {
@@ -55,7 +31,6 @@ pub fn lib_dirs() -> Vec<PathBuf> {
     if let Ok(cwd) = std::env::current_dir() {
         dirs.push(cwd.join("lib"));
         dirs.push(cwd.join("compiler").join("lib"));
-        push_vendor_roots(&cwd, &mut dirs);
     }
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("lib"));
     dirs
@@ -76,8 +51,7 @@ fn find_set_file(set_name: &str, near: &Path) -> Option<PathBuf> {
         roots.push(dir.join("lib"));
         roots.push(dir.join("sets"));
     }
-    // Walk up from the entry so package-root lib/src/sets and vendored
-    // dependencies (`.crips/vendor/<name>-<version>/lib`) are resolvable.
+    // Walk up from the entry so lib/src/sets near the source are resolvable.
     let mut cur = if near.is_dir() {
         Some(near.to_path_buf())
     } else {
@@ -88,7 +62,6 @@ fn find_set_file(set_name: &str, near: &Path) -> Option<PathBuf> {
         roots.push(dir.join("src"));
         roots.push(dir.join("sets"));
         roots.push(dir.clone());
-        push_vendor_roots(&dir, &mut roots);
         cur = dir.parent().map(|p| p.to_path_buf());
     }
     roots.extend(lib_dirs());

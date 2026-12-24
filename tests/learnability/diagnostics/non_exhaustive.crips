@@ -1,9 +1,0 @@
-(blueprint Color
-  (case Red)
-  (case Green)
-  (case Blue))
-
-(cane color-name ((c (view Color))) -> Text
-  (match c
-    ((Red) "red")
-    ((Green) "green")))

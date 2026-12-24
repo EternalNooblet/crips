@@ -793,7 +793,7 @@ static crips_str* crips_text_split_arr(crips_str s, crips_str sep, size_t* out_n
     return arr;
 }
 
-/* ---- Runtime primitives exposed to crips via FFI/wrapper sets ---- */
+/* ---- Runtime primitives exposed to crips library sets ---- */
 #ifdef CRIPS_USE_CONCURRENCY
 typedef struct {
     pthread_mutex_t mu;

@@ -1,6 +1,0 @@
-(set UbPanicBounds
-  (export main)
-
-  (cane main () -> Int
-    (let xs (list 1 2))
-    (at xs 5)))

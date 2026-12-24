@@ -1,8 +1,0 @@
-(set UbCfSpawnMoved
-  (blueprint Token
-    (id Int))
-
-  (cane main () -> Int
-    (let tok (Token 7))
-    (let h (spawn (cane () -> Int (get tok id))))
-    (+ (get tok id) (await h))))

@@ -84,7 +84,6 @@ check_ok view_origin_demo selfhost/tests/view_origin_demo.crips selfhost/tests/e
 check_ok closure_view_demo selfhost/tests/closure_view_demo.crips selfhost/tests/expected/closure_view_demo.out
 check_ok copy_ownership_demo selfhost/tests/copy_ownership_demo.crips selfhost/tests/expected/copy_ownership_demo.out
 check_ok macros_demo selfhost/tests/macros_demo.crips selfhost/tests/expected/macros_demo.out
-check_ok ffi_demo selfhost/tests/ffi_demo.crips selfhost/tests/expected/ffi_demo.out
 
 check_bad bad_type.crips "type mismatch in binding x"
 check_bad bad_name.crips "unknown variable: missing-variable"

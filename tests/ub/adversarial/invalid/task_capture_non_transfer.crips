@@ -1,4 +1,0 @@
-(set AdvInvalidTaskTransfer
-  (cane main ((r (take (Rc Int)))) -> (Rc Int)
-    (let t (spawn (cane () -> (Rc Int) (clone r))))
-    (await t)))

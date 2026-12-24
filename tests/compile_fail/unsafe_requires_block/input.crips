@@ -1,5 +1,6 @@
 (set CfUnsafeRequired
-  (extern "c" abs ((x Int)) -> Int)
+  (unsafe-cane raw-add ((x Int)) -> Int
+    (+ x 1))
 
   (cane main () -> Int
-    (abs -5)))
+    (raw-add 5)))

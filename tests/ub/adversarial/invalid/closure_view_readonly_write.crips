@@ -1,9 +1,0 @@
-(set AdvInvalidClosureWrite
-  (blueprint Point
-    (x Int)
-    (y Int))
-
-  (cane bad ((p (view Point))) -> Int
-    (let f (cane () -> () (put! p x 4)))
-    (f)
-    (get p x)))

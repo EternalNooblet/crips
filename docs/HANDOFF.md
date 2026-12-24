@@ -1,171 +1,89 @@
 # Fresh-session handoff
 
-**Code state:** commit `769c586` (pushed to `origin/main`)
 **Snapshot date:** 2026-12-24
 **Repository:** `/home/papa/projects/crips`
 
-This file is the shortest accurate starting point for a new session. Read it
-before changing code. The plan target is still
-`docs/plans/crips-language-plan.md`; the project is **not** a complete 1.0
-implementation.
+This file is the shortest accurate starting point for a new session. Read it before changing code. The language plan is `docs/plans/crips-language-plan.md`; the project is **not** a complete 1.0 implementation.
 
 ## Working rules for the next session
 
-1. **Stop feature sprawl.** In the previous session there was too much
-   side-work: extra wrappers, deployment files, verification scaffolding and
-   broad subfeatures that did not close the plan's hard requirements. Do not
-   add new side features, tools, docs or tests unless they directly close a gap
-   in the plan.
-2. Work from the remaining plan gaps below. Finish one plan-required deliverable
-   end-to-end before opening another workstream.
-3. Keep the selfhost bootstrap fixed point (`bash selfhost/build.sh`,
-   stage2 = stage3 byte-identical) and keep the existing verification gates
-   passing.
-4. Do not claim the plan is complete while the gaps in this file remain.
-5. Blocked external gates (hosted infra, proof tooling, human learnability)
-   must be reported as blocked, not replaced with proxy work.
+1. **Scope: only the crips language.**
+2. Work only from the language gaps below. Finish one gap end-to-end in both the interpreter and native backend before opening another.
+3. Keep the selfhost bootstrap fixed point (`bash selfhost/build.sh`, stage2 = stage3 byte-identical) and the existing crips tests passing.
+4. Speed and binary size are hard requirements: crips must beat Blood and Rust.
+5. Do not claim the language is complete while the gaps in this file remain.
 
-## Verified baseline at `769c586`
+## Verified baseline
 
-These were the last verified results before the handoff docs edit:
-
-- Conformance: `35/35` files, `127` tests, compile-fail `13/13`, total
-  `140 passed`.
-- Native fixtures: `11 passed`; leaks enabled with `CRIPS_SANITIZE=1` and
-  `ASAN_OPTIONS=detect_leaks=1:abort_on_error=1`; worker variants
-  `CRIPS_WORKERS=1/2` and `CRIPS_IO_WORKERS=2` pass.
-- Sanitizer example audit: all clean.
-- Direct LLVM backend test: `PASS` (scalars, Text, floats, records, choices,
-  match, lists, Outcome/Problem/`?`, closures, ranges, chars, panics).
-- FFI fuzz: `24/24` passed on seeds `20261224` and `12345` (native +
-  interpreter).
-- Program fuzz `48/48`; registry/LSP fuzz `24/24`; UB audit `13/13` sanitized,
-  `4/4` panic, `5/5` compile-fail; adversarial `8/8` native, `10/10` invalid
-  rejected, doc `1/1`; UB checker OK; model checker OK (`130` ownership/task
-  assertions plus `395`-assertion work-stealing scheduler model for 1/2/3
-  workers).
-- Registry local/HTTP/HTTPS/auth tests pass; learnability fixture passes; LSP
-  smoke passes; formatter `10 passed`.
-- Selfhost: fixed point OK (~30.1 s self-compile); tests `24 run, 48 rejected`;
-  `SELFHOST_TSAN=1 bash selfhost/tests/run_sanitized.sh` passes ASan/UBSan leak
-  and TSan checks at workers=1/2; all repository examples compile/run with
-  `build/cripsc2`.
-- Benchmarks (last clean 7-run refresh): geomean `1.124x` faster than Blood,
-  `1.036x` faster than Rust; binaries `6.4–8.4 KB` (`11.78x` / `39.23x`
-  smaller); compile `63–91 ms` (`9.52x` / `22.35x` faster); `fib` is ~`6.9%`
-  behind Rust and documented as the caveat in `benchmarks/REPORT.md`.
+- Conformance: `35/35` files, `127` tests, compile-fail `13/13`, total `140 passed`.
+- Native fixtures: `11` semantic fixtures. (Run `bash tests/run_native_tests.sh`.)
+- Selfhost: fixed point OK; tests `23 run, 48 rejected`.
+- Benchmarks: geomean `1.124x` faster than Blood, `1.036x` faster than Rust; binaries `6.4–8.4 KB` (`11.78x` / `39.23x` smaller); compile `63–91 ms` (`9.52x` / `22.35x` faster). `fib` is ~`6.9%` behind Rust and is the documented caveat in `benchmarks/REPORT.md`.
 
 Baseline commands:
 
 ```sh
 bash tests/run_tests.sh
 bash tests/run_native_tests.sh
-CRIPS_SANITIZE=1 bash tests/run_native_tests.sh
-bash tests/direct_llvm_test.sh
-bash tests/fuzz/run_fuzz.sh --seed 20261224 --count 48
-bash tests/fuzz/run_ffi_fuzz.sh --seed 20261224 --count 24
-bash tests/registry_test.sh
-bash tests/registry_http_test.sh
-bash tests/registry_https_test.sh
-bash tests/registry_auth_test.sh
-bash tests/ub/run_ub_audit.sh
-bash tests/ub/run_ub_check.sh
-bash tests/ub/run_adversarial.sh
-node tests/ub/model_check.mjs
 bash selfhost/build.sh
 bash selfhost/tests/run.sh
-SELFHOST_TSAN=1 bash selfhost/tests/run_sanitized.sh
 node benchmarks/measure_crips.mjs --runs 7
 ```
 
-## What exists now (high-level)
+## What exists now
 
-- Rust seed compiler: full-feature compiler/interpreter, C11+clang native
-  backend, ownership/region checks, generics/contracts/macros/closures, FFI,
-  work-stealing task runtime, release/cleanup model, LSP, registry, docs,
-  formatter, benchmarks.
-- Direct textual LLVM IR backend (`--backend llvm`): a growing subset for
-  Int/Float/Text, records, choices, monomorphic lists, Outcome, closures,
-  pattern matching, ranges, chars, checked arithmetic and panic tests. It is
-  not the full-language backend yet.
-- Self-hosted crips compiler (`selfhost/`): complete — compiles crips,
-  including its own source, to a fixed point, with prelude, macros/quasiquote,
-  closures, shared mutable captures, work-stealing task pool, cleanup helpers,
-  ownership/view checks, FFI, generic implementations and sanitizer support.
-- Runtime: mutex/rwlock/atomics/cancel/channels, consumer/TCP, lazy configurable
-  dynamic async I/O pool, generation-tagged refcounted job slots with release/
-  reuse, cancellation/timeouts, async file/TCP/UDP/DNS, and selfhost scheduler.
-- Tooling: registry local/HTTP/HTTPS, TLS, bearer-token write auth, systemd
-  deployment unit and hosting notes; bounded fuzzers; UB/model/sanitizer gates.
+- Rust seed compiler: full-feature compiler/interpreter, C11+clang native backend, ownership/region checks, generics/contracts/macros/closures, work-stealing task runtime, release/cleanup model.
+- Self-hosted crips compiler (`selfhost/`): compiles crips, including its own source, to a fixed point, with prelude, macros/quasiquote, closures, shared mutable captures, work-stealing task pool, cleanup helpers, ownership/view checks, generic implementations, and runtime cleanup.
+- Runtime: mutex/rwlock/atomics/cancel/channels, consumer/TCP, lazy configurable dynamic async I/O pool, generation-tagged refcounted job slots with release/reuse, cancellation/timeouts, async file/TCP/UDP/DNS, and selfhost scheduler.
+- Standard library: Prelude plus 27 crips sets (28 total).
+- Tooling: `check`, `build`, `run`, `test`, `bench`, `profile`.
 
-See `README.md`, `docs/VERIFICATION.md`, `docs/SEMANTICS.md`,
-`docs/CONFORMANCE.md`, `docs/GUIDE.md`, `docs/ARCHITECTURE.md`, and
-`docs/REGISTRY_HOSTING.md` for details.
+## Remaining language gaps (resume here)
 
-## Remaining plan gaps (resume here)
+### 1. Selfhost — done
 
-### 1. Selfhost completion — done
+Self-hosting is complete: `selfhost/compiler.crips` compiles crips, including its own source, and reaches a verified stage2 = stage3 fixed point. No further selfhost work is planned.
 
-Self-hosting is complete: `selfhost/compiler.crips` compiles crips, including
-its own source, and reaches a verified stage2 = stage3 fixed point. No further
-selfhost work is planned.
+### 2. Memory / ownership semantics
 
-### 2. Runtime / async / concurrency
+- Scope-exact destruction for `Text`/closure/temporary values instead of exit-scoped tracked reclamation.
+- Complete cross-set hidden region inference across higher-order canes, closures, contracts and stored views.
 
-- Language-level suspend/resume for stackful tasks (plan specifies no `async`
-  keyword and no function coloring); current tasks/async use OS threads and
-  cooperative awaits.
-- Mid-call interruption of blocking `getaddrinfo` and stdio calls; async pool
-  slot table does not shrink; job result Text remains program-owned.
-- A dedicated general blocking pool per plan; interpreter tasks still run
-  eagerly and async TCP/UDP/DNS remain native-only.
-- Selfhost `await`/task behavior is tested; keep worker/TSan/sanitizer checks.
+### 3. Task runtime semantics
 
-### 3. Direct textual LLVM backend
+- Language-level suspend/resume for stackful tasks (no `async` keyword and no function coloring); await and non-blocking I/O suspension must not block the worker thread.
+- Dedicated blocking pool for blocking syscalls; mid-call interruption of blocking `getaddrinfo`/stdio calls; async slot-table shrinking.
 
-- Generic user blueprints; `Map`/`Set`/`Box`/`Array`/`Bytes`;
-  contracts; externs/FFI; tasks/spawn/await; edit params and non-copy views;
-  closure environment destruction and mutable captures.
-- No direct printing/formatting of aggregates/closures/lists/Outcome; no
-  per-scope drop/free for list temporaries/clones yet.
-- Keep `tests/direct_llvm_test.sh` and `examples/hello.crips` passing.
+### 4. Unsafe surface
 
-### 4. Verification / release gates
+- Raw pointers and pointer arithmetic, unchecked indexing/casts/arithmetic intrinsics, manual allocation/deallocation, inline assembly/intrinsics.
 
-- **Mechanized soundness proof: blocked** — no Lean/Coq/Rocq/Z3 binary is
-  installed in this environment; `docs/SEMANTICS.md` has prose, proof sketch
-  and mechanization plan, plus bounded JS models only.
-- Raw-pointer/FFI Miri-style UB interpreter is not complete; FFI fuzz covers
-  bounded Int/Bool/Text extern bindings only.
-- Scheduler model + native stress exist; no TLA+/Iris scheduler proof or large
-  stress suite.
-- **Human one-hour learnability gate: blocked** — protocol, fixture and
-  diagnostics exist (`docs/LEARNABILITY.md`); no human participant session has
-  been run.
-- Coverage-guided/native differential fuzz and arbitrary ABI/struct fuzzing are
-  not covered.
+### 5. Standard library surface required by the plan
 
-### 5. Hosted registry / external infrastructure
+- Compiler-native generic `Box`/`Rc`/`Arc`/`Weak`/`Cell`/`RefCell` and arena families; allocator-aware collections.
+- Hash and ordered `Map`/`Set`, deque, arrays, strings; iterator contract with `for` over iterators; parallel iterators.
+- Condition variables, barriers, and explicit atomic memory orderings (`Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`).
+- SIMD types and intrinsics.
 
-- Actual public hosted registry, DNS, domain certificates and credentials are
-  **blocked on operator-owned infrastructure**.
-- Built-in TLS, bearer-token write auth, publish/search/install/add tests,
-  `docs/REGISTRY_HOSTING.md` and `deploy/crips-registry.service` exist.
-- No full debugger; incremental multi-file LSP checking and broader package
-  registry UX (`docs/plans/crips-language-plan.md`) remain incomplete.
+### 6. Interpreter/native parity
+
+- Keep the interpreter and main native backend in parity as each gap lands.
+
+## Out of scope (do not work on)
+
+- C FFI/foreign interfaces, C ABI/layout/packing, or C interop.
+- Hosted registry, package management, DNS/certificates/deployment/systemd.
+- Proofs, model checkers, fuzzers, sanitizer audits, learnability studies.
+- Debugger, LSP, formatter, REPL, doc generator, package manager.
+- Benchmark runs are required for the speed/size hard requirement; benchmark gaming or unrelated benchmark tooling is not a language feature.
 
 ## Suggested next concrete step
 
-Self-hosting is complete. No further selfhost work is planned.
+Start with gap 2 (scope-exact destruction and cross-set region inference), then gap 3 (language-level suspend/resume and blocking pool), gap 4 (unsafe surface), gap 5 (stdlib surface), keeping interpreter/native parity throughout. Keep checking the speed/size requirement against Blood and Rust.
 
 ## Notes that save time
 
-- `progress.html` is gitignored and not part of the committed history; do not
-  rely on it as a source of truth.
+- `progress.html` is gitignored and not part of the committed history; do not rely on it as a source of truth.
 - C compiler artifacts live under `.crips-build/` and `build/` (ignored).
-- `CRIPS_SANITIZE=1` + `ASAN_OPTIONS=detect_leaks=1:abort_on_error=1` enables
-  leak checks; `SELFHOST_TSAN=1` exercises selfhost TSan tests.
-- Selfhost tests live in `selfhost/tests/`; invalid cases are under
-  `selfhost/tests/bad/` and expected outputs under
-  `selfhost/tests/expected/`.
+- Selfhost tests live in `selfhost/tests/`; invalid cases are under `selfhost/tests/bad/` and expected outputs under `selfhost/tests/expected/`.
 - Run `git status --short` before editing; keep generated temp files ignored.

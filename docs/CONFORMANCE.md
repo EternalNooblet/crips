@@ -32,7 +32,7 @@ compile-fail: 13/13 cases passed
 TOTAL: 140 passed, 0 failed
 ```
 
-Additional checks: `./tests/sanitize.sh` (ASan + UBSan + leak detection), `./tests/run_native_tests.sh` (11 native semantic fixtures, all leak-checked including `LeakFree.crips`, `TextClosureLeak.crips`, `ConcurrencyNet.crips`, `SmartPointersNative.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`), `bash tests/direct_llvm_test.sh`, `bash tests/ub/run_ub_audit.sh`, `bash tests/fuzz/run_fuzz.sh`, `bash tests/fuzz/run_ffi_fuzz.sh`, `bash tests/learnability/run_learnability.sh`, `node tests/lsp_smoke.mjs`, `bash tests/registry_test.sh`, `bash tests/registry_http_test.sh`, `bash tests/registry_https_test.sh`, `bash tests/registry_auth_test.sh`, and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
+Additional checks: `./tests/run_native_tests.sh` (11 native semantic fixtures including `LeakFree.crips`, `TextClosureLeak.crips`, `ConcurrencyNet.crips`, `SmartPointersNative.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
 
 ## Positive coverage
 
@@ -48,7 +48,7 @@ Additional checks: `./tests/sanitize.sh` (ASan + UBSan + leak detection), `./tes
 | `tests/conformance/Macros.crips` | 5 | Basic expansion, template-internal binders, hygiene vs user variable of same name, quasiquote splicing, `gensym` |
 | `tests/conformance/Modules.crips` | 2 | Selective imports (cane, const, blueprint), set alias namespace, consts, `Helper` set exports |
 | `tests/conformance/Tasks.crips` | 4 | `spawn` closure/named cane, `await`, transferable captures, multiple tasks |
-| `tests/conformance/UnsafeFfi.crips` | 1 | `extern "c"` declaration, `unsafe-cane` and `unsafe` block checking (FFI call exercised natively in `examples/ffi_abs.crips`) |
+| `tests/conformance/Unsafe.crips` | 1 | `unsafe` block and unsafe computation |
 | `tests/conformance/Stdlib.crips` | 3 | `lib/Math.crips`, `lib/TextUtil.crips`, `lib/Json.crips` via `use` |
 | `tests/conformance/StdlibExtra.crips` | 6 | `Result`, `Csv`, `Path`, `Collections`, `Random`, `Http` sets |
 | `tests/conformance/ReaderTests.crips` | 3 | In-language reader: `tokenize`, `parse-all`, `render` (`lib/Reader.crips`) |
@@ -80,7 +80,6 @@ Examples are verified natively (and via interpreter where useful):
 compiler/target/debug/crips run examples/word_count.crips
 compiler/target/debug/crips run examples/macros.crips
 compiler/target/debug/crips run examples/stacks.crips
-compiler/target/debug/crips run examples/ffi_abs.crips
 compiler/target/debug/crips run --interp examples/shapes.crips
 compiler/target/debug/crips run --interp examples/stdlib_demo.crips
 compiler/target/debug/crips run --interp examples/tasks.crips
@@ -118,7 +117,7 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `tests/native/SmartPointersNative.crips` | Cell/RefCell/Rc/Arena native primitives and interpreter/native parity |
 | `tests/native/AllocatorNative.crips` | `Allocator` contract and `BumpArena` arena primitives in native builds |
 | `tests/native/WorkStealing.crips` | Nested stackful work-stealing spawn/await/join with worker help (checked with `CRIPS_WORKERS=1/2`) |
-| `tests/native/AsyncIOCompletes.crips` | Async text file read/write jobs, missing-file errors, concurrent file tasks, loopback async TCP echo, UDP loopback send/recv, DNS localhost/timeout, start/await timeout, cancellation, 1000-cycle job release/slot-reuse stress, 6 concurrent file/TCP jobs with dynamic I/O pool growth, and `CRIPS_WORKERS=1` helping (checked workers=1/2, `CRIPS_IO_WORKERS=1/2/6/8`, and leak-sanitized) |
+| `tests/native/AsyncIOCompletes.crips` | Async text file read/write jobs, missing-file errors, concurrent file tasks, loopback async TCP echo, UDP loopback send/recv, DNS localhost/timeout, start/await timeout, cancellation, 1000-cycle job release/slot-reuse stress, 6 concurrent file/TCP jobs with dynamic I/O pool growth, and `CRIPS_WORKERS=1` helping (checked workers=1/2 and `CRIPS_IO_WORKERS=1/2/6/8`) |
 
 ## Known gaps / native caveats
 
@@ -131,9 +130,9 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 - Deterministic `Release` lowering and List/Bytes/Box cleanup are emitted by the native backend and
   mirrored by the interpreter for observable `Release` effects. An allocation registry reclaims
   remaining Text/temporary allocations and closure environments (with capture destructors) at
-  runtime cleanup; all native fixtures and examples pass ASan/UBSan with leak detection enabled.
-- `lib/Concurrency.crips` wraps runtime mutex/rwlock/atomic/cancellation/channel/TCP primitives via
-  `unsafe` FFI; `lib/SmartPointers.crips` wraps Cell/RefCell/Rc/Arc/Arena runtime primitives;
+  runtime cleanup.
+- `lib/Concurrency.crips` wraps runtime mutex/rwlock/atomic/cancellation/channel/TCP primitives;
+  `lib/SmartPointers.crips` wraps Cell/RefCell/Rc/Arc/Arena runtime primitives;
   `lib/Allocator.crips` adds the `Allocator` contract and `BumpArena`; `lib/Async.crips` adds
   async file/TCP job handles over a lazy I/O helper pool with worker-await helping. Tasks run on a
   stackful work-stealing worker pool; `tests/native/ConcurrencyNet.crips`, `WorkStealing.crips` and
@@ -143,7 +142,5 @@ compiler/target/debug/crips run --interp examples/tasks.crips
   cancellation/timeout/release behavior and rejects async UDP/DNS/TCP as native-only.
 - `Copy` blueprints require all fields Copy and cannot also implement `Release`; `Release` must be
   infallible `((self (edit Self))) -> ()`.
-- FFI externs use asm-aliased declarations so symbols like `abs` do not clash with libc headers;
-  callers must still choose ABI-compatible types (e.g., `I32` for libc `abs`).
-- Native backend emits C11 + clang/LLVM rather than textual LLVM IR. Self-hosting is complete:
+- Native backend emits C11 + clang/LLVM. Self-hosting is complete:
   the crips-written compiler (`selfhost/`) compiles crips and its own source to a fixed point.

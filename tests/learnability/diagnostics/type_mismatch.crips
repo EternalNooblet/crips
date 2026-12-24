@@ -1,3 +1,0 @@
-(cane main () -> Int
-  (let n 1)
-  (+ n "two"))

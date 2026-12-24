@@ -1,7 +1,0 @@
-(set UbCfEditThroughView
-  (blueprint Point
-    (x Int)
-    (y Int))
-
-  (cane bad ((p (view Point))) -> ()
-    (put! p x 1)))

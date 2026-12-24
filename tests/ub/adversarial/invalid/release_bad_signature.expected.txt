@@ -1,1 +1,0 @@
-Release cane must have signature ((self (edit Self))) -> ()

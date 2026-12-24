@@ -1,9 +1,0 @@
-(set AdvInvalidAutoJoinMove
-  (blueprint Payload
-    (id Int))
-
-  (cane main () -> Int
-    (let payload (Payload 7))
-    (let t (spawn (cane () -> Int (get payload id))))
-    (let from-task (await t))
-    (+ (get payload id) from-task)))

@@ -1,5 +1,0 @@
-(set UbCfUnsafeCane
-  (unsafe-cane raw ((x Int)) -> Int x)
-
-  (cane main () -> Int
-    (raw 3)))

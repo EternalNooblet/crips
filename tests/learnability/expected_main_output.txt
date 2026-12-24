@@ -1,4 +1,0 @@
-borrowed, 1 left
-in stock: 1
-borrowed, 0 left
-error: out of stock

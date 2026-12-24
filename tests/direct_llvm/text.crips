@@ -1,6 +1,0 @@
-(set DirectLLVMText
-  (export main)
-  (cane main () -> ()
-    (let a (text-concat "ab" "cd"))
-    (println (format "~a/~a/~a/~a" a (text-len a) (== true true) 7))
-    (println (format "utf8=~a/~a" (text-len "héllo") true))))

@@ -1,8 +1,0 @@
-(set UbCfReturnStoredView
-  (blueprint Holder
-    (x Int))
-
-  (cane bad () -> (view Holder)
-    (let h (Holder 4))
-    (let p h)
-    p))

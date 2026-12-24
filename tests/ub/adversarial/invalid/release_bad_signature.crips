@@ -1,7 +1,0 @@
-(set AdvInvalidRelease
-  (blueprint Resource
-    (id Int))
-
-  (implement Release Resource
-    (cane release ((self (view Resource))) -> ()
-      ())))

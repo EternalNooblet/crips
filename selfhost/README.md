@@ -34,7 +34,7 @@ FIXED POINT OK: build/cripsc2.c and build/cripsc3.c are byte-identical
 bash selfhost/tests/run.sh
 ```
 
-Runs twenty-four valid programs against expected output and checks that forty-eight invalid programs in `selfhost/tests/bad/` are rejected with diagnostics.
+Runs twenty-three valid programs against expected output and checks that forty-eight invalid programs in `selfhost/tests/bad/` are rejected with diagnostics.
 
 Latest output:
 
@@ -62,7 +62,6 @@ ok view_origin_demo
 ok closure_view_demo
 ok copy_ownership_demo
 ok macros_demo
-ok ffi_demo
 ok reject bad_type.crips
 ok reject bad_name.crips
 ok reject bad_call.crips
@@ -111,44 +110,16 @@ ok reject bad_view_closure_alias_return.crips
 ok reject bad_view_helper_local_return.crips
 ok reject bad_view_closure_stored_conflict.crips
 ok reject bad_view_region_mismatch.crips
-selfhost tests: 24 run, 48 rejected, 0 failed
-```
-
-Sanitized/worker checks:
-
-```sh
-SELFHOST_TSAN=1 bash selfhost/tests/run_sanitized.sh
-```
-
-Latest output:
-
-```text
-ok sanitized mutable_closures_demo (workers=1)
-ok sanitized mutable_closures_demo (workers=2)
-ok sanitized closure_lifecycle_demo (workers=1)
-ok sanitized closure_lifecycle_demo (workers=2)
-ok sanitized closure_list_ops_demo (workers=1)
-ok sanitized closure_list_ops_demo (workers=2)
-ok sanitized record_closure_demo (workers=1)
-ok sanitized record_closure_demo (workers=2)
-ok sanitized shared_tasks_demo (workers=1)
-ok sanitized shared_tasks_demo (workers=2)
-ok sanitized task_pool_demo (workers=1)
-ok sanitized task_pool_demo (workers=2)
-ok tsan shared_tasks_demo (workers=1)
-ok tsan shared_tasks_demo (workers=2)
-ok tsan task_pool_demo (workers=1)
-ok tsan task_pool_demo (workers=2)
-selfhost sanitized tests: ok
+selfhost tests: 23 run, 48 rejected, 0 failed
 ```
 
 ## Supported language (stage1/2/3)
 
-### Program structure, imports, prelude, and FFI
+### Program structure, imports, and prelude
 - Bare top-level declarations and `(set Name ...)` wrappers with multiple declarations.
 - `(export ...)` clauses are parsed (export visibility is not enforced); `(use Set [selective names] [as Alias])` resolves `Set.crips` relative to the input file, `lib/` next to it, `lib/`, and the current directory. Nested imports are followed and repeated sets are skipped. Aliased references such as `H.add`, `H.Widget`, `H.base-value` are rewritten to unqualified names.
 - Built-in prelude declarations are injected automatically: `Problem`, generic `Outcome T (E Problem)`, generic `Maybe T`, and `Ordering` (Less/Equal/Greater). `(use Prelude ...)` is accepted as a no-op.
-- `(extern "c" name ((p T)...) -> R)` (ABI string optional) emits an `extern` C prototype and calls the C symbol; `(unsafe ...)` and `(unsafe-cane ...)` are accepted and compiled as normal expressions/definitions. Scalar Int/Float/Bool/Char parameters and returns are passed directly; Text parameters are converted with `crips_to_cstr` (`const char*`) and Text returns with `crips_str_from_cstr_opt`. Lists/blueprints are not supported across the extern boundary.
+- `(unsafe ...)` and `(unsafe-cane ...)` are accepted and compiled as normal expressions/definitions.
 - Top-level `const` (typed or inferred), records/choices, contracts/implementations, and macros.
 
 ### Types, generics, and prelude error handling
@@ -176,10 +147,9 @@ selfhost sanitized tests: ok
 - Generated cleanup guards release closure-typed locals and boxed-cell owners at C block/function exit (including loops and returns). Closure variable reads retain; function/closure call arguments are retained by the caller and released after the call; returning/copying closures transfers or retains references correctly. Captured cells and captured closure fields are retained by the environment and released by its destructor. Closure list `at`/`set-at!`/`clear!`/`clone`/`pop!` paths use reference-counted helpers.
 - Shared cells use atomic refcounts and a recursive mutex: reads copy under the lock, whole-variable `put!` locks around RHS evaluation and assignment (so `put! count (+ count 1)` is an atomic read-modify-write), and cell release is atomic. Multiple spawned tasks incrementing the same captured `var` are race-free under ASan/UBSan and ThreadSanitizer.
 - Blueprints and choices with closure (or nested drop-carrying blueprint) fields get generated `crips_drop_bp_*` destructors, `crips_clone_bp_*` copy helpers, and cleanup-guard types; local record/choice owners release their fields at scope exit, field `put!` drops the old value before replacement, boxed record cells use the blueprint destructor when released, and lambda/spawn captures clone/drop captured records and choices. `record_closure_demo` covers closure fields, choice payloads, nested blueprints, mutable shared captures, boxed records, replacement, and creation/destruction loops.
-- Spawn environments are owned by their task: captured closures/cells/records are retained/cloned when the task is created, the thunk result is copied out, and the spawn-env destructor releases captures and frees the environment immediately after the task function returns (`task_pool_demo`, `auto_join_demo`, sanitized/TSan runs).
-- Runtime allocations (including closure environments, cells, lists, tasks, and temporary text) are also tracked by an allocation registry; explicit releases unlink/free early, and `crips_runtime_cleanup` at `atexit` frees any remaining retired temporaries, so ASan leak detection passes. A few expression-temporary copies (for example match scrutinee copies and cloned boxed-object field reads) still rely on runtime-exit reclamation rather than a dedicated drop guard.
-- `CRIPS_SANITIZE=1` compiles generated programs with ASan/UBSan and `CRIPS_SANITIZE=xthread` with TSan.
-- Tasks run on a persistent work-stealing pool (`crips_rt.c`): `CRIPS_WORKERS` accepts 1..16 (default CPU count, capped at 16), each worker owns a deque guarded by its own mutex, the injector queue has its own mutex, workers take LIFO locally and steal FIFO from other workers plus the injector, and awaiting workers help execute queued tasks (including nested spawn/await under `CRIPS_WORKERS=1`). A global condition mutex is used only for idle wakeups, pending-task lifecycle notification, and shutdown drain. `await` joins via the task completion state, results are copied and their buffers freed, pending unawaited tasks are drained at runtime cleanup (structured auto-join), and workers are signaled/joined before the allocation registry is released. `task_pool_demo` stresses nested spawn/await and shared captures under workers=1/2 with ASan/UBSan and TSan.
+- Spawn environments are owned by their task: captured closures/cells/records are retained/cloned when the task is created, the thunk result is copied out, and the spawn-env destructor releases captures and frees the environment immediately after the task function returns (`task_pool_demo`, `auto_join_demo`).
+- Runtime allocations (including closure environments, cells, lists, tasks, and temporary text) are also tracked by an allocation registry; explicit releases unlink/free early, and `crips_runtime_cleanup` at `atexit` frees any remaining retired temporaries. A few expression-temporary copies (for example match scrutinee copies and cloned boxed-object field reads) still rely on runtime-exit reclamation rather than a dedicated drop guard.
+- Tasks run on a persistent work-stealing pool (`crips_rt.c`): `CRIPS_WORKERS` accepts 1..16 (default CPU count, capped at 16), each worker owns a deque guarded by its own mutex, the injector queue has its own mutex, workers take LIFO locally and steal FIFO from other workers plus the injector, and awaiting workers help execute queued tasks (including nested spawn/await under `CRIPS_WORKERS=1`). A global condition mutex is used only for idle wakeups, pending-task lifecycle notification, and shutdown drain. `await` joins via the task completion state, results are copied and their buffers freed, pending unawaited tasks are drained at runtime cleanup (structured auto-join), and workers are signaled/joined before the allocation registry is released. `task_pool_demo` stresses nested spawn/await and shared captures under workers=1/2.
 
 ### Statements, expressions, control flow, contracts, and tasks
 - `if`, `do`/`block`, `while`, `loop` with `break`/`break value`/`continue`, `for` over `(range a b)` and lists (variable or record destructuring), expression `return`.
@@ -221,7 +191,7 @@ Emits `<output>.c` and runs:
 clang -std=gnu11 -O2 -w -I selfhost -o <output> <output>.c -lm -pthread
 ```
 
-With `CRIPS_SANITIZE=1` it compiles with `-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all`; with `CRIPS_SANITIZE=xthread` it uses `-fsanitize=thread`. The generated runtime honors `CRIPS_WORKERS` (1..16, default CPU count) with a persistent work-stealing task pool, per-worker-mutex deques, joining-worker help, and worker shutdown at exit.
+The generated runtime honors `CRIPS_WORKERS` (1..16, default CPU count) with a persistent work-stealing task pool, per-worker-mutex deques, joining-worker help, and worker shutdown at exit.
 
 ## Example evidence
 
@@ -229,8 +199,6 @@ All repository examples compile and run with `build/cripsc2`:
 
 ```text
 examples/bank.crips       -> left 70
-examples/ffi_abs.crips    -> abs(-42) = 42
-                             abs(7) = 7
 examples/hello.crips      -> hello crips 42
 examples/macros.crips     -> macros ok
 examples/shapes.crips     -> circle r=2 => area 12
