@@ -1,8 +1,81 @@
 # crips — Full Language Plan
 
-**Status:** design baseline  
-**Date:** 2026-12-23  
+**Status:** design baseline + implementation status  
+**Date:** 2026-12-23 (baseline) · implementation status updated 2026-12-24  
 **Working name:** crips
+
+## 0. Implementation status (2026-12-24)
+
+A working v0.1 bootstrap exists and is committed (`db54356`). It is not a
+complete implementation of the 1.0 goals; the plan below remains the target.
+
+### What exists now
+
+- **Compiler (Rust seed, `compiler/`):** S-expression reader, hygienic pure macro
+  expander with fuel/depth limits, set/import resolver, local type inference,
+  blueprints/records/choices/generics with defaults, pattern matching and
+  exhaustiveness checking, contracts (default methods, `where` bounds, static
+  and dynamic `(any Contract)` dispatch), `Outcome`/`?` error conversion, unsafe
+  blocks and C `extern` FFI, and an ownership/territory checker (take moves,
+  immutable-edit rejection, stored-view last-use conflict detection, view-escape
+  rejection, region schemes, Task `Transfer`/`Share` capture checks).
+- **Execution:** tree-walking interpreter shared with the compiler's typed
+  tables (`crips test`, `run --interp`, REPL) and a native backend lowering to
+  C11 compiled by clang/LLVM (`-O3 -march=native -flto -s`). Native supports
+  closures, monomorphized generics, static + native dynamic dispatch,
+  pthread-backed `spawn`/`await`, FFI externs with asm-aliased symbols, and
+  text/bytes/list/read/write/parse builtins. Range analysis elides provably safe
+  overflow checks; checked multiply-add fusion; checked unsigned self-tail
+  accumulator lowering.
+- **Self-hosting bootstrap (`selfhost/`):** `selfhost/compiler.crips` is a
+  crips-written compiler for the core imperative subset. `selfhost/build.sh`
+  drives Rust seed → stage1 → stage2 → stage3 and verifies byte-identical
+  stage2/stage3 C output (fixed point); self-compile ~740 ms. The
+  S-expression reader/parser/renderer is also in crips (`lib/Reader.crips`).
+- **Tooling:** `crips check/build/run/test/fmt/repl/doc/new/bench/lsp`;
+  canonical comment-preserving formatter; docs generator showing region
+  schemes; package manifest `crips.pkg` + SHA-256 `crips.lock`; LSP diagnostics
+  and formatting over stdio; benchmark runner.
+- **Standard library:** Prelude plus crips sets `Math`, `TextUtil`, `Json`,
+  `Result`, `Csv`, `Path`, `Collections`, `Random`, `Http`, `Reader`.
+- **Verification:** 60 conformance tests (16 files) + 11 compile-fail
+  ownership/type cases = 71/71 passing; 10 formatter tests; 8 native examples
+  clean under ASan+UBSan (leak detection disabled; leaks are safe by design).
+- **Benchmarks (5 identical workloads, verified checksums):** geomean 1.16×
+  faster than Blood 0.0.22 and 1.07× faster than Rust 1.100.1; stripped binaries
+  5.6–6.8 KB (13.6× smaller than Blood, 45× smaller than Rust); clean compile
+  55–69 ms (11.1× / 26.1× faster). Raw results in `benchmarks/REPORT.md` and
+  `benchmarks/out/`.
+
+### Milestone status
+
+| Milestone | Status | Notes |
+|---|---|---|
+| M0 — Specification and risk retirement | **Partial** | Syntax, formatter, basic ownership model and macro hygiene work; full formal semantics, adversarial hidden-region suite and backend-free exit gate not complete. |
+| M1 — Front end and interpreter | **Mostly complete (core)** | Reader/expander/resolver/type+contract+exhaustiveness and ownership checks plus interpreter and REPL; ownership checker is pragmatic rather than the full solver across separate sets. |
+| M2 — Native compiler and memory model | **Partial** | Native compiler and static/dynamic dispatch exist, but backend is C11+clang/LLVM (not direct LLVM IR), no automatic deterministic drop/`Release` lowering, no allocators, separate-set interfaces are basic. |
+| M3 — Runtime, concurrency, standard library | **Partial** | pthread spawn/await and tasks; no auto-join structured scope; 10 stdlib sets and builtin collections/text/bytes; no full networking/I/O, allocator-aware collections, or package breadth from the plan. |
+| M4 — Unsafe, FFI, macros, tooling | **Partial** | Unsafe/FFI, macros, formatter, REPL, doc, bench, LSP (diagnostics+formatting), local package lockfile; no hosted registry/publishing, full LSP (rename/goto/hover), or doc compile-tests. |
+| M5 — Verification and release gates | **Not started** | No mechanized soundness proof, Miri-style UB checker, formal learnability gate, or full acceptance decision; only tests + ASan/UBSan audit so far. |
+
+### Revised remaining work (priority order)
+
+1. **Self-hosting completion:** port blueprints/choices/matching, contracts/impls,
+   generics, macros, closures, tasks/FFI, type/borrow checking and LLVM IR
+   lowering into the crips compiler; retire the Rust seed.
+2. **Memory model completion:** automatic deterministic drop/`Release` lowering,
+   allocator contracts/arena support, sound NLL region solver across sets, and
+   generic-dynamic-dispatch/edit-through-`any` semantics.
+3. **Runtime and stdlib breadth:** structured task auto-join, full collections /
+   iterators / Unicode text / I/O / networking / JSON-parser / SQL-type breadth,
+   plus a local/remote package registry with fetching and publishing.
+4. **Tooling depth:** full LSP (rename, goto-definition, hover, incremental
+   checking), doc tests checked at compile time, debugger/profiler, full test
+   harness integration.
+5. **Verification gates:** formal operational semantics + mechanized safe-core
+   proof, Miri-like UB interpreter, fuzzing/differential suite, one-hour
+   learnability gate, and final benchmark/acceptance report against all listed
+   baselines.
 
 ## 1. Summary
 
