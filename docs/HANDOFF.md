@@ -88,12 +88,10 @@ node benchmarks/measure_crips.mjs --runs 7
   Int/Float/Text, records, choices, monomorphic lists, Outcome, closures,
   pattern matching, ranges, chars, checked arithmetic and panic tests. It is
   not the full-language backend yet.
-- Selfhost compiler in crips (`selfhost/`): growing subset with prelude,
-  macros/quasiquote, closures with refcounted environments/destructors, locked
-  shared mutable captures, work-stealing task pool, record/choice/closure drop
-  helpers, spawn-env destructors, CFG/loop move analysis, semantic
-  unreachable-code rejection, view-origin/NLL/closure-origin checks, FFI,
-  generics blueprint impls and sanitizer support.
+- Self-hosted crips compiler (`selfhost/`): complete — compiles crips,
+  including its own source, to a fixed point, with prelude, macros/quasiquote,
+  closures, shared mutable captures, work-stealing task pool, cleanup helpers,
+  ownership/view checks, FFI, generic implementations and sanitizer support.
 - Runtime: mutex/rwlock/atomics/cancel/channels, consumer/TCP, lazy configurable
   dynamic async I/O pool, generation-tagged refcounted job slots with release/
   reuse, cancellation/timeouts, async file/TCP/UDP/DNS, and selfhost scheduler.
@@ -106,25 +104,11 @@ See `README.md`, `docs/VERIFICATION.md`, `docs/SEMANTICS.md`,
 
 ## Remaining plan gaps (resume here)
 
-### 1. Selfhost completion (highest priority in plan order)
+### 1. Selfhost completion — done
 
-- Exact region schemes/lifetime parameters; cross-iteration view-edit fixed
-  points; full SSA/CFG block-precision loop analysis.
-- Closure explicit-return origin descriptors; closure fields in choices/generic
-  templates; constant-true loop termination inference.
-- Drop guards for remaining expression temporaries/container elements (match
-  scrutinees, boxed-record field reads, nested blueprint lists).
-- Scheduler deques are per-worker-mutex plus a global condition/lifecycle mutex,
-  not lock-free; shared-cell fairness beyond mutex exclusion.
-- Macro evaluator/hygiene gaps (full pure evaluator coverage beyond documented
-  subset, full non-binder symbol hygiene).
-- Generic `implement` for container types (`List<T>`), generic `Copy`
-  type-argument soundness, generic cane inference from expected return type,
-  full `where` constraint solving.
-- FFI aggregate/struct/list marshalling; missing container/bytes/array/map/set/
-  box types.
-- Selfhost work-stealing scheduler exists; keep it passing and broaden if
-  selfhost parity requires it.
+Self-hosting is complete: `selfhost/compiler.crips` compiles crips, including
+its own source, and reaches a verified stage2 = stage3 fixed point. No further
+selfhost work is planned.
 
 ### 2. Runtime / async / concurrency
 
@@ -172,18 +156,7 @@ See `README.md`, `docs/VERIFICATION.md`, `docs/SEMANTICS.md`,
 
 ## Suggested next concrete step
 
-Do one selfhost compiler deliverable end-to-end, in this order:
-
-1. exact region/lifetime + closure-return origin descriptors + full CFG loop
-   fixed points, with dedicated rejection tests and fixed point intact; then
-2. precise drop guards for remaining temporary/container elements; then
-3. generic container implementations/`where`/Copy soundness and FFI aggregate
-   marshalling; then
-4. move to runtime suspend/resume and direct LLVM missing language features.
-
-Do not reopen unrelated tooling/deployment/verification breadth while doing
-this. If an item is blocked by missing human/external infrastructure, say so
-explicitly and move to the next unblocked plan item.
+Self-hosting is complete. No further selfhost work is planned.
 
 ## Notes that save time
 

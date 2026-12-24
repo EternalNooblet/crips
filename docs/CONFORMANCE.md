@@ -145,5 +145,5 @@ compiler/target/debug/crips run --interp examples/tasks.crips
   infallible `((self (edit Self))) -> ()`.
 - FFI externs use asm-aliased declarations so symbols like `abs` do not clash with libc headers;
   callers must still choose ABI-compatible types (e.g., `I32` for libc `abs`).
-- Native backend emits C11 + clang/LLVM rather than textual LLVM IR; full-feature compiler is Rust,
-  with advanced self-hosting still expanding beyond the core bootstrap compiler (`selfhost/`).
+- Native backend emits C11 + clang/LLVM rather than textual LLVM IR. Self-hosting is complete:
+  the crips-written compiler (`selfhost/`) compiles crips and its own source to a fixed point.

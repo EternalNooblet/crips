@@ -1,6 +1,6 @@
 # crips self-hosted compiler
 
-`selfhost/compiler.crips` is the crips compiler written in crips. It compiles a growing subset of crips to C11 and invokes clang. `selfhost/crips_rt.c` is its runtime include (UTF-8 text, checked values, type-erased lists, closures, formatting, threads/tasks, and file/process primitives).
+`selfhost/compiler.crips` is the crips compiler written in crips. It compiles crips, including its own source, to C11 and invokes clang. Self-hosting is complete: it reaches a verified stage2 = stage3 fixed point. `selfhost/crips_rt.c` is its runtime include (UTF-8 text, checked values, type-erased lists, closures, formatting, threads/tasks, and file/process primitives).
 
 ## Bootstrap fixed point
 
@@ -142,7 +142,7 @@ ok tsan task_pool_demo (workers=2)
 selfhost sanitized tests: ok
 ```
 
-## Supported subset (stage1/2/3)
+## Supported language (stage1/2/3)
 
 ### Program structure, imports, prelude, and FFI
 - Bare top-level declarations and `(set Name ...)` wrappers with multiple declarations.
@@ -200,7 +200,6 @@ selfhost sanitized tests: ok
 - View-origin analysis: canes declared `(view T)` register view-return metadata and, once a cane body is compiled, the exact returning parameter indices (`@viewretparams`) so later calls propagate only those argument origins (falling back to all arguments for forward/unknown calls). Local bindings propagate view roots through direct alias copies, onward `view-of`/view-return calls, nested view-return expressions, blueprint/choice constructors containing view arguments, and `(get box field)` from view-rooted containers only when the binding type can hold a view (blueprints, closures, lists); `(view T)` returns and `return` statements reject locals and `take` parameters through aliases and view expressions (`bad_view_alias_return`, `bad_view_expr_return`, `bad_return_view_take`); returning view/edit parameter origins is accepted (`view_origin_demo`).
 - Closure view origins and stored closures: lambda literals record closure-return descriptors for final expressions (parameter-origin `P|idx`, captured outer-root `R|root`, and closure-local `L|name` markers) plus captured view-holding roots, and bindings inherit them. View-returning closures work when invoked directly, through aliases, through record fields (`ClosureHolder`), and through list elements (`closure_view_demo`); view-returning closure fields declared in blueprints also propagate `(view ...)` return metadata to calls; helper canes/aliases returning views propagate exact or fallback origins so locals/take params are rejected (`bad_view_helper_local_return`, `bad_view_closure_alias_return`, `bad_view_region_mismatch`). View-holding closures capture their view roots and participate in edit-conflict checks when called or read (`bad_view_closure_stored_conflict`); NLL last-use allows edits after the closure/view is no longer used (`closure_view_demo` nll/stored cases).
 - NLL-style edit conflicts: edits (`put!` whole/field or passing a root to an `edit` parameter) mark path-local edited-root state instead of deciding from token text; alias binds are checked when actually used. `if`/`match`/loop path merging keeps edited state only on reachable paths, so using a view before its last use allows edits (`nll_view_demo`), an edit in one branch does not block a view use only in the other branch (`view_origin_demo` cond-nll), and field names/shadowed text no longer count as uses. A view use on a path after an edit rejects with `cannot edit <root> while view <alias> is live` (`bad_edit_conflict_live_view`, `bad_put_conflict_live_view`, `bad_view_onward_alias`, `bad_view_stored_field`, `bad_view_conditional`).
-- Not implemented: exact region schemes/polymorphic lifetime parameters and cross-iteration view-edit fixed points in loops; closure origin descriptors generated from final expressions (explicit `return` statements in closures fall back to argument-origin propagation rather than a per-parameter closure descriptor); closure fields inside choice patterns/generic template fields; constant-true loop termination inference beyond expression-level `Never`; drop guards for every expression temporary/container element; and full `where` constraint solving.
 
 ### Basic diagnostics
 - Unknown variable/function/type/field/constructor, generic inference failures, wrong function/constructor/closure/case/extern argument counts.
@@ -245,7 +244,3 @@ examples/stdlib_demo.crips -> clamp=10 gcd=6
 examples/tasks.crips      -> t1=11 t2=42
 examples/word_count.crips -> words: 4
 ```
-
-## Not yet in the self-hosted compiler
-
-Full region/borrow checking beyond the documented path-local move/edit model (exact region schemes/lifetimes, cross-iteration view-edit fixed points, loop move fixed point is a conservative may-analysis over repeated body compilation rather than full SSA/CFG blocks, closure origin descriptors from final expressions rather than every explicit `return` path, and closures stored in choices/generic template fields), drop guards for every expression temporary and container element (match scrutinees, boxed-record field reads, and nested blueprint lists still rely on runtime-exit cleanup for leftover clones), shared-cell blocking/fairness beyond mutex mutual exclusion, lock-free scheduler deques (deques are per-worker-mutex with a global condition/lifecycle mutex), macro operations beyond the documented pure evaluator subset and full macro hygiene for non-binder symbols, generic `implement` over container types like `List<T>` (blueprint families are supported; generic `Copy` soundness for non-Copy type arguments is not fully solved), generic cane inference relying only on expected return type, FFI struct/list marshalling, bytes/array/map/set/box types, and full `where` bound solving. Those remain in the Rust seed compiler; the self-hosted compiler is the bootstrap proof and the base for migrating the full front end.

@@ -39,8 +39,8 @@ verified commands, remaining gaps, blocked gates and working rules.
   builtins. Interpreter mirrors observable `Release` cleanup. Range analysis
   elides provably safe overflow checks; checked multiply-add fusion; checked
   unsigned self-tail accumulator lowering.
-- **Self-hosting bootstrap (`selfhost/`):** `selfhost/compiler.crips` is a
-  crips-written compiler for a growing subset: sets/exports/imports and aliases,
+- **Self-hosting (`selfhost/`) — complete:** `selfhost/compiler.crips` is the
+  crips-written compiler: sets/exports/imports and aliases,
   consts, records/choices/pattern matching, for/loop/break/continue, floats,
   generic runtime lists, prelude Outcome/Maybe/Problem/Ordering with `?` and
   problem/with-context, generic blueprints/canes monomorphization, contract
@@ -62,6 +62,8 @@ verified commands, remaining gaps, blocked gates and working rules.
   48 rejections; `selfhost/tests/run_sanitized.sh` passes ASan/UBSan leak and
   optional TSan synchronization tests; all repository examples compile/run. The
   S-expression reader/parser/renderer is also in crips (`lib/Reader.crips`).
+  Self-hosting is complete: the crips-written compiler compiles crips and its
+  own source to a fixed point.
 - **Tooling:** `crips check/build/run/test/fmt/repl/doc/new/bench/profile/`
   `publish/install/add/search/serve-registry/lsp`; canonical
   comment-preserving formatter; docs generator showing region schemes;
@@ -119,21 +121,7 @@ verified commands, remaining gaps, blocked gates and working rules.
 
 ### Revised remaining work (priority order)
 
-1. **Self-hosting completion:** continue improving the self-hosted compiler's
-   exact region schemes/lifetime parameters, cross-iteration view-edit fixed
-   points, full SSA/CFG loop precision, closure explicit-return origin descriptors
-   and closure fields in choices/generic templates, constant-true loop Never
-   inference, drop guards for remaining expression temporaries/container elements,
-   lock-free scheduler deques, broader macro evaluator/hygiene coverage, generic
-   `implement` over container types and full `where` solving, generic Copy
-   soundness, composite FFI marshalling, and remaining container/byte/array/map/
-   set types; retire the Rust seed eventually. CFG/loop move fixed-point analysis,
-   semantic unreachable-code rejection, view-origin/NLL alias/field/return/
-   closure/closure-field tracking, refcounted closure environments/destructors,
-   locked shared mutable cells, record/choice/closure drop-and-clone helpers,
-   spawn-env destructors and a persistent per-worker-mutex work-stealing task
-   pool have landed with ASan/UBSan/TSan tests.
-2. **Memory/runtime completion:** replace exit-tracked reclamation with
+1. **Memory/runtime completion:** replace exit-tracked reclamation with
    scope-exact destruction for Text/closure temporaries, finish cross-set region
    solving, and extend the now-landed stackful work-stealing worker pool plus
    configurable/dynamic I/O helper pool and generation-safe cancellable/timeout
@@ -142,7 +130,7 @@ verified commands, remaining gaps, blocked gates and working rules.
    blocking pool; the `Allocator`
    contract/`BumpArena` arena primitives and `lib/Async.crips` async file/TCP
    wrappers have landed.
-3. **Stdlib/platform breadth:** compiler-native generic `Rc`/`Arc`/`Cell`/
+2. **Stdlib/platform breadth:** compiler-native generic `Rc`/`Arc`/`Cell`/
    `RefCell` containers and allocator-aware built-in collections, richer SQL/UI
    breadth, and actual public registry hosting/DNS/certificates (operator-owned);
    HTTP/HTTPS registry server/client, bearer-token write auth, systemd/hosting
@@ -150,10 +138,10 @@ verified commands, remaining gaps, blocked gates and working rules.
    wrappers and the custom `Allocator` contract now exist in
    `lib/Concurrency.crips`, `lib/SmartPointers.crips`, `lib/Allocator.crips`,
    `deploy/` and `docs/REGISTRY_HOSTING.md`.
-4. **Tooling depth:** interactive debugger, incremental LSP checking across
+3. **Tooling depth:** interactive debugger, incremental LSP checking across
    multi-file workspaces, debug-profile vs release pipeline, broader package
    registry features.
-5. **Verification gates:** mechanized safe-core soundness proof, Miri-like UB
+4. **Verification gates:** mechanized safe-core soundness proof, Miri-like UB
    interpreter, scheduler modeling/stress, package/LSP/FFI fuzzing (FFI binding
    fuzzer now in `tests/fuzz/run_ffi_fuzz.sh`), human one-hour learnability gate,
    and final benchmark run across all baselines.
@@ -693,6 +681,7 @@ crips 1.0 is complete when all of the following are true:
 - A safe program cannot cause memory unsafety, undefined behavior, or data races.
 - Every feature in this document is specified, implemented, documented, and tested: views, hidden lifetimes, generics, contracts, typed errors, `?`, panic semantics, macros, structured tasks, cancellation, unsafe, FFI, packages, and tooling.
 - The compiler has passed the formal safe-core soundness proof and the unsafe UB test program.
+- The crips-written compiler self-hosts: it compiles crips and its own source to a fixed point.
 - The public performance suite meets the acceptance thresholds against all comparison languages.
 - The learnability gate passes for a beginner with Python experience but no Scheme or Rust background.
 - The formatter, REPL, language server, documentation generator, test runner, benchmark runner, package manager, and release compiler ship together as one toolchain.

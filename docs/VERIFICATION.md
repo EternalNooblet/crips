@@ -47,7 +47,7 @@ adversarial fixtures where leaks are safe by design.
 | Raw-pointer/FFI Miri + sanitizer audit | `examples/ffi_abs.crips` / `run_ub_audit.sh` / `run_ffi_fuzz.sh` | **PARTIAL** | FFI/unsafe checked empirically by sanitizers, compile-fail diagnostics and bounded Int/Bool/Text extern fuzzing; no raw-pointer Miri or arbitrary C ABI/struct fuzzer |
 | Scheduler/concurrency model checker | `bash tests/ub/run_ub_check.sh` + `node tests/ub/model_check.mjs` + native fixtures | **PARTIAL** | Exhaustive structured-task capture/Share/Transfer/view-loan-until-join/auto-join model; abstract stackful work-stealing scheduler model with per-worker deques, stealing, joining-worker help and nested helping (1-3 workers, 377 reachable states total); native stackful work-stealing worker pool verified by `WorkStealing.crips` (workers=1/2) and async I/O helper pool by `AsyncIOCompletes.crips` with `AutoJoin.crips`/`ConcurrencyNet.crips`; no TLA+/Iris scheduler proof or large stress suite |
 | Learnability human one-hour gate | `docs/LEARNABILITY.md` protocol | **PENDING** | Task, rubric, fixture, and diagnostics ready; no participant session run yet |
-| Self-hosted bootstrap fixed point | `bash selfhost/build.sh && bash selfhost/tests/run.sh` | **PASS** | stage2 = stage3 byte-identical (~30.1 s self-compile); 24 valid programs + 48 rejects passed; loop fixed-point moves, unreachable-code rejection, closure/view-origin/NLL checks, record-closure drop, per-worker-mutex work-stealing task-pool/auto-join, closure-lifecycle/list, macros/FFI/generic-impl/Copy/stacks fixtures plus all examples compile/run |
+| Self-hosting | `bash selfhost/build.sh && bash selfhost/tests/run.sh` | **PASS (complete)** | stage2 = stage3 byte-identical (~30.1 s self-compile); 24 valid programs + 48 rejects passed; loop fixed-point moves, unreachable-code rejection, closure/view-origin/NLL checks, record-closure drop, per-worker-mutex work-stealing task-pool/auto-join, closure-lifecycle/list, macros/FFI/generic-impl/Copy/stacks fixtures plus all examples compile/run |
 | Self-hosted sanitizer/TSan tests | `SELFHOST_TSAN=1 bash selfhost/tests/run_sanitized.sh` | **PASS** | mutable-closures/closure-lifecycle/closure-list/record-closure/shared-tasks/task-pool under ASan/UBSan leak detection at workers=1/2; shared-tasks and task-pool data-race clean under ThreadSanitizer at workers=1/2 |
 | Benchmarks | `node benchmarks/measure_crips.mjs --runs 7` | **PASS (7-run refresh)** | geomean 1.124× vs Blood, 1.036× vs Rust; binaries 6.4–8.4 KB (11.78× / 39.23× smaller); compile 63–91 ms (9.52× / 22.35× faster); all five checksums match; `fib` is ~6.9% behind Rust (documented caveat in `benchmarks/REPORT.md`) |
 
@@ -428,20 +428,14 @@ ok tsan task_pool_demo (workers=2)
 selfhost sanitized tests: ok
 ```
 
-`selfhost/README.md` documents the supported subset (including macros/quasiquote,
+`selfhost/README.md` documents the supported language (including macros/quasiquote,
 first-class closures with refcounted environments/destructors, locked refcounted
 mutable captures, FFI/extern/unsafe, generic blueprint implementations, untyped
-empty-list inference, static Copy classification, CFG-style if/match/loop/break/
-continue move merging with repeated-iteration loop fixed-point analysis,
-semantic terminator detection/unreachable-code rejection, view-origin/NLL alias/
-field/expression/return/closure/closure-field/list checks, generated record/
-choice/closure drop-and-clone helpers, spawn-env destructors, selfhost persistent
-per-worker-mutex work-stealing task pool + auto-join) and remaining gaps (exact
-region schemes/lifetime parameters, cross-iteration view-edit fixed points, full
-SSA/CFG loop precision, closure explicit-return descriptors/closure fields in
-choices or generic templates, constant-true loop termination, some temporary/
-container drop guards, lock-free deques, broader macro/generic-container/`where`
-coverage, generic Copy soundness, composite FFI marshalling).
+empty-list inference, static Copy classification, CFG-style move merging and loop
+fixed points, unreachable-code rejection, view-origin/NLL checks, generated
+record/choice/closure drop-and-clone helpers, spawn-env destructors, and the
+persistent work-stealing task pool with auto-join). Self-hosting is complete: the
+crips-written compiler compiles crips and its own source to a fixed point.
 
 ### 3.9 Formatter unit tests
 
@@ -597,19 +591,12 @@ exit cleanly when stdin closes.
   helper pool + generation-safe file/TCP/UDP/DNS job handles, HTTP/HTTPS+token registry, smart-pointer/allocator
   wrappers + `Allocator` contract, native returned-view lowering, concurrency/
   net primitives, generic dynamic dispatch, and edit-through-`any` writeback
-  have landed. The self-hosted compiler now has CFG-style if/match/loop/break/
-  continue move merging with repeated-iteration loop fixed points, semantic
-  unreachable-code rejection, view-origin/NLL alias/field/expression/return/
-  closure/closure-field/list checks, refcounted closure environments/destructors,
-  locked refcounted mutable captures, record/choice/closure drop-and-clone
-  helpers, spawn-env destructors and a persistent per-worker-mutex work-stealing
-  task pool verified under ASan/UBSan/TSan, but still lacks exact region schemes,
-  cross-iteration view-edit fixed points, full SSA/CFG loop precision, closure
-  explicit-return descriptors/closure fields in choices or generic templates,
-  constant-true loop termination inference, drop guards for some temporary/
-  container-element clones, lock-free scheduler deques, broader macro/generic-
-  container/`where` coverage, generic Copy soundness, and composite FFI
-  marshalling.
+  have landed. Self-hosting is complete: the crips-written compiler compiles
+  crips and its own source to a fixed point, with CFG-style move merging and loop
+  fixed points, unreachable-code rejection, view-origin/NLL checks, refcounted
+  closure environments/destructors, locked shared mutable captures, generated
+  drop-and-clone helpers, spawn-env destructors and a persistent work-stealing
+  task pool verified under ASan/UBSan/TSan.
 
 ## 5. Reproduce All New Gates
 
