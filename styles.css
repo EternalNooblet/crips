@@ -56,13 +56,11 @@
   --container: 1240px;
   --gutter: 24px;
 
-  /* Surface hierarchy: radii and shadows vary by role, not one default */
-  --radius-terminal-sm: 4px;
-  --radius-frame: 6px;
+  /* Three surface roles: open/flat, framed, and elevated windows */
+  --radius-terminal: 8px;
   --radius-window: 12px;
-  --shadow-window: 0 32px 64px -32px rgba(0, 0, 0, 0.9), 0 8px 24px -16px rgba(0, 0, 0, 0.8);
-  --shadow-terminal: 0 20px 44px -28px rgba(0, 0, 0, 0.85);
-  --shadow-terminal-sm: 0 12px 26px -18px rgba(0, 0, 0, 0.8);
+  --shadow-window: 0 32px 64px -24px rgba(0, 0, 0, 0.95), 0 12px 28px -16px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --shadow-terminal: 0 20px 40px -24px rgba(0, 0, 0, 0.9), 0 6px 16px -10px rgba(0, 0, 0, 0.7);
 }
 
 /* ─── Reset / base ──────────────────────────────────────────────────── */
@@ -1050,13 +1048,13 @@ button {
   overflow: hidden;
 }
 
-/* Flat data surfaces: open hairline rules, square corners */
+/* Open editorial surfaces: no box, no corners, content sits in the row */
 .bench-panel,
 .safe-panel {
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border: 0;
   border-radius: 0;
   background: transparent;
+  overflow: visible;
 }
 
 .bench-panel .panel-head,
@@ -1066,34 +1064,51 @@ button {
   background: transparent;
 }
 
+.bench-panel .panel-head {
+  padding-top: 0;
+  border-bottom-color: var(--border-strong);
+}
+
+.bench-panel .panel-foot {
+  padding-bottom: 0;
+}
+
 .bench-panel .bench-list {
-  padding: 22px 0;
+  padding: 20px 0;
+}
+
+.bench-panel .bench-track {
+  height: 6px;
+  border: 0;
+  border-radius: 0;
 }
 
 .safe-panel .safe-list {
-  padding: 6px 0;
+  padding: 0;
 }
 
-/* Framed code window */
+.safe-panel .safe-list li {
+  padding: 14px 0;
+  font-size: 14.5px;
+}
+
+/* Framed code specimen: square sheet with a rule, no shadow */
 .snippet-panel {
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-frame);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--blue);
+  border-radius: 0;
+  background: var(--code-bg);
+}
+
+.snippet-panel .panel-foot {
   background: var(--surface);
 }
 
-/* Compact terminal: tight frame, small lift off the page */
+/* Framed terminal: compact, rounded, flat against the page */
 .mini-term {
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-terminal-sm);
-  background: var(--surface);
-  box-shadow: var(--shadow-terminal-sm);
-}
-
-/* Framed diagram */
-.interop-panel {
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-frame);
-  background: var(--surface);
+  border-radius: var(--radius-terminal);
+  background: var(--code-bg);
 }
 
 .panel-head {
@@ -1265,6 +1280,10 @@ button {
   align-items: center;
   padding: 24px 0;
   min-height: 190px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
 
 .flow-sources {
@@ -1304,11 +1323,12 @@ button {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 14px 12px;
-  border: 1px solid var(--blue);
-  border-radius: 6px;
-  background: var(--surface-2);
-  text-align: center;
+  padding: 4px 0 4px 16px;
+  border: 0;
+  border-left: 2px solid var(--blue);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
 }
 
 .flow-ms {
@@ -1326,14 +1346,18 @@ button {
   font-size: 10.5px;
 }
 
-/* Interop panel */
+/* Interop panel: open diagram, matches the editorial flow */
 .interop-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px auto 44px minmax(0, 1fr);
   gap: 6px;
   align-items: center;
-  padding: 24px 18px;
+  padding: 24px 0;
   min-height: 190px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
 
 .interop-stack {
@@ -1400,7 +1424,7 @@ button {
 
 .term-shell {
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-window);
+  border-radius: var(--radius-terminal);
   background: var(--surface);
   box-shadow: var(--shadow-terminal);
   overflow: hidden;
@@ -1955,7 +1979,7 @@ button {
 
   .interop-panel {
     grid-template-columns: minmax(0, 1fr) 22px auto 22px minmax(0, 1fr);
-    padding: 20px 12px;
+    padding: 20px 0;
   }
 
   .interop-stack .stack-chip,
