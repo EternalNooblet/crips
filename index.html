@@ -6,14 +6,22 @@
   <title>crips — Code, made crisp.</title>
   <meta name="description" content="crips is a fast, expressive programming language for building real software — native speed, memory safety, and zero-config tooling in one crisp package.">
   <meta name="theme-color" content="#05070c">
+  <link rel="canonical" href="https://crips.website/">
   <meta property="og:title" content="crips — Code, made crisp.">
   <meta property="og:description" content="A fast, expressive programming language for building real software. Native speed, memory safety, zero-config tooling.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://crips.website/">
-  <link rel="canonical" href="https://crips.website/">
+  <meta property="og:image" content="https://crips.website/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="crips — Code, made crisp. A fast, expressive programming language.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="crips — Code, made crisp.">
+  <meta name="twitter:description" content="A fast, expressive programming language for building real software.">
+  <meta name="twitter:image" content="https://crips.website/assets/og-image.png">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="assets/fonts/inter-tight-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <script>document.documentElement.classList.replace('no-js', 'js');</script>
   <script src="app.js" defer></script>
@@ -61,354 +69,157 @@
   <main id="main">
     <!-- ───────────────────────────── Hero ───────────────────────────── -->
     <section class="hero" id="top" aria-labelledby="hero-title">
-      <div class="hero-bg" aria-hidden="true">
-        <div class="hero-fallback"></div>
-        <canvas class="hero-canvas" id="prism-canvas"></canvas>
-        <div class="hero-grain"></div>
-        <div class="hero-vignette"></div>
-      </div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="hero-meta"><span>crips 1.0 in public beta</span><span>GPL-3.0</span></p>
 
-      <div class="container hero-inner">
-        <a class="announce" href="#quickstart">
-          <span class="announce-dot" aria-hidden="true"></span>
-          <span class="announce-text">crips 1.0 — now in public beta</span>
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 11.5l7-7M6 4.5h5.5V10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </a>
+          <h1 class="hero-title" id="hero-title">
+            <span>Code, made</span>
+            <span>crisp<span class="hero-dot">.</span></span>
+          </h1>
 
-        <h1 class="hero-title" id="hero-title">
-          <span class="hero-line">Code, made</span>
-          <span class="hero-line">crisp<span class="hero-dot">.</span></span>
-        </h1>
+          <p class="hero-sub"><strong>crips</strong> is a fast, expressive programming language for building real software — the clarity of a script with the speed of native code.</p>
 
-        <p class="hero-sub"><strong>crips</strong> is a fast, expressive programming language for building real software — the clarity of a script with the speed of native code.</p>
+          <div class="hero-actions">
+            <a class="btn btn-primary btn-lg" href="#quickstart">
+              Get started
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="btn btn-ghost btn-lg" href="#playground">Try it in the editor</a>
+          </div>
 
-        <div class="hero-actions">
-          <a class="btn btn-primary btn-lg" href="#quickstart">
-            Get started
-            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </a>
-          <a class="btn btn-ghost btn-lg" href="#playground">
-            <svg class="icon icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.4 12 8l-6.8 4.6z" fill="currentColor"/></svg>
-            See it in action
-          </a>
+          <div class="install" role="group" aria-label="Install crips with npm">
+            <span class="install-prompt" aria-hidden="true">$</span>
+            <code class="install-code" id="hero-install-code">npm install -g crips</code>
+            <button class="copy-btn copy-btn--install" type="button" data-copy-target="hero-install-code">
+              <span class="copy-icons" aria-hidden="true">
+                <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span class="copy-label">Copy</span>
+            </button>
+          </div>
+
+          <p class="hero-footnote">Linux, macOS, Windows, and WebAssembly. One command to start.</p>
         </div>
 
-        <div class="install" role="group" aria-label="Install crips with npm">
-          <span class="install-prompt" aria-hidden="true">$</span>
-          <code class="install-code" id="hero-install-code">npm install -g crips</code>
-          <button class="copy-btn copy-btn--install" type="button" data-copy-target="hero-install-code">
-            <span class="copy-icons" aria-hidden="true">
-              <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <span class="copy-label">Copy</span>
-          </button>
-        </div>
-      </div>
-
-      <a class="scroll-cue" href="#language" aria-label="Scroll to explore the language">
-        <span class="scroll-cue-text">Scroll to explore</span>
-        <span class="scroll-cue-line" aria-hidden="true"></span>
-      </a>
-    </section>
-
-    <!-- ───────────────────────────── Language / Playground ───────────────────────────── -->
-    <section class="section playground" id="language" aria-labelledby="language-title">
-      <div class="container">
-        <header class="section-head reveal">
-          <span class="eyebrow"><span class="eyebrow-dot"></span>The language</span>
-          <h2 id="language-title">Readable at a glance.<br><span class="text-dim">Fast at any scale.</span></h2>
-          <p>Small, consistent syntax. Predictable semantics. Everything compiles to native code, so your first prototype and your millionth request run on the same fast path.</p>
-        </header>
-
-        <div class="stage-wrap reveal" id="playground">
-          <div class="editor-shell" data-editor>
-            <div class="editor-window">
-              <div class="editor-top">
-                <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-
-                <div class="tabs" role="tablist" aria-label="Example crips programs">
-                  <button class="tab is-active" type="button" role="tab" id="tab-hello" aria-selected="true" aria-controls="panel-hello" tabindex="0">Hello</button>
-                  <button class="tab" type="button" role="tab" id="tab-async" aria-selected="false" aria-controls="panel-async" tabindex="-1">Async</button>
-                  <button class="tab" type="button" role="tab" id="tab-structs" aria-selected="false" aria-controls="panel-structs" tabindex="-1">Structs</button>
-                </div>
-
-                <div class="editor-actions">
-                  <button class="tool-btn tool-run" type="button" data-run>
-                    <svg class="icon icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.4 12 8l-6.8 4.6z" fill="currentColor"/></svg>
-                    <span>Run</span>
-                  </button>
-                  <button class="tool-btn copy-btn copy-btn--tool" type="button" data-copy-code>
-                    <span class="copy-icons" aria-hidden="true">
-                      <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                      <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    </span>
-                    <span class="copy-label">Copy code</span>
-                  </button>
-                </div>
+        <!-- ───────────────────────────── Playground ───────────────────────────── -->
+        <div class="hero-visual" id="playground">
+          <div class="editor-window" data-editor>
+            <div class="editor-top">
+              <div class="editor-id">
+                <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="editor-name">playground</span>
               </div>
 
-              <!-- Hello -->
-              <div class="tab-panel" id="panel-hello" role="tabpanel" aria-labelledby="tab-hello" tabindex="0">
-                <div class="code-pane">
-                  <div class="file-bar">
-                    <span class="file-path">
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
-                      examples/hello.cr
-                    </span>
-                    <span class="lang-tag">crips</span>
-                  </div>
-                  <pre class="code" aria-label="Example crips code, hello world"><code><span class="code-line"><span class="t-com">// hello.cr — your first crisp program</span></span><span class="code-line"><span class="t-kw">fn</span> <span class="t-fn">main</span>() {</span><span class="code-line">  <span class="t-kw">let</span> name = <span class="t-str">"world"</span></span><span class="code-line">  <span class="t-kw">let</span> greeting = <span class="t-str">"hello, <span class="t-interp">{name}</span>!"</span></span><span class="code-line"></span><span class="code-line">  <span class="t-fn">print</span>(greeting)</span><span class="code-line">}</span><span class="code-line"></span><span class="code-line">main()</span></code></pre>
-                </div>
-                <div class="output-pane">
-                  <div class="output-head">
-                    <span class="output-title">Output</span>
-                    <span class="output-status" data-status data-runtime="finished in 38 ms"><span class="status-dot" aria-hidden="true"></span><span class="status-text">finished in 38 ms</span></span>
-                  </div>
-                  <div class="output-body" data-output>
-                    <span class="term-line term-cmd">$ crips run examples/hello.cr</span>
-                    <span class="term-line term-out">hello, world!</span>
-                  </div>
-                  <div class="output-foot">
-                    <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>compiled in 38 ms</span>
-                    <span class="foot-meta">0 warnings · exit 0</span>
-                  </div>
-                </div>
+              <div class="tabs" role="tablist" aria-label="Example crips programs">
+                <button class="tab is-active" type="button" role="tab" id="tab-hello" aria-selected="true" aria-controls="panel-hello" tabindex="0">Hello</button>
+                <button class="tab" type="button" role="tab" id="tab-async" aria-selected="false" aria-controls="panel-async" tabindex="-1">Async</button>
+                <button class="tab" type="button" role="tab" id="tab-structs" aria-selected="false" aria-controls="panel-structs" tabindex="-1">Structs</button>
               </div>
 
-              <!-- Async -->
-              <div class="tab-panel" id="panel-async" role="tabpanel" aria-labelledby="tab-async" tabindex="0" hidden>
-                <div class="code-pane">
-                  <div class="file-bar">
-                    <span class="file-path">
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
-                      examples/async.cr
-                    </span>
-                    <span class="lang-tag">crips</span>
-                  </div>
-                  <pre class="code" aria-label="Example crips code, parallel HTTP requests"><code><span class="code-line"><span class="t-com">// async.cr — three requests, one await</span></span><span class="code-line"><span class="t-kw">import</span> std.http</span><span class="code-line"><span class="t-kw">import</span> std.task</span><span class="code-line"></span><span class="code-line"><span class="t-kw">let</span> base = <span class="t-str">"https://api.example.com"</span></span><span class="code-line"></span><span class="code-line"><span class="t-kw">async</span> <span class="t-kw">fn</span> <span class="t-fn">ping</span>(path: <span class="t-type">String</span>) <span class="t-op">-&gt;</span> <span class="t-type">String</span> {</span><span class="code-line">  <span class="t-kw">let</span> res = <span class="t-kw">await</span> http.<span class="t-fn">get</span>(<span class="t-str">"{base}{path}"</span>)</span><span class="code-line">  <span class="t-kw">return</span> res.ok <span class="t-op">?</span> res.text <span class="t-op">:</span> <span class="t-str">"offline"</span></span><span class="code-line">}</span><span class="code-line"></span><span class="code-line"><span class="t-kw">let</span> routes = [<span class="t-str">"/health"</span>, <span class="t-str">"/version"</span>, <span class="t-str">"/ready"</span>]</span><span class="code-line"><span class="t-kw">let</span> replies = <span class="t-kw">await</span> Task.<span class="t-fn">all</span>(routes.<span class="t-fn">map</span>(ping))</span><span class="code-line"></span><span class="code-line"><span class="t-kw">for</span> reply <span class="t-kw">in</span> replies {</span><span class="code-line">  <span class="t-fn">print</span>(<span class="t-str">"→ {reply}"</span>)</span><span class="code-line">}</span></code></pre>
+              <div class="editor-actions">
+                <button class="tool-btn tool-run" type="button" data-run>
+                  <svg class="icon icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.4 12 8l-6.8 4.6z" fill="currentColor"/></svg>
+                  <span>Run</span>
+                </button>
+                <button class="tool-btn copy-btn copy-btn--tool" type="button" data-copy-code>
+                  <span class="copy-icons" aria-hidden="true">
+                    <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </span>
+                  <span class="copy-label">Copy code</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Hello -->
+            <div class="tab-panel" id="panel-hello" role="tabpanel" aria-labelledby="tab-hello" tabindex="0">
+              <div class="code-pane">
+                <div class="file-bar">
+                  <span class="file-path">
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                    examples/hello.cr
+                  </span>
+                  <span class="lang-tag">crips</span>
                 </div>
-                <div class="output-pane">
-                  <div class="output-head">
-                    <span class="output-title">Output</span>
-                    <span class="output-status" data-status data-runtime="finished in 21 ms"><span class="status-dot" aria-hidden="true"></span><span class="status-text">finished in 21 ms</span></span>
-                  </div>
-                  <div class="output-body" data-output>
-                    <span class="term-line term-cmd">$ crips run examples/async.cr</span>
-                    <span class="term-line term-out"><span class="term-arrow">→</span> healthy</span>
-                    <span class="term-line term-out"><span class="term-arrow">→</span> v1.0.0</span>
-                    <span class="term-line term-out"><span class="term-arrow">→</span> ready</span>
-                  </div>
-                  <div class="output-foot">
-                    <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>3 requests in parallel</span>
-                    <span class="foot-meta">21 ms · exit 0</span>
-                  </div>
+                <pre class="code" aria-label="Example crips code, hello world"><code><span class="code-line"><span class="t-com">// hello.cr — your first crisp program</span></span><span class="code-line"><span class="t-kw">fn</span> <span class="t-fn">main</span>() {</span><span class="code-line">  <span class="t-kw">let</span> name = <span class="t-str">"world"</span></span><span class="code-line">  <span class="t-kw">let</span> greeting = <span class="t-str">"hello, <span class="t-interp">{name}</span>!"</span></span><span class="code-line"></span><span class="code-line">  <span class="t-fn">print</span>(greeting)</span><span class="code-line">}</span><span class="code-line"></span><span class="code-line">main()</span></code></pre>
+              </div>
+              <div class="output-pane">
+                <div class="output-head">
+                  <span class="output-title">Output</span>
+                  <span class="output-status" data-status data-runtime="finished in 38 ms"><span class="status-dot" aria-hidden="true"></span><span class="status-text">finished in 38 ms</span></span>
+                </div>
+                <div class="output-body" data-output>
+                  <span class="term-line term-cmd">$ crips run examples/hello.cr</span>
+                  <span class="term-line term-out">hello, world!</span>
+                </div>
+                <div class="output-foot">
+                  <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>compiled in 38 ms</span>
+                  <span class="foot-meta">0 warnings · exit 0</span>
                 </div>
               </div>
+            </div>
 
-              <!-- Structs -->
-              <div class="tab-panel" id="panel-structs" role="tabpanel" aria-labelledby="tab-structs" tabindex="0" hidden>
-                <div class="code-pane">
-                  <div class="file-bar">
-                    <span class="file-path">
-                      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
-                      examples/structs.cr
-                    </span>
-                    <span class="lang-tag">crips</span>
-                  </div>
-                  <pre class="code" aria-label="Example crips code, structs and pattern matching"><code><span class="code-line"><span class="t-com">// structs.cr — data that explains itself</span></span><span class="code-line"><span class="t-kw">enum</span> <span class="t-type">Role</span> { member, admin }</span><span class="code-line"></span><span class="code-line"><span class="t-kw">struct</span> <span class="t-type">User</span> {</span><span class="code-line">  id: <span class="t-type">Int</span></span><span class="code-line">  name: <span class="t-type">String</span></span><span class="code-line">  role: <span class="t-type">Role</span> = <span class="t-const">.member</span></span><span class="code-line">}</span><span class="code-line"></span><span class="code-line"><span class="t-kw">fn</span> <span class="t-fn">greet</span>(user: <span class="t-type">User</span>) <span class="t-op">-&gt;</span> <span class="t-type">String</span> {</span><span class="code-line">  <span class="t-kw">match</span> user.role {</span><span class="code-line">    <span class="t-const">.admin</span>  <span class="t-op">=&gt;</span> <span class="t-str">"Welcome back, {user.name}."</span></span><span class="code-line">    <span class="t-const">.member</span> <span class="t-op">=&gt;</span> <span class="t-str">"Hello, {user.name}."</span></span><span class="code-line">  }</span><span class="code-line">}</span><span class="code-line"></span><span class="code-line"><span class="t-kw">let</span> ada = <span class="t-type">User</span> { id: <span class="t-num">2</span>, name: <span class="t-str">"Ada"</span> }</span><span class="code-line"><span class="t-fn">print</span>(<span class="t-fn">greet</span>(ada))</span><span class="code-line"><span class="t-fn">print</span>(ada)</span></code></pre>
+            <!-- Async -->
+            <div class="tab-panel" id="panel-async" role="tabpanel" aria-labelledby="tab-async" tabindex="0" hidden>
+              <div class="code-pane">
+                <div class="file-bar">
+                  <span class="file-path">
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                    examples/async.cr
+                  </span>
+                  <span class="lang-tag">crips</span>
                 </div>
-                <div class="output-pane">
-                  <div class="output-head">
-                    <span class="output-title">Output</span>
-                    <span class="output-status" data-status data-runtime="finished in 41 ms"><span class="status-dot" aria-hidden="true"></span><span class="status-text">finished in 41 ms</span></span>
-                  </div>
-                  <div class="output-body" data-output>
-                    <span class="term-line term-cmd">$ crips run examples/structs.cr</span>
-                    <span class="term-line term-out">Hello, Ada.</span>
-                    <span class="term-line term-out"><span class="term-type">User</span> { id: <span class="term-num">2</span>, name: <span class="term-str">"Ada"</span>, role: <span class="term-const">.member</span> }</span>
-                  </div>
-                  <div class="output-foot">
-                    <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>compiled in 41 ms</span>
-                    <span class="foot-meta">0 warnings · exit 0</span>
-                  </div>
+                <pre class="code" aria-label="Example crips code, parallel HTTP requests"><code><span class="code-line"><span class="t-com">// async.cr — three requests, one await</span></span><span class="code-line"><span class="t-kw">import</span> std.http</span><span class="code-line"><span class="t-kw">import</span> std.task</span><span class="code-line"></span><span class="code-line"><span class="t-kw">let</span> base = <span class="t-str">"https://api.example.com"</span></span><span class="code-line"></span><span class="code-line"><span class="t-kw">async</span> <span class="t-kw">fn</span> <span class="t-fn">ping</span>(path: <span class="t-type">String</span>) <span class="t-op">-&gt;</span> <span class="t-type">String</span> {</span><span class="code-line">  <span class="t-kw">let</span> res = <span class="t-kw">await</span> http.<span class="t-fn">get</span>(<span class="t-str">"{base}{path}"</span>)</span><span class="code-line">  <span class="t-kw">return</span> res.ok <span class="t-op">?</span> res.text <span class="t-op">:</span> <span class="t-str">"offline"</span></span><span class="code-line">}</span><span class="code-line"></span><span class="code-line"><span class="t-kw">let</span> routes = [<span class="t-str">"/health"</span>, <span class="t-str">"/version"</span>, <span class="t-str">"/ready"</span>]</span><span class="code-line"><span class="t-kw">let</span> replies = <span class="t-kw">await</span> Task.<span class="t-fn">all</span>(routes.<span class="t-fn">map</span>(ping))</span><span class="code-line"></span><span class="code-line"><span class="t-kw">for</span> reply <span class="t-kw">in</span> replies {</span><span class="code-line">  <span class="t-fn">print</span>(<span class="t-str">"→ {reply}"</span>)</span><span class="code-line">}</span></code></pre>
+              </div>
+              <div class="output-pane">
+                <div class="output-head">
+                  <span class="output-title">Output</span>
+                  <span class="output-status" data-status data-runtime="finished in 21 ms"><span class="status-dot" aria-hidden="true"></span><span class="status-text">finished in 21 ms</span></span>
+                </div>
+                <div class="output-body" data-output>
+                  <span class="term-line term-cmd">$ crips run examples/async.cr</span>
+                  <span class="term-line term-out"><span class="term-arrow">→</span> healthy</span>
+                  <span class="term-line term-out"><span class="term-arrow">→</span> v1.0.0</span>
+                  <span class="term-line term-out"><span class="term-arrow">→</span> ready</span>
+                </div>
+                <div class="output-foot">
+                  <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>3 requests in parallel</span>
+                  <span class="foot-meta">21 ms · exit 0</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Structs -->
+            <div class="tab-panel" id="panel-structs" role="tabpanel" aria-labelledby="tab-structs" tabindex="0" hidden>
+              <div class="code-pane">
+                <div class="file-bar">
+                  <span class="file-path">
+                    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9 2.5v3h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                    examples/structs.cr
+                  </span>
+                  <span class="lang-tag">crips</span>
+                </div>
+                <pre class="code" aria-label="Example crips code, structs and pattern matching"><code><span class="code-line"><span class="t-com">// structs.cr — data that explains itself</span></span><span class="code-line"><span class="t-kw">enum</span> <span class="t-type">Role</span> { member, admin }</span><span class="code-line"></span><span class="code-line"><span class="t-kw">struct</span> <span class="t-type">User</span> {</span><span class="code-line">  id: <span class="t-type">Int</span></span><span class="code-line">  name: <span class="t-type">String</span></span><span class="code-line">  role: <span class="t-type">Role</span> = <span class="t-const">.member</span></span><span class="code-line">}</span><span class="code-line"></span><span class="code-line"><span class="t-kw">fn</span> <span class="t-fn">greet</span>(user: <span class="t-type">User</span>) <span class="t-op">-&gt;</span> <span class="t-type">String</span> {</span><span class="code-line">  <span class="t-kw">match</span> user.role {</span><span class="code-line">    <span class="t-const">.admin</span>  <span class="t-op">=&gt;</span> <span class="t-str">"Welcome back, {user.name}."</span></span><span class="code-line">    <span class="t-const">.member</span> <span class="t-op">=&gt;</span> <span class="t-str">"Hello, {user.name}."</span></span><span class="code-line">  }</span><span class="code-line">}</span><span class="code-line"></span><span class="code-line"><span class="t-kw">let</span> ada = <span class="t-type">User</span> { id: <span class="t-num">2</span>, name: <span class="t-str">"Ada"</span> }</span><span class="code-line"><span class="t-fn">print</span>(<span class="t-fn">greet</span>(ada))</span><span class="code-line"><span class="t-fn">print</span>(ada)</span></code></pre>
+              </div>
+              <div class="output-pane">
+                <div class="output-head">
+                  <span class="output-title">Output</span>
+                  <span class="output-status" data-status data-runtime="finished in 41 ms"><span class="status-dot" aria-hidden="true"></span><span class="status-text">finished in 41 ms</span></span>
+                </div>
+                <div class="output-body" data-output>
+                  <span class="term-line term-cmd">$ crips run examples/structs.cr</span>
+                  <span class="term-line term-out">Hello, Ada.</span>
+                  <span class="term-line term-out"><span class="term-type">User</span> { id: <span class="term-num">2</span>, name: <span class="term-str">"Ada"</span>, role: <span class="term-const">.member</span> }</span>
+                </div>
+                <div class="output-foot">
+                  <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>compiled in 41 ms</span>
+                  <span class="foot-meta">0 warnings · exit 0</span>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ───────────────────────────── Features ───────────────────────────── -->
-    <section class="section features" id="features" aria-labelledby="features-title">
-      <div class="features-glow" aria-hidden="true"></div>
-      <div class="container">
-        <header class="section-head reveal">
-          <span class="eyebrow"><span class="eyebrow-dot"></span>Why crips</span>
-          <h2 id="features-title">Small language.<br><span class="text-dim">Serious range.</span></h2>
-          <p>Every part of crips is tuned for clarity, speed, and trust — so you spend your time on the problem, not the plumbing.</p>
-        </header>
-
-        <div class="bento">
-          <!-- Fast -->
-          <article class="bento-card card-fast reveal" id="fast">
-            <div class="card-copy">
-              <div class="card-icon" aria-hidden="true">
-                <svg class="icon" viewBox="0 0 24 24"><path d="M13 2.5 5.5 13H11l-1 8.5L18.5 10H13z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
-              </div>
-              <h3 class="card-title">Fast by default</h3>
-              <p class="card-text">Compiles straight to native machine code ahead of time. No warm-up, no JIT spikes, predictable tail latency — fast on the first request and the millionth.</p>
-            </div>
-            <div class="card-visual bench" aria-hidden="true">
-              <div class="bench-head"><span>HTTP throughput</span><span class="bench-unit">requests / sec · higher is better</span></div>
-              <div class="bench-row bench-row--top">
-                <div class="bench-label"><span class="bench-name">crips</span><span class="bench-val">186k</span></div>
-                <div class="bench-track"><span class="bench-fill" style="--w: 100%"></span></div>
-              </div>
-              <div class="bench-row">
-                <div class="bench-label"><span class="bench-name">node.js</span><span class="bench-val">78k</span></div>
-                <div class="bench-track"><span class="bench-fill" style="--w: 41.9%"></span></div>
-              </div>
-              <div class="bench-row">
-                <div class="bench-label"><span class="bench-name">python</span><span class="bench-val">44k</span></div>
-                <div class="bench-track"><span class="bench-fill" style="--w: 23.7%"></span></div>
-              </div>
-              <div class="bench-foot"><span class="bench-badge">2.4× faster</span><span class="bench-note">JSON API · single core</span></div>
-            </div>
-          </article>
-
-          <!-- Expressive syntax -->
-          <article class="bento-card card-syntax reveal" id="syntax" style="--reveal-delay: 90ms">
-            <div class="card-copy">
-              <div class="card-icon" aria-hidden="true">
-                <svg class="icon" viewBox="0 0 24 24"><path d="m8 7-4.5 5L8 17M16 7l4.5 5L16 17M13.8 4.5l-3.6 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </div>
-              <h3 class="card-title">Expressive syntax</h3>
-              <p class="card-text">Say what you mean and move on. Pipelines, pattern matching, and string interpolation feel built in — because they are.</p>
-            </div>
-            <div class="card-visual snippet" aria-hidden="true">
-              <div class="snippet-head"><span class="snippet-file">team.cr</span><span class="snippet-live"><i></i>type-checked</span></div>
-              <pre class="snippet-code"><code><span class="t-kw">let</span> active = users
-  .<span class="t-fn">filter</span>(|u| u.active)
-  .<span class="t-fn">map</span>(|u| u.email)
-
-<span class="t-fn">print</span>(<span class="t-str">"{active.count()} teammates"</span>)</code></pre>
-              <div class="snippet-result"><span class="snippet-ok">✓</span> 1,284 teammates <span class="snippet-time">0.8 ms</span></div>
-            </div>
-          </article>
-
-          <!-- Memory safe -->
-          <article class="bento-card card-memory reveal" id="memory" style="--reveal-delay: 0ms">
-            <div class="card-copy">
-              <div class="card-icon" aria-hidden="true">
-                <svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.4c0 4.4 3.1 8.2 7.5 9.6 4.4-1.4 7.5-5.2 7.5-9.6V6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m8.8 12 2.2 2.2 4.3-4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </div>
-              <h3 class="card-title">Memory safe</h3>
-              <p class="card-text">No nulls. No dangling pointers. No garbage-collector pauses. Memory is checked when you compile, not when you're on call.</p>
-            </div>
-            <div class="card-visual safe-visual" aria-hidden="true">
-              <span class="safe-ring safe-ring--outer"></span>
-              <span class="safe-ring safe-ring--inner"></span>
-              <span class="safe-core">
-                <svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.4c0 4.4 3.1 8.2 7.5 9.6 4.4-1.4 7.5-5.2 7.5-9.6V6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m8.8 12 2.2 2.2 4.3-4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </span>
-              <span class="safe-chip safe-chip--1">no null</span>
-              <span class="safe-chip safe-chip--2">no leaks</span>
-              <span class="safe-chip safe-chip--3">bounds checked</span>
-              <span class="safe-chip safe-chip--4">no GC</span>
-            </div>
-          </article>
-
-          <!-- Zero-config tooling -->
-          <article class="bento-card card-tooling reveal" id="tooling" style="--reveal-delay: 80ms">
-            <div class="card-copy">
-              <div class="card-icon" aria-hidden="true">
-                <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m7 9 3 3-3 3M12.5 15H17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </div>
-              <h3 class="card-title">Zero-config tooling</h3>
-              <p class="card-text">Scaffold, format, test, and build with one binary. Sensible defaults come built in — a config file is only there if you want it.</p>
-            </div>
-            <div class="card-visual mini-term" aria-hidden="true">
-              <div class="mini-term-head"><span class="mini-folder"><i></i><i></i><i></i></span><span>~/atlas</span><span class="mini-version">crips 1.0</span></div>
-              <div class="mini-term-body">
-                <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips new atlas</span><span class="mini-ok">✓ 0.2s</span></div>
-                <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips test</span><span class="mini-ok">✓ 24 passed</span></div>
-                <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips build</span><span class="mini-ok">✓ 2.8 MB</span></div>
-              </div>
-            </div>
-          </article>
-
-          <!-- Fearless concurrency -->
-          <article class="bento-card card-concurrency reveal" id="concurrency" style="--reveal-delay: 160ms">
-            <div class="card-copy">
-              <div class="card-icon" aria-hidden="true">
-                <svg class="icon" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="5" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="19" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7 6c5 0 4 6 10 6M7 18c5 0 4-6 10-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-              </div>
-              <h3 class="card-title">Fearless concurrency</h3>
-              <p class="card-text">Structured async is part of the language. Launch tasks, await them together, and let the compiler rule out data races before your code runs.</p>
-            </div>
-            <div class="card-visual flow" aria-hidden="true">
-              <div class="flow-sources">
-                <span class="flow-chip">fetch()</span>
-                <span class="flow-chip">parse()</span>
-                <span class="flow-chip">render()</span>
-              </div>
-              <svg class="flow-wires" viewBox="0 0 120 96" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="flowGrad" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0" stop-color="#3b82f6" stop-opacity=".25"/>
-                    <stop offset=".55" stop-color="#60a5fa"/>
-                    <stop offset="1" stop-color="#a5f3fc"/>
-                  </linearGradient>
-                </defs>
-                <path d="M0 16C50 16 55 48 120 48" class="flow-wire"/>
-                <path d="M0 48H120" class="flow-wire flow-wire--2"/>
-                <path d="M0 80C50 80 55 48 120 48" class="flow-wire flow-wire--3"/>
-              </svg>
-              <div class="flow-result">
-                <span class="flow-ms">21 ms</span>
-                <span class="flow-cap">3 tasks · 1 await</span>
-              </div>
-            </div>
-          </article>
-
-          <!-- Seamless interop -->
-          <article class="bento-card card-interop reveal" id="interop" style="--reveal-delay: 80ms">
-            <div class="card-copy">
-              <div class="card-icon" aria-hidden="true">
-                <svg class="icon" viewBox="0 0 24 24"><path d="m9.5 14.5 5-5M12 6.5l1.8-1.8a3.7 3.7 0 0 1 5.2 5.2L17.2 11.7M12 17.5l-1.8 1.8a3.7 3.7 0 0 1-5.2-5.2L6.8 12.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-              </div>
-              <h3 class="card-title">Seamless interop</h3>
-              <p class="card-text">Bring your existing stack with you. Call C, C++, JavaScript, or WebAssembly directly from crips — and drop crips into a codebase without a rewrite.</p>
-            </div>
-            <div class="card-visual interop-map" aria-hidden="true">
-              <svg class="interop-wires" viewBox="0 0 480 190" preserveAspectRatio="xMidYMid meet">
-                <defs>
-                  <linearGradient id="interopGrad" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0" stop-color="#60a5fa" stop-opacity=".2"/>
-                    <stop offset=".5" stop-color="#93c5fd"/>
-                    <stop offset="1" stop-color="#60a5fa" stop-opacity=".25"/>
-                  </linearGradient>
-                </defs>
-                <g fill="none" stroke="url(#interopGrad)" stroke-width="1.5" stroke-linecap="round">
-                  <path d="M92 35C162 35 158 95 214 95" class="interop-wire"/>
-                  <path d="M98 155C162 155 158 95 214 95" class="interop-wire interop-wire--2"/>
-                  <path d="M388 35C318 35 322 95 266 95" class="interop-wire interop-wire--3"/>
-                  <path d="M382 155C318 155 322 95 266 95" class="interop-wire interop-wire--4"/>
-                </g>
-              </svg>
-              <span class="stack-chip stack-chip--c"><i class="stack-badge">C</i>C / C++</span>
-              <span class="stack-chip stack-chip--js"><i class="stack-badge">JS</i>JavaScript</span>
-              <span class="stack-chip stack-chip--wasm"><i class="stack-badge">W</i>WebAssembly</span>
-              <span class="stack-chip stack-chip--you"><i class="stack-badge">+</i>Your stack</span>
-              <span class="interop-hub">
-                <span class="hub-glow"></span>
-                <img src="assets/logo.svg" width="48" height="48" alt="">
-                <span class="hub-name">crips</span>
-              </span>
-            </div>
-          </article>
         </div>
       </div>
     </section>
@@ -417,30 +228,190 @@
     <section class="metrics-section" id="metrics" aria-labelledby="metrics-title">
       <div class="container">
         <h2 class="sr-only" id="metrics-title">crips in numbers</h2>
-        <div class="metrics-panel reveal">
-          <div class="metrics-beam" aria-hidden="true"></div>
+        <div class="metrics-grid">
           <div class="metric">
-            <div class="metric-value"><span data-count="38" data-decimals="0">38</span><span class="metric-unit">ms</span></div>
+            <div class="metric-value">38<span class="metric-unit">ms</span></div>
             <div class="metric-label">Median cold start</div>
             <p class="metric-desc">Ahead-of-time compiled. Instant first response, every time.</p>
           </div>
           <div class="metric">
-            <div class="metric-value"><span data-count="2.4" data-decimals="1">2.4</span><span class="metric-unit">×</span></div>
+            <div class="metric-value">2.4<span class="metric-unit">×</span></div>
             <div class="metric-label">HTTP throughput vs. Node.js</div>
             <p class="metric-desc">More requests per core — and a smaller cloud bill.</p>
           </div>
           <div class="metric">
-            <div class="metric-value"><span data-count="0" data-decimals="0">0</span></div>
+            <div class="metric-value">0</div>
             <div class="metric-label">GC pauses</div>
             <p class="metric-desc">Deterministic memory management. No stop-the-world cleanup, ever.</p>
           </div>
           <div class="metric">
-            <div class="metric-value"><span data-count="6" data-decimals="0">6</span></div>
+            <div class="metric-value">6</div>
             <div class="metric-label">Compile targets</div>
             <p class="metric-desc">Linux, macOS, Windows, WebAssembly, iOS, and Android. One codebase.</p>
           </div>
         </div>
-        <p class="metrics-note reveal">Benchmarks: crips 1.0.0-beta on AWS Graviton4 (8 vCPU), Linux 6.8, 10,000 runs. Node.js 22 for comparison. HTTP throughput on a JSON API workload; results vary by hardware.</p>
+        <p class="metrics-note">Benchmarks: crips 1.0.0-beta on AWS Graviton4 (8 vCPU), Linux 6.8, 10,000 runs. Node.js 22 for comparison. HTTP throughput on a JSON API workload; results vary by hardware.</p>
+      </div>
+    </section>
+
+    <!-- ───────────────────────────── Language / Features ───────────────────────────── -->
+    <section class="section language" id="language" aria-labelledby="language-title">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-label">01 / The language</p>
+          <h2 id="language-title">Readable at a glance.<br>Fast at any scale.</h2>
+          <p class="section-lead">Small, consistent syntax. Predictable semantics. Everything compiles to native code, so your first prototype and your millionth request run on the same fast path.</p>
+        </header>
+
+        <div class="feature-list" id="features">
+          <!-- 01 Fast -->
+          <article class="feature-row" id="fast">
+            <div class="feature-index" aria-hidden="true">01</div>
+            <div class="feature-copy">
+              <h3>Fast by default</h3>
+              <p>Compiles straight to native machine code ahead of time. No warm-up, no JIT spikes, predictable tail latency — fast on the first request and the millionth.</p>
+            </div>
+            <div class="feature-visual">
+              <div class="panel bench-panel" aria-hidden="true">
+                <div class="panel-head"><span class="panel-title">HTTP throughput</span><span class="panel-meta">requests/sec · higher is better</span></div>
+                <div class="bench-list">
+                  <div class="bench-row bench-row--top">
+                    <div class="bench-label"><span class="bench-name">crips</span><span class="bench-val">186k</span></div>
+                    <div class="bench-track"><span class="bench-fill" style="width: 100%"></span></div>
+                  </div>
+                  <div class="bench-row">
+                    <div class="bench-label"><span class="bench-name">node.js</span><span class="bench-val">78k</span></div>
+                    <div class="bench-track"><span class="bench-fill" style="width: 41.9%"></span></div>
+                  </div>
+                  <div class="bench-row">
+                    <div class="bench-label"><span class="bench-name">python</span><span class="bench-val">44k</span></div>
+                    <div class="bench-track"><span class="bench-fill" style="width: 23.7%"></span></div>
+                  </div>
+                </div>
+                <div class="panel-foot"><span class="panel-badge">2.4× faster</span><span>JSON API · single core</span></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 02 Syntax -->
+          <article class="feature-row" id="syntax">
+            <div class="feature-index" aria-hidden="true">02</div>
+            <div class="feature-copy">
+              <h3>Expressive syntax</h3>
+              <p>Say what you mean and move on. Pipelines, pattern matching, and string interpolation feel built in — because they are.</p>
+            </div>
+            <div class="feature-visual">
+              <div class="panel snippet-panel" aria-hidden="true">
+                <div class="panel-head"><span class="panel-title">team.cr</span><span class="panel-meta panel-meta--ok">type-checked</span></div>
+                <pre class="snippet-code"><code><span class="t-kw">let</span> active = users
+  .<span class="t-fn">filter</span>(|u| u.active)
+  .<span class="t-fn">map</span>(|u| u.email)
+
+<span class="t-fn">print</span>(<span class="t-str">"{active.count()} teammates"</span>)</code></pre>
+                <div class="panel-foot"><span class="panel-badge">✓ 1,284 teammates</span><span>0.8 ms</span></div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 03 Memory -->
+          <article class="feature-row" id="memory">
+            <div class="feature-index" aria-hidden="true">03</div>
+            <div class="feature-copy">
+              <h3>Memory safe</h3>
+              <p>No nulls. No dangling pointers. No garbage-collector pauses. Memory is checked when you compile, not when you're on call.</p>
+            </div>
+            <div class="feature-visual">
+              <div class="panel safe-panel" aria-hidden="true">
+                <div class="panel-head"><span class="panel-title">Checked at compile time</span><span class="panel-meta">crips check</span></div>
+                <ul class="safe-list">
+                  <li><span class="safe-check">✓</span><span>No null references</span><span class="safe-status">enforced</span></li>
+                  <li><span class="safe-check">✓</span><span>Bounds checked</span><span class="safe-status">enforced</span></li>
+                  <li><span class="safe-check">✓</span><span>No dangling pointers</span><span class="safe-status">enforced</span></li>
+                  <li><span class="safe-check">✓</span><span>No GC pauses</span><span class="safe-status">deterministic</span></li>
+                </ul>
+              </div>
+            </div>
+          </article>
+
+          <!-- 04 Tooling -->
+          <article class="feature-row" id="tooling">
+            <div class="feature-index" aria-hidden="true">04</div>
+            <div class="feature-copy">
+              <h3>Zero-config tooling</h3>
+              <p>Scaffold, format, test, and build with one binary. Sensible defaults come built in — a config file is only there if you want it.</p>
+            </div>
+            <div class="feature-visual">
+              <div class="panel mini-term" aria-hidden="true">
+                <div class="panel-head"><span class="panel-title">~/atlas</span><span class="panel-meta">crips 1.0</span></div>
+                <div class="mini-term-body">
+                  <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips new atlas</span><span class="mini-ok">✓ 0.2s</span></div>
+                  <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips test</span><span class="mini-ok">✓ 24 passed</span></div>
+                  <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips build</span><span class="mini-ok">✓ 2.8 MB</span></div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 05 Concurrency -->
+          <article class="feature-row" id="concurrency">
+            <div class="feature-index" aria-hidden="true">05</div>
+            <div class="feature-copy">
+              <h3>Fearless concurrency</h3>
+              <p>Structured async is part of the language. Launch tasks, await them together, and let the compiler rule out data races before your code runs.</p>
+            </div>
+            <div class="feature-visual">
+              <div class="panel flow-panel" aria-hidden="true">
+                <div class="flow-sources">
+                  <span class="flow-chip">fetch()</span>
+                  <span class="flow-chip">parse()</span>
+                  <span class="flow-chip">render()</span>
+                </div>
+                <svg class="flow-wires" viewBox="0 0 120 150" preserveAspectRatio="none">
+                  <path d="M0 25C40 25 40 75 120 75"/>
+                  <path d="M0 75H120"/>
+                  <path d="M0 125C40 125 40 75 120 75"/>
+                </svg>
+                <div class="flow-result">
+                  <span class="flow-ms">21 ms</span>
+                  <span class="flow-cap">3 tasks · 1 await</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- 06 Interop -->
+          <article class="feature-row" id="interop">
+            <div class="feature-index" aria-hidden="true">06</div>
+            <div class="feature-copy">
+              <h3>Seamless interop</h3>
+              <p>Bring your existing stack with you. Call C, C++, JavaScript, or WebAssembly directly from crips — and drop crips into a codebase without a rewrite.</p>
+            </div>
+            <div class="feature-visual">
+              <div class="panel interop-panel" aria-hidden="true">
+                <div class="interop-stack">
+                  <span class="stack-chip">C / C++</span>
+                  <span class="stack-chip">JavaScript</span>
+                  <span class="stack-chip">WebAssembly</span>
+                </div>
+                <svg class="interop-wires" viewBox="0 0 80 150" preserveAspectRatio="none">
+                  <path d="M0 25C40 25 40 75 80 75"/>
+                  <path d="M0 75H80"/>
+                  <path d="M0 125C40 125 40 75 80 75"/>
+                </svg>
+                <div class="interop-hub">
+                  <img src="assets/logo.svg" width="36" height="36" alt="">
+                  <span class="hub-name">crips</span>
+                </div>
+                <svg class="interop-wires" viewBox="0 0 80 150" preserveAspectRatio="none">
+                  <path d="M0 75H80"/>
+                </svg>
+                <div class="interop-stack interop-stack--right">
+                  <span class="stack-chip">Your stack</span>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
 
@@ -448,10 +419,10 @@
     <section class="section quickstart" id="quickstart" aria-labelledby="quickstart-title">
       <div class="container">
         <div class="quickstart-grid">
-          <div class="quickstart-copy reveal">
-            <span class="eyebrow"><span class="eyebrow-dot"></span>Quickstart</span>
-            <h2 id="quickstart-title">From zero to crisp<br><span class="text-dim">in under a minute.</span></h2>
-            <p>Install the CLI, scaffold a project, and run it. No config files, no boilerplate — just one command at a time.</p>
+          <div class="quickstart-copy">
+            <p class="section-label">02 / Quickstart</p>
+            <h2 id="quickstart-title">From zero to crisp<br>in under a minute.</h2>
+            <p class="section-lead">Install the CLI, scaffold a project, and run it. No config files, no boilerplate — just one command at a time.</p>
             <div class="quickstart-actions">
               <a class="btn btn-primary" href="#playground">
                 Explore code examples
@@ -461,15 +432,12 @@
             <p class="quickstart-note"><span>GPL-3.0 licensed</span><span>Free and open source</span><span>Public beta</span></p>
           </div>
 
-          <div class="quickstart-term-wrap reveal" style="--reveal-delay: 110ms">
+          <div class="quickstart-term">
             <div class="term-shell">
               <div class="term-top">
-                <div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+                <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
                 <span class="term-title">quickstart — zsh</span>
-                <span class="term-time">
-                  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 5v3.2l2 1.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                  ~60 sec
-                </span>
+                <span class="term-time">~60 sec</span>
               </div>
               <div class="term-body">
                 <div class="term-step">
@@ -479,7 +447,7 @@
                     <code>npm install -g crips</code>
                     <button class="copy-btn copy-btn--icon" type="button" data-copy="npm install -g crips" aria-label="Copy install command" title="Copy command">
                       <span class="copy-icons" aria-hidden="true">
-                        <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                         <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                       </span>
                     </button>
@@ -493,7 +461,7 @@
                     <code>crips new hello &amp;&amp; cd hello</code>
                     <button class="copy-btn copy-btn--icon" type="button" data-copy="crips new hello &amp;&amp; cd hello" aria-label="Copy scaffold command" title="Copy command">
                       <span class="copy-icons" aria-hidden="true">
-                        <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                         <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                       </span>
                     </button>
@@ -507,7 +475,7 @@
                     <code>crips run</code>
                     <button class="copy-btn copy-btn--icon" type="button" data-copy="crips run" aria-label="Copy run command" title="Copy command">
                       <span class="copy-icons" aria-hidden="true">
-                        <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                         <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                       </span>
                     </button>
@@ -518,7 +486,7 @@
                   <span class="term-result-line"><span class="term-ok">✓</span> project created in 0.2s</span>
                   <span class="term-result-line"><span class="term-ok">✓</span> compiled in 38 ms · 0 warnings</span>
                   <span class="term-result-out">hello, world!</span>
-                  <span class="term-prompt-line" aria-hidden="true"><span class="cmd-prompt">❯</span><span class="term-cursor"></span></span>
+                  <span class="term-cmd-line" aria-hidden="true"><span class="cmd-prompt">❯</span><span class="term-cursor"></span></span>
                 </div>
               </div>
             </div>
@@ -530,74 +498,24 @@
     <!-- ───────────────────────────── Closing CTA ───────────────────────────── -->
     <section class="closing" aria-labelledby="closing-title">
       <div class="container">
-        <div class="cta-panel reveal">
-          <div class="cta-art" aria-hidden="true">
-            <svg viewBox="0 0 1200 620" preserveAspectRatio="xMidYMid slice">
-              <defs>
-                <linearGradient id="ctaBlade" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0" stop-color="#1d4ed8" stop-opacity="0"/>
-                  <stop offset=".25" stop-color="#2563eb" stop-opacity=".35"/>
-                  <stop offset=".55" stop-color="#60a5fa" stop-opacity=".8"/>
-                  <stop offset=".66" stop-color="#e0f2fe" stop-opacity=".95"/>
-                  <stop offset=".74" stop-color="#60a5fa" stop-opacity=".5"/>
-                  <stop offset="1" stop-color="#1d4ed8" stop-opacity="0"/>
-                </linearGradient>
-                <linearGradient id="ctaBladeSoft" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0" stop-color="#1d4ed8" stop-opacity="0"/>
-                  <stop offset=".4" stop-color="#3b82f6" stop-opacity=".42"/>
-                  <stop offset=".7" stop-color="#93c5fd" stop-opacity=".62"/>
-                  <stop offset="1" stop-color="#1d4ed8" stop-opacity="0"/>
-                </linearGradient>
-                <linearGradient id="ctaRim" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0" stop-color="#fff" stop-opacity="0"/>
-                  <stop offset=".45" stop-color="#bfdbfe" stop-opacity=".8"/>
-                  <stop offset=".65" stop-color="#fff" stop-opacity=".95"/>
-                  <stop offset="1" stop-color="#60a5fa" stop-opacity="0"/>
-                </linearGradient>
-                <linearGradient id="ctaFade" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stop-color="#fff"/>
-                  <stop offset=".35" stop-color="#fff"/>
-                  <stop offset="1" stop-color="#000"/>
-                </linearGradient>
-                <mask id="ctaMask"><rect width="1200" height="620" fill="url(#ctaFade)"/></mask>
-                <filter id="ctaBlur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="18"/></filter>
-                <filter id="ctaBlurSm" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="4"/></filter>
-              </defs>
-              <g mask="url(#ctaMask)">
-                <g transform="translate(600 310) rotate(-58)">
-                  <rect x="-900" y="120" width="1800" height="120" fill="url(#ctaBladeSoft)" filter="url(#ctaBlur)" opacity=".55"/>
-                  <rect x="-900" y="-30" width="1800" height="150" fill="url(#ctaBlade)" opacity=".82"/>
-                  <rect x="-900" y="118" width="1800" height="7" fill="url(#ctaRim)" opacity=".9" filter="url(#ctaBlurSm)"/>
-                  <rect x="-900" y="162" width="1800" height="46" fill="url(#ctaBladeSoft)" opacity=".5"/>
-                  <rect x="-900" y="212" width="1800" height="5" fill="url(#ctaRim)" opacity=".7"/>
-                  <rect x="-900" y="-136" width="1800" height="52" fill="url(#ctaBladeSoft)" opacity=".42"/>
-                  <rect x="-900" y="-142" width="1800" height="4" fill="url(#ctaRim)" opacity=".75"/>
-                  <rect x="-900" y="286" width="1800" height="26" fill="url(#ctaBladeSoft)" opacity=".32"/>
-                </g>
-              </g>
-            </svg>
-            <div class="cta-grain"></div>
-            <div class="cta-vignette"></div>
-          </div>
+        <div class="cta-panel">
           <div class="cta-content">
-            <span class="eyebrow eyebrow--glass"><span class="eyebrow-dot"></span>crips 1.0 · public beta</span>
-            <h2 id="closing-title">Ready to write<br>something <span class="cta-accent">crisp?</span></h2>
-            <p>Join the public beta and ship your next idea at native speed. It takes less than a minute to start.</p>
+            <p class="cta-label">crips 1.0 · public beta</p>
+            <h2 id="closing-title">Ready to write<br>something crisp?</h2>
+            <p class="cta-text">Join the public beta and ship your next idea at native speed. It takes less than a minute to start.</p>
             <div class="cta-actions">
-              <a class="btn btn-primary btn-lg" href="#quickstart">
+              <a class="btn btn-dark btn-lg" href="#quickstart">
                 Get started
                 <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </a>
-              <a class="btn btn-ghost btn-lg" href="#language">
-                Explore the language
-              </a>
+              <a class="btn btn-outline-light btn-lg" href="#language">Explore the language</a>
             </div>
-            <div class="install install--cta" role="group" aria-label="Install crips with npm">
+            <div class="install install--dark" role="group" aria-label="Install crips with npm">
               <span class="install-prompt" aria-hidden="true">$</span>
               <code class="install-code" id="cta-install-code">npm install -g crips</code>
               <button class="copy-btn copy-btn--install" type="button" data-copy-target="cta-install-code">
                 <span class="copy-icons" aria-hidden="true">
-                  <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                   <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </span>
                 <span class="copy-label">Copy</span>
@@ -648,11 +566,9 @@
 
       <div class="footer-bottom">
         <span>© <span data-year>2026</span> crips. GPL-3.0 licensed.</span>
-        <span class="footer-credit">Built with crips. Obviously.</span>
+        <span>Built with crips. Obviously.</span>
         <a class="back-top" href="#top">Back to top <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5v-9M4 7.5l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
       </div>
-
-      <div class="footer-word" aria-hidden="true">crips</div>
     </div>
   </footer>
 
