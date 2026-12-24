@@ -451,15 +451,24 @@ button {
 /* Install command bar */
 .install {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   max-width: 100%;
-  height: 46px;
+  min-height: 46px;
   margin-top: 22px;
-  padding: 0 8px 0 16px;
+  padding: 7px 8px 7px 16px;
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   background: var(--surface);
+}
+
+.install-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .install-prompt {
@@ -470,12 +479,20 @@ button {
   user-select: none;
 }
 
+.install-code .nowrap,
+.cmd-row code .nowrap {
+  white-space: nowrap;
+}
+
 .install-code {
+  min-width: 0;
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 13.5px;
+  line-height: 1.45;
   letter-spacing: -0.01em;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .copy-btn {
@@ -507,6 +524,7 @@ button {
 .copy-btn--install {
   height: 32px;
   padding: 0 10px;
+  margin-left: auto;
 }
 
 .copy-icons {
@@ -1492,19 +1510,29 @@ button {
   background: var(--code-bg);
 }
 
+.cmd-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .cmd-prompt {
   color: var(--blue-text);
   font-family: var(--font-mono);
   font-size: 12.5px;
+  flex: none;
 }
 
 .cmd-row code {
+  min-width: 0;
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 12.5px;
-  white-space: nowrap;
-  overflow-x: auto;
-  margin-right: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 
 .copy-btn--icon {
@@ -1759,6 +1787,29 @@ button {
   }
 }
 
+@media (min-width: 921px) and (max-width: 1180px) {
+  .editor-top {
+    grid-template-columns: 1fr auto;
+    row-gap: 10px;
+  }
+
+  .editor-id {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .editor-actions {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .tabs {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+  }
+}
+
 @media (max-width: 920px) {
   .hero {
     padding: 52px 0 64px;
@@ -1937,14 +1988,17 @@ button {
 
   .editor-id {
     grid-column: 1;
+    grid-row: 1;
   }
 
   .editor-actions {
     grid-column: 2;
+    grid-row: 1;
   }
 
   .tabs {
     grid-column: 1 / -1;
+    grid-row: 2;
     justify-self: stretch;
     display: flex;
   }
@@ -2057,16 +2111,17 @@ button {
   }
 }
 
-@media (max-width: 400px) {
+@media (max-width: 430px) {
   .install {
-    height: auto;
-    min-height: 46px;
     padding: 6px 8px 6px 12px;
-    flex-wrap: wrap;
   }
 
   .install-code {
     font-size: 12px;
+  }
+
+  .cmd-row code {
+    font-size: 11.5px;
   }
 
   .editor-actions .copy-btn--tool .copy-label {
@@ -2100,6 +2155,12 @@ button {
 
   .interop-stack--right {
     grid-column: 3;
+  }
+}
+
+@media (max-width: 340px) {
+  .cmd-row code {
+    font-size: 11px;
   }
 }
 
