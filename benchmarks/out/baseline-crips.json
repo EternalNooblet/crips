@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "language": "crips",
+  "compiler": "crips 0.1.0",
+  "clang": "clang version 23.1.7",
+  "runs": 7,
+  "warmup": 1,
+  "flags": "-O3 -march=native -flto -fuse-ld=lld -s -fno-asynchronous-unwind-tables -fno-unwind-tables",
+  "workloads": {
+    "fib": {
+      "checksum": "9227465",
+      "median_ms": 22.296,
+      "min_ms": 21.722,
+      "max_ms": 23.495,
+      "runs_ms": [
+        23.428,
+        21.722,
+        21.799,
+        22.248,
+        23.495,
+        22.296,
+        23.495
+      ],
+      "binary_bytes": 5648,
+      "compile_ms": 55.3
+    },
+    "sieve": {
+      "checksum": "664579",
+      "median_ms": 14.868,
+      "min_ms": 13.4,
+      "max_ms": 15.161,
+      "runs_ms": [
+        14.868,
+        15.161,
+        15.117,
+        14.639,
+        13.4,
+        15.016,
+        14.717
+      ],
+      "binary_bytes": 6776,
+      "compile_ms": 64.9
+    },
+    "mandelbrot": {
+      "checksum": "58231414",
+      "median_ms": 123.071,
+      "min_ms": 121.429,
+      "max_ms": 123.953,
+      "runs_ms": [
+        123.071,
+        121.429,
+        123.227,
+        122.544,
+        123.147,
+        123.953,
+        122.737
+      ],
+      "binary_bytes": 6336,
+      "compile_ms": 59.5
+    },
+    "matmul": {
+      "checksum": "329107716048",
+      "median_ms": 44.351,
+      "min_ms": 43.13,
+      "max_ms": 45.664,
+      "runs_ms": [
+        45.049,
+        43.13,
+        44.273,
+        45.664,
+        44.351,
+        44.317,
+        45.102
+      ],
+      "binary_bytes": 6744,
+      "compile_ms": 69.3
+    },
+    "text": {
+      "checksum": "1581327011706",
+      "median_ms": 35.008,
+      "min_ms": 34.187,
+      "max_ms": 35.38,
+      "runs_ms": [
+        35.043,
+        35.109,
+        34.187,
+        35.008,
+        34.978,
+        35.38,
+        34.222
+      ],
+      "binary_bytes": 6696,
+      "compile_ms": 62.4
+    }
+  }
+}

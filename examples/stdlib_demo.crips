@@ -1,0 +1,10 @@
+(set StdlibDemo
+  (export main)
+  (use Math (clamp gcd))
+  (use TextUtil (repeat join-with))
+  (use Json (escape))
+
+  (cane main () -> ()
+    (println (format "clamp=~a gcd=~a" (clamp 15 0 10) (gcd 48 18)))
+    (println (join-with ", " (list (repeat "ha" 2) "done")))
+    (println (escape "a\"b\\c"))))

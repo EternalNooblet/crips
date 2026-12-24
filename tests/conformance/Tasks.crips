@@ -1,0 +1,24 @@
+(set ConformanceTasks
+  (cane compute () -> Int
+    7)
+
+  (test "spawn zero-argument cane and await"
+    (let t (spawn (cane () -> Int 42)))
+    (let v (await t))
+    (assert (== v 42)))
+
+  (test "spawn named zero-argument cane"
+    (let t (spawn compute))
+    (assert (== (await t) 7)))
+
+  (test "spawn captures transferable values"
+    (let base 10)
+    (let msg "hello")
+    (let t (spawn (cane () -> Int (+ base (text-len msg)))))
+    (assert (== (await t) 15)))
+
+  (test "multiple structured tasks complete on await"
+    (let t1 (spawn (cane () -> Int (+ 1 2))))
+    (let t2 (spawn (cane () -> Int (* 3 4))))
+    (assert (== (await t1) 3))
+    (assert (== (await t2) 12))))

@@ -1,0 +1,57 @@
+(set ConformanceLoops
+  (blueprint Pair
+    (a Int)
+    (b Int))
+
+  (test "while loop with continue and break"
+    (var i 0)
+    (var sum 0)
+    (while (< i 10)
+      (put! i (+ i 1))
+      (if (== (% i 2) 0)
+          (continue)
+          (put! sum (+ sum i))))
+    (assert (== i 10))
+    (assert (== sum 25)))
+
+  (test "while loop break"
+    (var n 0)
+    (while true
+      (if (>= n 3)
+          (break)
+          (put! n (+ n 1))))
+    (assert (== n 3)))
+
+  (test "loop returns a break value"
+    (var n 0)
+    (let total
+      (loop
+        (if (>= n 5)
+            (break n)
+            (do
+              (put! n (+ n 1))))))
+    (assert (== total 5))
+    (assert (== n 5)))
+
+  (test "for over range sums exclusive end"
+    (var sum 0)
+    (for x (range 1 6)
+      (put! sum (+ sum x)))
+    (assert (== sum 15))
+    (var count 0)
+    (for x (range 0 5)
+      (if (== x 2) (continue) ())
+      (if (== x 4) (break) ())
+      (put! count (+ count 1)))
+    (assert (== count 3)))
+
+  (test "for over list with destructurable patterns"
+    (var sum 0)
+    (for x (list 2 4 6)
+      (put! sum (+ sum x)))
+    (assert (== sum 12))
+    (let pairs (list (Pair 1 2) (Pair 3 4)))
+    (var total 0)
+    (for (Pair a b) pairs
+      (put! total (+ total (+ a b))))
+    (assert (== total 10))))

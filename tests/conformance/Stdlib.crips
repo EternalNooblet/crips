@@ -1,0 +1,33 @@
+(set ConformanceStdlib
+  (use Math (clamp gcd min3 max3 square))
+  (use TextUtil (repeat join-with))
+  (use Json (escape unescape))
+
+  (test "Math set"
+    (assert (== (clamp 5 0 10) 5))
+    (assert (== (clamp -3 0 10) 0))
+    (assert (== (clamp 99 0 10) 10))
+    (assert (== (square 7) 49))
+    (assert (== (min3 3 1 2) 1))
+    (assert (== (max3 3 1 2) 3))
+    (assert (== (gcd 48 18) 6))
+    (assert (== (gcd 17 5) 1)))
+
+  (test "TextUtil set"
+    (assert (== (repeat "ab" 3) "ababab"))
+    (assert (== (repeat "x" 0) ""))
+    (assert (== (join-with ", " (list "a" "b" "c")) "a, b, c"))
+    (assert (== (join-with "-" (list)) ""))
+    (assert (== (join-with "-" (list "solo")) "solo")))
+
+  (test "Json escape and unescape"
+    (assert (== (escape "plain") "plain"))
+    (let quoted (text-concat "a" (format "~a" #\")))
+    (assert (== (escape quoted) "a\\\""))
+    (let slash (text-concat "a" (text-from-char #\\)))
+    (assert (== (escape slash) "a\\\\"))
+    (let raw (text-concat "line1" (text-concat (format "~a" #\newline) "line2")))
+    (let esc (escape raw))
+    (assert (== esc "line1\\nline2"))
+    (assert (== (unescape esc) raw))
+    (assert (== (unescape (escape "quote:\" slash:\\ tab:\t")) "quote:\" slash:\\ tab:\t"))))

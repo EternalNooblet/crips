@@ -1,0 +1,5 @@
+(set CfUnsafeRequired
+  (extern "c" abs ((x Int)) -> Int)
+
+  (cane main () -> Int
+    (abs -5)))

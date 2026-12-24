@@ -1,0 +1,11 @@
+(set TaskDemo
+  (export main)
+
+  (cane work ((n Int)) -> Int
+    (+ n 1))
+
+  (cane main () -> ()
+    (let base 10)
+    (let t1 (spawn (cane () -> Int (work base))))
+    (let t2 (spawn (cane () -> Int (* 6 7))))
+    (println (format "t1=~a t2=~a" (await t1) (await t2)))))

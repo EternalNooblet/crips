@@ -1,0 +1,7 @@
+(set CfViewTakeParam
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-param ((p (take Point))) -> (view Point)
+    p))

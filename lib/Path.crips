@@ -1,0 +1,32 @@
+(set Path
+  (export join basename dirname)
+
+  (cane (last-slash) ((s (view Text))) -> Int
+    (var i 0)
+    (var found -1)
+    (let n (len s))
+    (while (< i n)
+      (if (== (at s i) #\/) (put! found i) ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane join ((a (view Text)) (b (view Text))) -> Text
+    (if (or (empty? a) (== b ""))
+        (text-concat a b)
+        (if (== (at a (- (len a) 1)) #\/)
+            (text-concat a b)
+            (text-concat (text-concat a "/") b))))
+
+  (cane basename ((p (view Text))) -> Text
+    (let idx (last-slash p))
+    (if (< idx 0)
+        (text-slice p 0 (len p))
+        (text-slice p (+ idx 1) (len p))))
+
+  (cane dirname ((p (view Text))) -> Text
+    (let idx (last-slash p))
+    (if (< idx 0)
+        ""
+        (if (== idx 0)
+            "/"
+            (text-slice p 0 idx)))))

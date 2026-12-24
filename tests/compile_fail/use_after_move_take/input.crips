@@ -1,0 +1,12 @@
+(set CfUseAfterMove
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> Int
+    (let tok (Token 1))
+    (let a (consume tok))
+    (let b (consume tok))
+    (+ a b)))

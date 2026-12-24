@@ -1,0 +1,31 @@
+[package]
+name = "crips-bench"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "fib"
+path = "fib.rs"
+
+[[bin]]
+name = "sieve"
+path = "sieve.rs"
+
+[[bin]]
+name = "mandelbrot"
+path = "mandelbrot.rs"
+
+[[bin]]
+name = "matmul"
+path = "matmul.rs"
+
+[[bin]]
+name = "text"
+path = "text.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

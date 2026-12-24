@@ -1,0 +1,28 @@
+(set Shapes
+  (export Shape main)
+
+  (blueprint Shape
+    (case Circle (radius Float))
+    (case Rect (width Float) (height Float)))
+
+  (contract Describe
+    (cane describe ((self (view Self))) -> Text))
+
+  (contract Measured
+    (cane area ((self (view Self))) -> Float))
+
+  (implement Describe Shape
+    (cane describe ((self (view Shape))) -> Text
+      (match self
+        ((Circle r) (format "circle r=~a" r))
+        ((Rect w h) (format "rect ~a x ~a" w h)))))
+
+  (implement Measured Shape
+    (cane area ((self (view Shape))) -> Float
+      (match self
+        ((Circle r) (* (* 3.0 r) r))
+        ((Rect w h) (* w h)))))
+
+  (cane main () -> ()
+    (for s (list (Circle 2.0) (Rect 3.0 4.0))
+      (println (format "~a => area ~a" (describe s) (area s))))))

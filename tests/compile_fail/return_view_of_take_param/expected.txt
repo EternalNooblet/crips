@@ -1,0 +1,1 @@
+was taken by value and is destroyed when this cane returns

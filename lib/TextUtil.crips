@@ -1,0 +1,22 @@
+(set TextUtil
+  (export repeat join-with)
+
+  (cane repeat ((s Text) (n Int)) -> Text
+    (var out "")
+    (var i 0)
+    (while (< i n)
+      (put! out (text-concat out s))
+      (put! i (+ i 1)))
+    out)
+
+  (cane join-with ((sep Text) (parts (view (List Text)))) -> Text
+    (var out "")
+    (var first true)
+    (var i 0)
+    (while (< i (len parts))
+      (if first
+          (put! first false)
+          (put! out (text-concat out sep)))
+      (put! out (text-concat out (at parts i)))
+      (put! i (+ i 1)))
+    out))

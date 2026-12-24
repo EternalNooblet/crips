@@ -1,0 +1,25 @@
+(set WordCount
+  (export count-words main)
+
+  (cane count-words ((s (take Text))) -> Int
+    (var count 0)
+    (var in-word false)
+    (var i 0)
+    (while (< i (text-len s))
+      (let code (char-code (at s i)))
+      (let space (or (== code 32)
+                     (or (== code 9)
+                         (or (== code 10) (== code 13)))))
+      (if space
+          (put! in-word false)
+          (if in-word
+              ()
+              (do
+                (put! in-word true)
+                (put! count (+ count 1)))))
+      (put! i (+ i 1)))
+    count)
+
+  (cane main () -> ()
+    (let line "the quick  brown fox")
+    (println (format "words: ~a" (count-words line)))))

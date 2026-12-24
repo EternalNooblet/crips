@@ -1,0 +1,68 @@
+(set ConformanceOutcome
+  (cane parse-positive ((s (view Text))) -> (Outcome Int Problem)
+    (if (empty? s)
+        (Err (problem "empty input"))
+        (do
+          (let n (? (parse-int s)))
+          (if (> n 0)
+              (Ok n)
+              (Err (problem "not positive" (int->text n)))))))
+
+  (cane text-error () -> (Outcome Int Text)
+    (Err "text failure"))
+
+  (cane convert-error () -> (Outcome Int Problem)
+    (let n (? (text-error)))
+    (Ok (+ n 1)))
+
+  (cane propagate ((flag (view Bool))) -> (Outcome Int Problem)
+    (let n (? (parse-positive (if flag "12" "0"))))
+    (Ok (+ n 1)))
+
+  (cane default-error () -> (Outcome Int)
+    (Ok 99))
+
+  (test "Outcome construction and matching"
+    (let ok (Ok 5))
+    (let bad (Err (problem "oops" "ctx")))
+    (assert (is-ok ok))
+    (assert (is-err bad))
+    (match ok
+      ((Ok v) (assert (== v 5)))
+      ((Err _) (assert false)))
+    (match bad
+      ((Ok _) (assert false))
+      ((Err p)
+        (assert (== (get p message) "oops"))
+        (assert (== (len (get p context)) 1)))))
+
+  (test "try unwraps Ok"
+    (match (parse-positive "12")
+      ((Ok n) (assert (== n 12)))
+      ((Err _) (assert false))))
+
+  (test "try propagates Err through caller"
+    (match (propagate true)
+      ((Ok n) (assert (== n 13)))
+      ((Err _) (assert false)))
+    (match (propagate false)
+      ((Ok _) (assert false))
+      ((Err p)
+        (assert (== (get p message) "not positive"))
+        (assert (text-contains (format "~a" (get p context)) "0")))))
+
+  (test "Text error converts to Problem through try"
+    (match (convert-error)
+      ((Ok _) (assert false))
+      ((Err p) (assert (== (get p message) "text failure")))))
+
+  (test "with-context adds context to a Problem"
+    (let p (with-context (problem "root") "extra"))
+    (assert (== (get p message) "root"))
+    (assert (== (len (get p context)) 1))
+    (assert (== (at (get p context) 0) "extra")))
+
+  (test "Outcome default error parameter"
+    (match (default-error)
+      ((Ok n) (assert (== n 99)))
+      ((Err _) (assert false)))))

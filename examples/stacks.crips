@@ -1,0 +1,22 @@
+(set Stacks
+  (export list-length list-reverse main)
+
+  (cane (list-length T) ((xs (view (List T)))) -> Int
+    (len xs))
+
+  (cane (list-reverse T) ((xs (view (List T)))) -> (List T)
+    (var out (list))
+    (var i (- (len xs) 1))
+    (while (>= i 0)
+      (push! out (at xs i))
+      (put! i (- i 1)))
+    out)
+
+  (cane main () -> ()
+    (let nums (list 1 2 3 4))
+    (let rev (list-reverse nums))
+    (println (format "count: ~a" (list-length rev)))
+    (println (format "first: ~a" (at rev 0)))
+    (let words (list "alpha" "beta" "gamma"))
+    (let reversed-words (list-reverse words))
+    (println (format "word: ~a" (at reversed-words 0)))))

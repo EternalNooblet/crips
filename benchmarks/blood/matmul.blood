@@ -1,0 +1,40 @@
+namespace bench.matmul
+
+const N: u64 = 512
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let a = Vec.filled<i64>(N * N, 0)
+    let b = Vec.filled<i64>(N * N, 0)
+    let c = Vec.filled<i64>(N * N, 0)
+    let state: u64 = 12345
+    let i: u64 = 0
+    while i < N * N {
+        state = (state * 1103515245 + 12345) & 2147483647
+        a[i] = (state % 100).to_i64()
+        state = (state * 1103515245 + 12345) & 2147483647
+        b[i] = (state % 100).to_i64()
+        i += 1
+    }
+    let row: u64 = 0
+    while row < N {
+        let k: u64 = 0
+        while k < N {
+            let aik = a[row * N + k]
+            let j: u64 = 0
+            while j < N {
+                c[row * N + j] += aik * b[k * N + j]
+                j += 1
+            }
+            k += 1
+        }
+        row += 1
+    }
+    let sum: i64 = 0
+    let idx: u64 = 0
+    while idx < N * N {
+        sum += c[idx]
+        idx += 1
+    }
+    std.sys.Stdio.write_out("$sum\n") ?? ()
+    0
+}

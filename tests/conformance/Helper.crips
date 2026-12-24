@@ -1,0 +1,13 @@
+(set Helper
+  (export Widget add base-value)
+
+  (const base-value 10)
+
+  (blueprint Widget
+    (n Int))
+
+  (cane add ((x Int)) -> Int
+    (+ x 1))
+
+  (cane secret () -> Int
+    99))

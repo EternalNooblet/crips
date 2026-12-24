@@ -1,0 +1,14 @@
+(set ConformanceUnsafeFfi
+  (extern "c" abs ((x Int)) -> Int)
+
+  (unsafe-cane call-abs-unsafe ((x Int)) -> Int
+    (abs x))
+
+  (cane safe-abs ((x Int)) -> Int
+    (unsafe (abs x)))
+
+  (test "unsafe block with pure computation"
+    (let n (unsafe (+ 2 3)))
+    (assert (== n 5))
+    (let m (unsafe (do (+ 10 1))))
+    (assert (== m 11))))

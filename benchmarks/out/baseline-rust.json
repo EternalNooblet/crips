@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "language": "rust",
+  "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "runs": 7,
+  "warmup": 1,
+  "workloads": {
+    "fib": {
+      "checksum": "9227465",
+      "median_ms": 22.728,
+      "min_ms": 22.378,
+      "max_ms": 23.185,
+      "runs_ms": [
+        23.185,
+        22.542,
+        22.378,
+        23.184,
+        22.748,
+        22.6,
+        22.728
+      ],
+      "peak_rss_kb": 11680,
+      "peak_rss_mib": 11.406,
+      "binary_bytes": 290104,
+      "compile_ms": 1612.7
+    },
+    "sieve": {
+      "checksum": "664579",
+      "median_ms": 14.271,
+      "min_ms": 13.455,
+      "max_ms": 15.418,
+      "runs_ms": [
+        14.153,
+        14.604,
+        13.543,
+        13.455,
+        15.418,
+        14.625,
+        14.271
+      ],
+      "peak_rss_kb": 12104,
+      "peak_rss_mib": 11.82,
+      "binary_bytes": 290392,
+      "compile_ms": 1618.7
+    },
+    "mandelbrot": {
+      "checksum": "58231414",
+      "median_ms": 132.825,
+      "min_ms": 131.616,
+      "max_ms": 134.172,
+      "runs_ms": [
+        134.172,
+        133.512,
+        131.973,
+        131.616,
+        133.096,
+        132.048,
+        132.825
+      ],
+      "peak_rss_kb": 11680,
+      "peak_rss_mib": 11.406,
+      "binary_bytes": 290328,
+      "compile_ms": 1616.9
+    },
+    "matmul": {
+      "checksum": "329107716048",
+      "median_ms": 44.536,
+      "min_ms": 43.992,
+      "max_ms": 47.439,
+      "runs_ms": [
+        44.536,
+        47.439,
+        45.063,
+        44.291,
+        45.549,
+        44.065,
+        43.992
+      ],
+      "peak_rss_kb": 11680,
+      "peak_rss_mib": 11.406,
+      "binary_bytes": 291000,
+      "compile_ms": 1626.5
+    },
+    "text": {
+      "checksum": "1581327011706",
+      "median_ms": 45.568,
+      "min_ms": 45.01,
+      "max_ms": 46.796,
+      "runs_ms": [
+        45.817,
+        45.568,
+        45.078,
+        46.796,
+        45.093,
+        45.01,
+        46.074
+      ],
+      "peak_rss_kb": 17964,
+      "peak_rss_mib": 17.543,
+      "binary_bytes": 290488,
+      "compile_ms": 1626.9
+    }
+  }
+}

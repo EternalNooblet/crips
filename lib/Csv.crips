@@ -1,0 +1,14 @@
+(set Csv
+  (export split-line split-lines join)
+  (cane split-line ((line (view Text))) -> (List Text)
+    (text-split line ","))
+  (cane split-lines ((src (view Text))) -> (List Text)
+    (text-split src "\n"))
+  (cane join ((parts (view (List Text))) (sep (view Text))) -> Text
+    (var out "")
+    (var i 0)
+    (while (< i (len parts))
+      (if (> i 0) (put! out (text-concat out sep)) ())
+      (put! out (text-concat out (at parts i)))
+      (put! i (+ i 1)))
+    out))

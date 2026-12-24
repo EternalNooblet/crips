@@ -1,0 +1,40 @@
+(set Prelude
+  (export Outcome Problem Maybe Ordering is-ok is-err is-some is-none)
+
+  (blueprint Problem
+    (code Text)
+    (message Text)
+    (context (List Text)))
+
+  (blueprint (Outcome T (E Problem))
+    (case Ok (value T))
+    (case Err (error E)))
+
+  (blueprint (Maybe T)
+    (case Some (value T))
+    (case None))
+
+  (blueprint Ordering
+    (case Less)
+    (case Equal)
+    (case Greater))
+
+  (cane (is-ok T E) ((o (view (Outcome T E)))) -> Bool
+    (match o
+      ((Ok _) true)
+      ((Err _) false)))
+
+  (cane (is-err T E) ((o (view (Outcome T E)))) -> Bool
+    (match o
+      ((Ok _) false)
+      ((Err _) true)))
+
+  (cane (is-some T) ((o (view (Maybe T)))) -> Bool
+    (match o
+      ((Some _) true)
+      ((None) false)))
+
+  (cane (is-none T) ((o (view (Maybe T)))) -> Bool
+    (match o
+      ((Some _) false)
+      ((None) true))))

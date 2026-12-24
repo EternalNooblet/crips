@@ -1,0 +1,4 @@
+(set CfTaskTransfer
+  (cane run ((r (take (Rc Int)))) -> (Rc Int)
+    (let task (spawn (cane () -> (Rc Int) (clone r))))
+    (await task)))

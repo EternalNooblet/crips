@@ -1,0 +1,22 @@
+(set MacroDemo
+  (export main)
+
+  (macro assert-eq (expected actual)
+    `(assert (== ,expected ,actual)))
+
+  (macro twice (expr)
+    `(do
+       (let tmp ,expr)
+       (+ tmp tmp)))
+
+  (macro with-temp (body)
+    `(do
+       (let temp 999)
+       ,body))
+
+  (cane main () -> ()
+    (let temp 10)
+    (assert-eq (twice 21) 42)
+    (assert-eq (with-temp (+ temp 5)) 15)
+    (assert-eq temp 10)
+    (println "macros ok")))

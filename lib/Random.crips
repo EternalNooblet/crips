@@ -1,0 +1,19 @@
+(set Random
+  (export Rng seed next-u64 next-range)
+
+  (blueprint Rng
+    (state U64))
+
+  (cane seed ((value U64)) -> Rng
+    (if (== value 0u64) (Rng 0x9e3779b97f4a7c15u64) (Rng value)))
+
+  (cane next-u64 ((r (edit Rng))) -> U64
+    (let s (get r state))
+    (let ns (+ (* s 6364136223846793005u64) 1442695040888963407u64))
+    (put! r state ns)
+    ns)
+
+  (cane next-range ((r (edit Rng)) (bound U64)) -> U64
+    (if (== bound 0u64)
+        0u64
+        (% (next-u64 r) bound))))

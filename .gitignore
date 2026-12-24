@@ -2,3 +2,9 @@
 .gauntlet/
 node_modules/
 progress.html
+.bar/
+.crips-build/
+compiler/target/
+benchmarks/target/
+build/
+benchmarks/blood/.blood/

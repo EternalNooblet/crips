@@ -1,0 +1,21 @@
+(use Reader (tokenize parse-all render Sexp))
+
+(test "reader tokenizes atoms, parens, strings and skips comments"
+  (let toks (tokenize "(a (b \"c d\")) ; trailing\n 42"))
+  (assert (== (len toks) 8))
+  (assert (== (at toks 0) "("))
+  (assert (== (at toks 2) "("))
+  (assert (== (at toks 4) "\"c d\""))
+  (assert (== (at toks 7) "42")))
+
+(test "reader parses nested s-expressions and renders canonically"
+  (let forms (parse-all "(set A (export main) (cane main () -> () ()))"))
+  (assert (== (len forms) 1))
+  (assert (== (render (at forms 0)) "(set A (export main) (cane main () -> () ()))"))
+  (let flattened (parse-all "(a 1 (b (c 2)) ; comment\n d)"))
+  (assert (== (len flattened) 1))
+  (assert (== (render (at flattened 0)) "(a 1 (b (c 2)) d)")))
+
+(test "reader handles unbalanced quotes safely"
+  (let forms (parse-all "(a \"unterminated"))
+  (assert (== (len forms) 1)))

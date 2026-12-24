@@ -1,0 +1,43 @@
+(set Http
+  (export Request request build status-code reason body)
+
+  (blueprint Request
+    (method Text)
+    (path Text)
+    (headers (List Text))
+    (body Text))
+
+  (cane request ((method (take Text)) (path (take Text))) -> Request
+    (Request method path (list) ""))
+
+  (cane build ((req (view Request))) -> Text
+    (let head (format "~a ~a HTTP/1.1\r\nHost: localhost\r\n" (get req method) (get req path)))
+    (var out head)
+    (var i 0)
+    (let hs (get req headers))
+    (while (< i (len hs))
+      (put! out (text-concat out (format "~a\r\n" (at hs i))))
+      (put! i (+ i 1)))
+    (text-concat out (format "\r\n~a" (get req body))))
+
+  (cane status-code ((response (view Text))) -> Int
+    (let line (at (text-split response "\r\n") 0))
+    (let parts (text-split line " "))
+    (if (< (len parts) 2)
+        0
+        (match (parse-int (at parts 1))
+          ((Ok n) n)
+          ((Err _) 0))))
+
+  (cane reason ((response (view Text))) -> Text
+    (let line (at (text-split response "\r\n") 0))
+    (let parts (text-split line " "))
+    (if (< (len parts) 3)
+        ""
+        (at parts 2)))
+
+  (cane body ((response (view Text))) -> Text
+    (let parts (text-split response "\r\n\r\n"))
+    (if (< (len parts) 2)
+        ""
+        (at parts 1))))

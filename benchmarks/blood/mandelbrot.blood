@@ -1,0 +1,35 @@
+namespace bench.mandelbrot
+
+const W: u64 = 1600
+const H: u64 = 1200
+const MAX_ITER: u64 = 100
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let total: u64 = 0
+    let y: u64 = 0
+    while y < H {
+        let ci: f64 = y.to_f64() * 2.0 / H.to_f64() - 1.0
+        let x: u64 = 0
+        while x < W {
+            let cr: f64 = x.to_f64() * 3.0 / W.to_f64() - 2.0
+            let zr: f64 = 0.0
+            let zi: f64 = 0.0
+            let iter: u64 = 0
+            while iter < MAX_ITER {
+                let zr2: f64 = zr * zr
+                let zi2: f64 = zi * zi
+                if zr2 + zi2 > 4.0 {
+                    break
+                }
+                zi = 2.0 * zr * zi + ci
+                zr = zr2 - zi2 + cr
+                iter += 1
+            }
+            total += iter
+            x += 1
+        }
+        y += 1
+    }
+    std.sys.Stdio.write_out("$total\n") ?? ()
+    0
+}

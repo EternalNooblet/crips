@@ -1,0 +1,26 @@
+(set Bank
+  (export Account open withdraw spend)
+
+  (blueprint Account
+    (owner Text)
+    (balance Int))
+
+  (cane open ((owner (take Text)) (amount Int)) -> Account
+    (Account owner amount))
+
+  (cane withdraw ((a (edit Account)) (amount Int)) -> (Outcome Int)
+    (if (>= (get a balance) amount)
+        (do
+          (put! a balance (- (get a balance) amount))
+          (Ok (get a balance)))
+        (Err (problem "insufficient" amount))))
+
+  (cane spend ((a (edit Account)) (amount Int)) -> (Outcome Text)
+    (let left (? (withdraw a amount)))
+    (Ok (format "left ~a" left)))
+
+  (cane main () -> (Outcome ())
+    (var acc (open "papa" 100))
+    (let msg (? (spend acc 30)))
+    (println msg)
+    (Ok ())))

@@ -1,0 +1,25 @@
+(set Math
+  (export clamp gcd min3 max3 square)
+
+  (cane clamp ((x Int) (lo Int) (hi Int)) -> Int
+    (if (< x lo)
+        lo
+        (if (> x hi) hi x)))
+
+  (cane square ((x Int)) -> Int
+    (* x x))
+
+  (cane min3 ((a Int) (b Int) (c Int)) -> Int
+    (min a (min b c)))
+
+  (cane max3 ((a Int) (b Int) (c Int)) -> Int
+    (max a (max b c)))
+
+  (cane gcd ((a Int) (b Int)) -> Int
+    (var x (abs a))
+    (var y (abs b))
+    (while (not (== y 0))
+      (let r (% x y))
+      (put! x y)
+      (put! y r))
+    x))

@@ -1,0 +1,14 @@
+(set Result
+  (export unwrap-or map-ok map-err)
+  (cane (unwrap-or T E) ((o (take (Outcome T E))) (fallback (take T))) -> T
+    (match o
+      ((Ok v) v)
+      ((Err _) fallback)))
+  (cane (map-ok T U E) ((o (take (Outcome T E))) (f (Cane (T) -> U))) -> (Outcome U E)
+    (match o
+      ((Ok v) (Ok (f v)))
+      ((Err e) (Err e))))
+  (cane (map-err T E F) ((o (take (Outcome T E))) (f (Cane (E) -> F))) -> (Outcome T F)
+    (match o
+      ((Ok v) (Ok v))
+      ((Err e) (Err (f e))))))

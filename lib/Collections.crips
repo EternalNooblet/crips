@@ -1,0 +1,36 @@
+(set Collections
+  (export sum-ints max-int contains-int reverse-ints)
+
+  (cane sum-ints ((xs (view (List Int)))) -> Int
+    (var total 0)
+    (for x xs
+      (put! total (+ total x)))
+    total)
+
+  (cane max-int ((xs (view (List Int))) (fallback Int)) -> Int
+    (if (empty? xs)
+        fallback
+        (do
+          (var best (at xs 0))
+          (var i 1)
+          (while (< i (len xs))
+            (let v (at xs i))
+            (if (> v best) (put! best v) ())
+            (put! i (+ i 1)))
+          best)))
+
+  (cane contains-int ((xs (view (List Int))) (want Int)) -> Bool
+    (var found false)
+    (var i 0)
+    (while (and (< i (len xs)) (not found))
+      (if (== (at xs i) want) (put! found true) ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane reverse-ints ((xs (view (List Int)))) -> (List Int)
+    (var out (list))
+    (var i (- (len xs) 1))
+    (while (>= i 0)
+      (push! out (at xs i))
+      (put! i (- i 1)))
+    out))

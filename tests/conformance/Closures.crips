@@ -1,0 +1,40 @@
+(set ConformanceClosures
+  (cane add1 ((x (view Int))) -> Int
+    (+ x 1))
+
+  (cane double ((x (view Int))) -> Int
+    (* x 2))
+
+  (cane apply-one ((f (view (Cane (Int) -> Int))) (x Int)) -> Int
+    (f x))
+
+  (cane apply-twice ((f (view (Cane (Int) -> Int))) (x Int)) -> Int
+    (f (f x)))
+
+  (cane adder ((n Int)) -> (Cane (Int) -> Int)
+    (cane ((x Int)) -> Int (+ x n)))
+
+  (test "anonymous closure invocation"
+    (let inc (cane ((x Int)) -> Int (+ x 1)))
+    (assert (== (inc 4) 5))
+    (let const (cane () -> Int 42))
+    (assert (== (const) 42)))
+
+  (test "named canes are first-class values"
+    (let f add1)
+    (assert (== (f 9) 10))
+    (assert (== (apply-one add1 5) 6))
+    (assert (== (apply-one double 5) 10))
+    (assert (== (apply-one (cane ((x Int)) -> Int (* x 3)) 4) 12)))
+
+  (test "closures capture their environment"
+    (let add10 (adder 10))
+    (assert (== (add10 5) 15))
+    (let add100 (adder 100))
+    (assert (== (add10 1) 11))
+    (assert (== (add100 1) 101)))
+
+  (test "higher-order closures compose"
+    (let inc-then-double (cane ((x Int)) -> Int (double (add1 x))))
+    (assert (== (inc-then-double 3) 8))
+    (assert (== (apply-twice inc-then-double 1) 10))))
