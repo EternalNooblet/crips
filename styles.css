@@ -55,6 +55,14 @@
 
   --container: 1240px;
   --gutter: 24px;
+
+  /* Surface hierarchy: radii and shadows vary by role, not one default */
+  --radius-terminal-sm: 4px;
+  --radius-frame: 6px;
+  --radius-window: 12px;
+  --shadow-window: 0 32px 64px -32px rgba(0, 0, 0, 0.9), 0 8px 24px -16px rgba(0, 0, 0, 0.8);
+  --shadow-terminal: 0 20px 44px -28px rgba(0, 0, 0, 0.85);
+  --shadow-terminal-sm: 0 12px 26px -18px rgba(0, 0, 0, 0.8);
 }
 
 /* ─── Reset / base ──────────────────────────────────────────────────── */
@@ -545,8 +553,9 @@ button {
 .editor-window {
   min-width: 0;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-window);
   background: var(--surface);
+  box-shadow: var(--shadow-window);
   overflow: hidden;
 }
 
@@ -1038,10 +1047,53 @@ button {
 }
 
 .panel {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
   overflow: hidden;
+}
+
+/* Flat data surfaces: open hairline rules, square corners */
+.bench-panel,
+.safe-panel {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.bench-panel .panel-head,
+.bench-panel .panel-foot,
+.safe-panel .panel-head {
+  padding-inline: 0;
+  background: transparent;
+}
+
+.bench-panel .bench-list {
+  padding: 22px 0;
+}
+
+.safe-panel .safe-list {
+  padding: 6px 0;
+}
+
+/* Framed code window */
+.snippet-panel {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-frame);
+  background: var(--surface);
+}
+
+/* Compact terminal: tight frame, small lift off the page */
+.mini-term {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-terminal-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-terminal-sm);
+}
+
+/* Framed diagram */
+.interop-panel {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-frame);
+  background: var(--surface);
 }
 
 .panel-head {
@@ -1205,13 +1257,13 @@ button {
   color: var(--green);
 }
 
-/* Concurrency panel */
+/* Concurrency panel: open diagram, no card chrome */
 .flow-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 90px minmax(0, 1fr);
   gap: 10px;
   align-items: center;
-  padding: 24px 20px;
+  padding: 24px 0;
   min-height: 190px;
 }
 
@@ -1348,8 +1400,9 @@ button {
 
 .term-shell {
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-window);
   background: var(--surface);
+  box-shadow: var(--shadow-terminal);
   overflow: hidden;
 }
 
@@ -1897,7 +1950,7 @@ button {
 
   .flow-panel {
     grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
-    padding: 20px 14px;
+    padding: 20px 0;
   }
 
   .interop-panel {
