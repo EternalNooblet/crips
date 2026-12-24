@@ -1,0 +1,10 @@
+;; ub-check: expect=violation code=task_non_transfer
+(set UbTaskNonTransfer
+  (export main)
+
+  (cane main () -> ()
+    (let b (box 7))
+    (let t (spawn (cane () -> ()
+      (let x b)
+      ())))
+    (await t)))

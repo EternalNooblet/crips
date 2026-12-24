@@ -1,0 +1,33 @@
+(set AdvMultiReturnOrigins
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane pick ((a (view Point)) (b (view Point)) (left Bool)) -> (view Point)
+    (if left a b))
+
+  (cane pick-early ((a (view Point)) (b (view Point)) (left Bool)) -> (view Point)
+    (if left (return a) ())
+    b)
+
+  (cane pick-stored ((a (view Point)) (b (view Point)) (left Bool)) -> (view Point)
+    (let chosen (if left a b))
+    chosen)
+
+  (test "multiple view return origins are accepted"
+    (let p (Point 1 2))
+    (let q (Point 3 4))
+    (assert (== (get (pick p q true) x) 1))
+    (assert (== (get (pick p q false) x) 3))
+    (assert (== (get (pick-early p q true) y) 2))
+    (assert (== (get (pick-early p q false) y) 4))
+    (assert (== (get (pick-stored p q false) x) 3)))
+
+  (cane main () -> ()
+    (let p (Point 10 20))
+    (let q (Point 30 40))
+    (let a (pick p q true))
+    (let b (pick-early p q false))
+    (println (format "~a ~a" (get a x) (get b y)))))

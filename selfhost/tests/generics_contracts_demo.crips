@@ -1,0 +1,93 @@
+(set GenericsContractsDemo
+  (export main)
+
+  (blueprint (Pair A B)
+    (first A)
+    (second B))
+
+  (blueprint (Either A B)
+    (case Left (l A))
+    (case Right (r B)))
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint Named
+    (name Text))
+
+  (contract Show
+    (cane show ((self (view Self))) -> Text))
+
+  (contract Tag
+    (cane tag ((self (view Self))) -> Text "default-tag"))
+
+  (contract Loud
+    (cane says ((self (view Self))) -> Text)
+    (cane shout ((self (view Self))) -> Text "DEFAULT"))
+
+  (implement Show Point
+    (cane show ((self (view Point))) -> Text
+      (format "(~a,~a)" (get self x) (get self y))))
+
+  (implement Show Int
+    (cane show ((self (view Int))) -> Text
+      (int->text self)))
+
+  (implement Show Named
+    (cane show ((self (view Named))) -> Text
+      (get self name)))
+
+  (implement Tag Point)
+
+  (implement Tag Named
+    (cane tag ((self (view Named))) -> Text
+      (text-concat "named:" (get self name))))
+
+  (implement Loud Point
+    (cane says ((self (view Point))) -> Text
+      (show self))
+    (cane shout ((self (view Point))) -> Text
+      "POINT!"))
+
+  (cane (make-pair A B) ((a A) (b B)) -> (Pair A B)
+    (Pair a b))
+
+  (cane (swap A B) ((p (Pair A B))) -> (Pair B A)
+    (match p
+      ((Pair a b) (Pair b a))))
+
+  (cane (identity T) ((x T)) -> T
+    x)
+
+  (cane (either-fallback A B) ((e (Either A B)) (d A)) -> A
+    (match e
+      ((Left a) a)
+      ((Right _) d)))
+
+  (cane (show-all T) ((xs (List T))) -> Text
+    (where (Show T))
+    (var out "[")
+    (var first true)
+    (for x xs
+      (if first
+          (put! first false)
+          (put! out (text-concat out ", ")))
+      (put! out (text-concat out (show x))))
+    (text-concat out "]"))
+
+  (cane main () -> ()
+    (let p (make-pair 3 "three"))
+    (println (format "pair=~a,~a" (get p first) (get p second)))
+    (let q (swap p))
+    (println (format "swap=~a,~a" (get q first) (get q second)))
+    (println (format "id=~a,~a" (identity 42) (identity "hi")))
+    (let l (Either Int Text) (Left 7))
+    (let r (Either Int Text) (Right "no"))
+    (println (format "fallback=~a,~a" (either-fallback l 0) (either-fallback r 9)))
+    (let pt (Point 1 2))
+    (println (format "show=~a|~a" (show pt) (show 42)))
+    (println (format "tag=~a|~a" (tag pt) (tag (Named "x"))))
+    (println (format "loud=~a|~a" (says pt) (shout pt)))
+    (println (format "all=~a" (show-all (list pt (Point 5 6)))))
+    (println (format "all-int=~a" (show-all (list 1 2 3))))))

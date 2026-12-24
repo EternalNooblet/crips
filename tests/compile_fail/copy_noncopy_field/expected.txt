@@ -1,0 +1,1 @@
+Copy blueprint 'Boxed' has a non-Copy field

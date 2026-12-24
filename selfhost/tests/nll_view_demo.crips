@@ -1,0 +1,26 @@
+(set NllViewDemo
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint Named
+    (v Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane mutate ((p (edit Point))) -> Int
+    (do
+      (put! p x 99)
+      (get p x)))
+
+  (cane main () -> ()
+    (var p (Point 1 2))
+    (let v (view-of p))
+    (println (format "before=~a" (get v x)))
+    (let n (mutate p))
+    (let named (Named 7))
+    (println (format "after=~a,~a" n (get p x)))
+    (println (format "field=~a,~a" n (get named v)))))

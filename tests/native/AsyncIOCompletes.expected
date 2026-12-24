@@ -1,0 +1,15 @@
+file=async-hello
+file-job=async-hello
+missing=true
+concurrent=true:three
+tcp-client=echo:hello
+tcp-server=echo:hello
+tcp-help=ping:true
+accept-timeout=true:true
+await-timeout=true
+cancel=true:false:true
+pool-files=true
+pool6=true
+udp=true:udp-hello:true:true
+dns=true:true
+release-stress=true:true

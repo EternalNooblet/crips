@@ -1,0 +1,14 @@
+;; ub-check: expect=violation code=use_after_move
+(set UbMoveUseAfter
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> Int
+    (let tok (Token 5))
+    (let a (consume tok))
+    (+ a (consume tok))))

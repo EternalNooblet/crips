@@ -1,0 +1,4 @@
+(set BadCall
+  (export main)
+  (cane main () -> ()
+    (no-such-cane 1)))

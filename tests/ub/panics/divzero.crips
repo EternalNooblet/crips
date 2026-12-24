@@ -1,0 +1,9 @@
+(set UbPanicDiv
+  (export main)
+
+  (cane zero () -> Int 0)
+
+  (cane main () -> Int
+    (var d 1)
+    (put! d (- d 1))
+    (/ 10 (+ (zero) d))))

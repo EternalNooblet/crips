@@ -1,0 +1,64 @@
+(set LoopFixedPointDemo
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane reinit-end () -> Int
+    (var t (Token 0))
+    (var i 0)
+    (while (< i 3)
+      (let id (get t id))
+      (consume t)
+      (put! t (Token (+ i 1)))
+      (put! i (+ i 1)))
+    (get t id))
+
+  (cane reinit-read () -> Int
+    (var t (Token 9))
+    (var i 0)
+    (while (< i 3)
+      (put! t (Token (+ i 1)))
+      (let id (consume t))
+      (put! i (+ i 1)))
+    (put! t (Token 42))
+    (get t id))
+
+  (cane loop-reinit () -> Int
+    (var t (Token 1))
+    (loop
+      (let id (consume t))
+      (put! t (Token (+ id 1)))
+      (if (>= id 3) (break) ()))
+    (get t id))
+
+  (cane nested-loop-ok () -> Int
+    (var t (Token 0))
+    (var i 0)
+    (while (< i 2)
+      (var j 0)
+      (while (< j 2)
+        (put! t (Token (+ (+ (* i 2) j) 1)))
+        (let id (consume t))
+        (put! j (+ j 1)))
+      (put! i (+ i 1)))
+    (put! t (Token 99))
+    (get t id))
+
+  (cane for-reinit () -> Int
+    (var t (Token 0))
+    (for x (range 1 4)
+      (put! t (Token x))
+      (let id (consume t)))
+    (put! t (Token 55))
+    (get t id))
+
+  (cane main () -> ()
+    (println (format "end=~a" (reinit-end)))
+    (println (format "read=~a" (reinit-read)))
+    (println (format "loop=~a" (loop-reinit)))
+    (println (format "nested=~a" (nested-loop-ok)))
+    (println (format "for=~a" (for-reinit)))))

@@ -20,18 +20,23 @@ pub struct Codegen<'a> {
     cane_type_order: Vec<String>,
     helpers: Vec<(String, String, String)>, // (name, prototype, definition)
     helper_keys: HashSet<String>,
+    drop_protos: Vec<String>,
+    drop_defs: Vec<String>,
+    drop_seen: HashSet<String>,
     fn_protos: Vec<String>,
     fn_defs: Vec<(String, String)>,
     fn_names: HashMap<String, String>,
     jobs: Vec<FnJob>,
     job_keys: HashSet<String>,
     env_defs: Vec<String>,
+    env_dtors: Vec<String>,
     env_keys: HashSet<String>,
     const_names: HashMap<String, String>,
     cur_subst: HashMap<String, Ty>,
     cur_ret: Ty,
     scopes: Vec<HashMap<String, VarInfo>>,
     loops: Vec<LoopCtx>,
+    task_scopes: Vec<(String, bool)>,
     tmp: u32,
     safe_ops: HashSet<u32>,
     any_types: HashMap<String, String>,
@@ -63,6 +68,8 @@ struct CaneTypeInst {
 struct VarInfo {
     c_name: String,
     ty: Ty,
+    guard: Option<String>,
+    mutable: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +103,7 @@ struct Capture {
     c_name: String,
     cty: String,
     expr: String, // expression in enclosing function at closure creation
+    ty: Ty,
 }
 
 #[derive(Clone)]
@@ -151,18 +159,23 @@ impl<'a> Codegen<'a> {
             cane_type_order: Vec::new(),
             helpers: Vec::new(),
             helper_keys: HashSet::new(),
+            drop_protos: Vec::new(),
+            drop_defs: Vec::new(),
+            drop_seen: HashSet::new(),
             fn_protos: Vec::new(),
             fn_defs: Vec::new(),
             fn_names: HashMap::new(),
             jobs: Vec::new(),
             job_keys: HashSet::new(),
             env_defs: Vec::new(),
+            env_dtors: Vec::new(),
             env_keys: HashSet::new(),
             const_names: HashMap::new(),
             cur_subst: HashMap::new(),
             cur_ret: Ty::Unit,
             scopes: Vec::new(),
             loops: Vec::new(),
+            task_scopes: Vec::new(),
             tmp: 0,
             safe_ops: HashSet::new(),
             any_types: HashMap::new(),
@@ -470,7 +483,7 @@ impl<'a> Codegen<'a> {
         s.clear();
         let mut plist = Vec::new();
         for (i, name) in param_names.iter().enumerate() {
-            let ty = info.sig.params.get(i).map(|p| param_effective_ty(&self.real(&p.ty), p.mode)).unwrap_or(Ty::Unit);
+            let ty = info.sig.params.get(i).map(|p| self.param_eff(&self.real(&p.ty), p.mode)).unwrap_or(Ty::Unit);
             plist.push(format!("{} {}", self.ctype(&ty), name));
         }
         let _ = params_c;
@@ -487,6 +500,215 @@ impl<'a> Codegen<'a> {
         Some(out)
     }
 
+    fn release_impl_for(&self, ty: &Ty) -> Option<(usize, HashMap<String, Ty>)> {
+        for (idx, imp) in self.prog.impls.iter().enumerate() {
+            if imp.contract != "Release" || !imp.methods.contains_key("release") {
+                continue;
+            }
+            let mut m = HashMap::new();
+            if match_impl_ty(&imp.ty, ty, &mut m) {
+                return Some((idx, m));
+            }
+        }
+        None
+    }
+
+    fn ty_needs_drop(&self, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.ty_needs_drop_rec(ty, &mut seen)
+    }
+
+    fn ty_needs_drop_rec(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        let real = self.prog.resolve_ty(ty);
+        let key = format!("{:?}", real);
+        if !seen.insert(key) {
+            return false;
+        }
+        match &real {
+            Ty::Bytes => true,
+            Ty::Named(canon, _) if canon == "Prelude.Box" || canon == "Prelude.List" => true,
+            Ty::Named(canon, args) if canon == "Prelude.Array" => {
+                let _ = args;
+                false
+            }
+            Ty::Named(canon, args) => {
+                if self.release_impl_for(&real).is_some() {
+                    return true;
+                }
+                let bp = match self.prog.blueprints.get(canon) {
+                    Some(b) => b,
+                    None => return false,
+                };
+                let mut map = HashMap::new();
+                for (i, tp) in bp.type_params.iter().enumerate() {
+                    map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                }
+                match &bp.kind {
+                    BlueprintKindInfo::Record(fields) => fields
+                        .iter()
+                        .any(|f| self.ty_needs_drop_rec(&subst_ty(&f.ty, &map), seen)),
+                    BlueprintKindInfo::Choice(cases) => cases.iter().any(|c| {
+                        c.fields.iter().any(|f| self.ty_needs_drop_rec(&subst_ty(&f.ty, &map), seen))
+                    }),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn ensure_drop_helper(&mut self, ty: &Ty) -> String {
+        let real = self.real(ty);
+        if !self.ty_needs_drop(&real) {
+            return String::new();
+        }
+        let m = self.mangle(&real);
+        let key = format!("drop_{}", m);
+        let fname = format!("crips_drop_{}", sanitize(&m));
+        if self.drop_seen.contains(&key) {
+            return fname;
+        }
+        self.drop_seen.insert(key);
+        let cty = self.ctype(&real);
+        let guard = format!("crips_DropGuard_{}", sanitize(&m));
+        let cleanup = format!("crips_dropguard_{}", sanitize(&m));
+        self.drop_protos.push(format!("static void {}({}* v);", fname, cty));
+        let mut body = String::new();
+        if let Some((idx, mut map)) = self.release_impl_for(&real) {
+            map.insert("Self".to_string(), real.clone());
+            let f = self.request_impl(idx, "release", &map);
+            body.push_str(&format!("{}(v); ", f));
+        }
+        if matches!(&real, Ty::Bytes) {
+            body.push_str("crips_xfree(v->p); v->p = NULL; v->len = 0; ");
+        } else if let Ty::Named(canon, args) = &real {
+            if canon == "Prelude.Box" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                if h.is_empty() {
+                    body.push_str("if (v && *v) { crips_xfree(*v); *v = NULL; } ");
+                } else {
+                    body.push_str(&format!(
+                        "if (v && *v) {{ {}(*v); crips_xfree(*v); *v = NULL; }} ",
+                        h
+                    ));
+                }
+            } else if canon == "Prelude.List" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                body.push_str("if (v->data) { ");
+                if !h.is_empty() {
+                    body.push_str(&format!(
+                        "for (size_t __di = 0; __di < v->len; __di++) {{ {}(&v->data[__di]); }} ",
+                        h
+                    ));
+                }
+                body.push_str("crips_xfree(v->data); } v->data = NULL; v->len = 0; v->cap = 0; ");
+            }
+        }
+        if let Ty::Named(canon, args) = &real {
+            if let Some(bp) = self.prog.blueprints.get(canon).cloned() {
+                let mut map = HashMap::new();
+                for (i, tp) in bp.type_params.iter().enumerate() {
+                    map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                }
+                match &bp.kind {
+                    BlueprintKindInfo::Record(fields) => {
+                        for f in fields {
+                            let ft = self.real(&subst_ty(&f.ty, &map));
+                            let h = self.ensure_drop_helper(&ft);
+                            if !h.is_empty() {
+                                body.push_str(&format!("{}(&v->f_{}); ", h, sanitize(&f.name)));
+                            }
+                        }
+                    }
+                    BlueprintKindInfo::Choice(cases) => {
+                        if !cases.is_empty() {
+                            body.push_str("switch (v->tag) { ");
+                            for c in cases {
+                                body.push_str(&format!("case {}: ", c.tag));
+                                for f in &c.fields {
+                                    let ft = self.real(&subst_ty(&f.ty, &map));
+                                    let h = self.ensure_drop_helper(&ft);
+                                    if !h.is_empty() {
+                                        body.push_str(&format!("{}(&v->u.c_{}.f_{}); ", h, sanitize(&c.name), sanitize(&f.name)));
+                                    }
+                                }
+                                body.push_str("break; ");
+                            }
+                            body.push_str("} ");
+                        }
+                    }
+                }
+            }
+        }
+        self.drop_defs.push(format!(
+            "typedef struct {{ {} value; int alive; }} {};\nstatic void {}({}* g) {{ if (g->alive) {{ g->alive = 0; {}(&g->value); }} }}\nstatic void {}({}* v) {{ if (!v) return; {} }}\n",
+            cty, guard, cleanup, guard, fname, fname, cty, body
+        ));
+        fname
+    }
+
+    fn make_guard(&mut self, ty: &Ty, init_expr: &str) -> Option<(String, String, String)> {
+        let real = self.real(ty);
+        if !self.ty_needs_drop(&real) {
+            return None;
+        }
+        self.ensure_drop_helper(&real);
+        let m = sanitize(&self.mangle(&real));
+        let guard_ty = format!("crips_DropGuard_{}", m);
+        let cleanup = format!("crips_dropguard_{}", m);
+        let gv = self.fresh("dg");
+        let stmt = format!(
+            "__attribute__((cleanup({}))) {} {} = {{ .value = {}, .alive = 1 }}; ",
+            cleanup, guard_ty, gv, init_expr
+        );
+        let c_name = format!("{}.value", gv);
+        Some((stmt, c_name, gv))
+    }
+
+    fn moved_mark_stmt(&self, e: &Expr) -> String {
+        if let ExprKind::Var(name) = &e.kind {
+            if let Some(vi) = self.lookup_var(name) {
+                if let Some(g) = vi.guard {
+                    return format!("{}.alive = 0; ", g);
+                }
+            }
+        }
+        String::new()
+    }
+
+    fn maybe_clone_value(&mut self, ty: &Ty, expr: String) -> String {
+        let r = self.real(ty);
+        if !self.is_ptr_like(&r) && self.ty_needs_drop(&r) {
+            let h = self.ensure_helper("clone", &r);
+            format!("{}({})", h, expr)
+        } else {
+            expr
+        }
+    }
+
+    fn drop_value_stmt(&mut self, ty: &Ty, expr: &str) -> String {
+        let real = self.real(ty);
+        let h = self.ensure_drop_helper(&real);
+        if h.is_empty() {
+            String::new()
+        } else {
+            format!("{}(&({})); ", h, expr)
+        }
+    }
+
+    fn guard_cleanup_pre(&self, e: &Expr) -> String {
+        // Disable cleanup for a local captured by a closure (capture copies the value).
+        if let Some(name) = place_var_name(e) {
+            if let Some(vi) = self.lookup_var(&name) {
+                if let Some(g) = vi.guard {
+                    return format!("{}.alive = 0; ", g);
+                }
+            }
+        }
+        String::new()
+    }
+
     fn ensure_helper(&mut self, kind: &str, ty: &Ty) -> String {
         let m = self.mangle(ty);
         let key = format!("{}_{}", kind, m);
@@ -497,13 +719,16 @@ impl<'a> Codegen<'a> {
         let cty = self.ctype(ty);
         let proto = match kind {
             "clone" => format!("static {} {}({} v);", cty, fname, cty),
-            "eq" => format!("static bool {}({} a, {} b);", fname, cty, cty),
+            "eq" => format!("static inline __attribute__((always_inline)) bool {}({} a, {} b);", fname, cty, cty),
             "disp" => format!("static crips_str {}({} v);", fname, cty),
             _ => format!("static {} {}({} v);", cty, fname, cty),
         };
         self.helper_keys.insert(key.clone());
         self.helpers.push((key.clone(), proto, String::new()));
-        let def = self.build_helper(kind, ty, &fname, &cty);
+        let mut def = self.build_helper(kind, ty, &fname, &cty);
+        if kind == "eq" {
+            def = def.replacen("static ", "static inline __attribute__((always_inline)) ", 1);
+        }
         if let Some(h) = self.helpers.iter_mut().find(|(k, _, _)| k == &key) {
             h.2 = def;
         }
@@ -526,7 +751,7 @@ impl<'a> Codegen<'a> {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
                         let h = self.ensure_helper("clone", &elem);
                         let ec = self.ctype(&elem);
-                        format!("if (!v) return 0; {}* p = ({}*)malloc(sizeof({})); *p = {}(*v); return p;", ec, ec, ec, h)
+                        format!("if (!v) return 0; {}* p = ({}*)crips_xmalloc(sizeof({})); *p = {}(*v); return p;", ec, ec, ec, h)
                     }
                     Ty::Named(_, _) => {
                         self.build_named_helper("clone", ty, cty)
@@ -577,7 +802,7 @@ impl<'a> Codegen<'a> {
                     }
                     Ty::Float(_) => "return crips_f64_to_str((double)v);".to_string(),
                     Ty::Text => "return v;".to_string(),
-                    Ty::Bytes => "char* p = (char*)malloc(5 + v.len * 4); size_t n = 0; p[n++]='#'; p[n++]='b'; p[n++]='\\\"'; for (size_t i=0;i<v.len;i++){ unsigned char c=v.p[i]; n += (size_t)snprintf(p+n, 4, \"%c\", (c>=32 && c<127 && c!='\\\"' && c!='\\\\') ? (char)c : '?'); } p[n++]='\\\"'; crips_str r = { p, n }; return r;".to_string(),
+                    Ty::Bytes => "char* p = (char*)crips_xmalloc(5 + v.len * 4); size_t n = 0; p[n++]='#'; p[n++]='b'; p[n++]='\\\"'; for (size_t i=0;i<v.len;i++){ unsigned char c=v.p[i]; n += (size_t)snprintf(p+n, 4, \"%c\", (c>=32 && c<127 && c!='\\\"' && c!='\\\\') ? (char)c : '?'); } p[n++]='\\\"'; crips_str r = { p, n }; return r;".to_string(),
                     Ty::Named(canon, args) if canon == "Prelude.List" => {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
                         let h = self.ensure_helper("disp", &elem);
@@ -725,39 +950,39 @@ impl<'a> Codegen<'a> {
         self.helper_keys.insert(key.clone());
         let e = self.ctype(elem);
         let sigs = vec![
-            format!("static {} crips_new_{}(void);", lname, lname),
-            format!("static void crips_push_{}({}* l, {} v);", lname, lname, e),
-            format!("static {} crips_at_{}({} l, int64_t i);", e, lname, lname),
-            format!("static void crips_set_{}({}* l, int64_t i, {} v);", lname, lname, e),
-            format!("static {} crips_pop_{}({}* l);", e, lname, lname),
-            format!("static void crips_clear_{}({}* l);", lname, lname),
+            format!("static inline __attribute__((always_inline)) {} crips_new_{}(void);", lname, lname),
+            format!("static inline __attribute__((always_inline)) void crips_push_{}({}* l, {} v);", lname, lname, e),
+            format!("static inline __attribute__((always_inline)) {} crips_at_{}({} l, int64_t i);", e, lname, lname),
+            format!("static inline __attribute__((always_inline)) void crips_set_{}({}* l, int64_t i, {} v);", lname, lname, e),
+            format!("static inline __attribute__((always_inline)) {} crips_pop_{}({}* l);", e, lname, lname),
+            format!("static inline __attribute__((always_inline)) void crips_clear_{}({}* l);", lname, lname),
             format!("static {} crips_clone_{}({} l);", lname, lname, lname),
         ];
         let mut def = String::new();
-        def.push_str(&format!("static {} crips_new_{}(void) {{ {} l; l.data = NULL; l.len = 0; l.cap = 0; return l; }}\n", lname, lname, lname));
+        def.push_str(&format!("static inline __attribute__((always_inline)) {} crips_new_{}(void) {{ {} l; l.data = NULL; l.len = 0; l.cap = 0; return l; }}\n", lname, lname, lname));
         def.push_str(&format!(
-            "static void crips_push_{}({}* l, {} v) {{ if (l->len == l->cap) {{ size_t nc = l->cap ? l->cap * 2 : 8; l->data = ({}*)realloc(l->data, nc * sizeof({})); if (!l->data) crips_panic(\"out of memory\"); l->cap = nc; }} l->data[l->len++] = v; }}\n",
+            "static inline __attribute__((always_inline)) void crips_push_{}({}* l, {} v) {{ if (l->len == l->cap) {{ size_t nc = l->cap ? l->cap * 2 : 8; l->data = ({}*)crips_xrealloc(l->data, nc * sizeof({})); l->cap = nc; }} l->data[l->len++] = v; }}\n",
             lname, lname, e, e, e
         ));
         def.push_str(&format!(
-            "static {} crips_at_{}({} l, int64_t i) {{ if (i < 0 || (size_t)i >= l.len) crips_panic(\"list index out of bounds\"); return l.data[i]; }}\n",
+            "static inline __attribute__((always_inline)) {} crips_at_{}({} l, int64_t i) {{ if (i < 0 || (size_t)i >= l.len) crips_panic(\"list index out of bounds\"); return l.data[i]; }}\n",
             e, lname, lname
         ));
         def.push_str(&format!(
-            "static void crips_set_{}({}* l, int64_t i, {} v) {{ if (i < 0 || (size_t)i >= l->len) crips_panic(\"list index out of bounds\"); l->data[i] = v; }}\n",
+            "static inline __attribute__((always_inline)) void crips_set_{}({}* l, int64_t i, {} v) {{ if (i < 0 || (size_t)i >= l->len) crips_panic(\"list index out of bounds\"); l->data[i] = v; }}\n",
             lname, lname, e
         ));
         def.push_str(&format!(
-            "static {} crips_pop_{}({}* l) {{ if (l->len == 0) crips_panic(\"pop on empty list\"); return l->data[--l->len]; }}\n",
+            "static inline __attribute__((always_inline)) {} crips_pop_{}({}* l) {{ if (l->len == 0) crips_panic(\"pop on empty list\"); return l->data[--l->len]; }}\n",
             e, lname, lname
         ));
         def.push_str(&format!(
-            "static void crips_clear_{}({}* l) {{ l->len = 0; }}\n",
+            "static inline __attribute__((always_inline)) void crips_clear_{}({}* l) {{ l->len = 0; }}\n",
             lname, lname
         ));
         let clone_elem = self.ensure_helper("clone", elem);
         def.push_str(&format!(
-            "static {} crips_clone_{}({} l) {{ {} r = crips_new_{}(); if (l.len) {{ r.data = ({}*)malloc(l.len * sizeof({})); if (!r.data) crips_panic(\"out of memory\"); r.cap = l.len; r.len = l.len; for (size_t i = 0; i < l.len; i++) r.data[i] = {}(l.data[i]); }} return r; }}\n",
+            "static {} crips_clone_{}({} l) {{ {} r = crips_new_{}(); if (l.len) {{ r.data = ({}*)crips_xmalloc(l.len * sizeof({})); r.cap = l.len; r.len = l.len; for (size_t i = 0; i < l.len; i++) r.data[i] = {}(l.data[i]); }} return r; }}\n",
             lname, lname, lname, lname, lname, e, e, clone_elem
         ));
         for s in sigs {
@@ -812,7 +1037,7 @@ impl<'a> Codegen<'a> {
             .sig
             .params
             .iter()
-            .map(|p| param_effective_ty(&self.real_in(&p.ty, &real_subst), p.mode))
+            .map(|p| self.param_eff(&self.real_in(&p.ty, &real_subst), p.mode))
             .collect::<Vec<_>>();
         let mut pc = Vec::new();
         for t in &param_eff {
@@ -865,7 +1090,7 @@ impl<'a> Codegen<'a> {
         self.fn_names.insert(key.clone(), name.clone());
         let mut pc = Vec::new();
         for p in &m.sig.params {
-            let eff = param_effective_ty(&self.real_in(&p.ty, &real_subst), p.mode);
+            let eff = self.param_eff(&self.real_in(&p.ty, &real_subst), p.mode);
             pc.push(self.ctype(&eff));
         }
         let rt = self.ctype(&self.real_in(&m.sig.ret, &real_subst));
@@ -916,12 +1141,14 @@ impl<'a> Codegen<'a> {
             let saved_ret = std::mem::replace(&mut self.cur_ret, Ty::Unit);
             let saved_scopes = std::mem::take(&mut self.scopes);
             let saved_loops = std::mem::take(&mut self.loops);
+            let saved_tasks = std::mem::take(&mut self.task_scopes);
             let def = self.generate_job(&job);
             self.fn_defs.push((job.c_name.clone(), def));
             self.cur_subst = saved_subst;
             self.cur_ret = saved_ret;
             self.scopes = saved_scopes;
             self.loops = saved_loops;
+            self.task_scopes = saved_tasks;
         }
     }
 
@@ -936,12 +1163,31 @@ impl<'a> Codegen<'a> {
                 self.cur_ret = self.real(&info.sig.ret);
                 let mut params = Vec::new();
                 let mut param_names = Vec::new();
+                let mut guards = String::new();
                 for (i, p) in info.sig.params.iter().enumerate() {
                     let inner = self.real(&p.ty);
-                    let eff = param_effective_ty(&inner, p.mode);
+                    let eff = self.param_eff(&inner, p.mode);
                     let cty = self.ctype(&eff);
                     let argname = format!("p{}", i);
-                    self.scopes.last_mut().unwrap().insert(p.name.clone(), VarInfo { c_name: argname.clone(), ty: eff.clone() });
+                    if p.mode == Mode::Take {
+                        if let Some((stmt, cname, gv)) = self.make_guard(&inner, &argname) {
+                            guards.push_str(&stmt);
+                            self.scopes.last_mut().unwrap().insert(
+                                p.name.clone(),
+                                VarInfo { c_name: cname, ty: inner.clone(), guard: Some(gv), mutable: false },
+                            );
+                        } else {
+                            self.scopes.last_mut().unwrap().insert(
+                                p.name.clone(),
+                                VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                            );
+                        }
+                    } else {
+                        self.scopes.last_mut().unwrap().insert(
+                            p.name.clone(),
+                            VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                        );
+                    }
                     params.push(format!("{} {}", cty, argname));
                     param_names.push(argname);
                 }
@@ -952,8 +1198,9 @@ impl<'a> Codegen<'a> {
                 if let Some(loop_def) = self.try_emit_accum_loop(&info, &job.c_name, &params, &param_names, &ret_cty) {
                     return loop_def;
                 }
-                let body = self.emit_seq_expr(&info.def.body);
-                format!("static {} {}({}) {{ return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, body)
+                let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
+                let body = self.emit_seq_expr_mode(&info.def.body, ptr_ret);
+                format!("static {} {}({}) {{ {} return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, guards, body)
             }
             JobKind::Impl { impl_idx, method, subst } => {
                 let imp = self.prog.impls[*impl_idx].clone();
@@ -961,20 +1208,40 @@ impl<'a> Codegen<'a> {
                 self.cur_subst = subst.clone();
                 self.cur_ret = self.real(&m.sig.ret);
                 let mut params = Vec::new();
+                let mut guards = String::new();
                 for (i, p) in m.sig.params.iter().enumerate() {
                     let inner = self.real(&p.ty);
-                    let eff = param_effective_ty(&inner, p.mode);
+                    let eff = self.param_eff(&inner, p.mode);
                     let cty = self.ctype(&eff);
                     let argname = format!("p{}", i);
-                    self.scopes.last_mut().unwrap().insert(p.name.clone(), VarInfo { c_name: argname.clone(), ty: eff.clone() });
+                    if p.mode == Mode::Take {
+                        if let Some((stmt, cname, gv)) = self.make_guard(&inner, &argname) {
+                            guards.push_str(&stmt);
+                            self.scopes.last_mut().unwrap().insert(
+                                p.name.clone(),
+                                VarInfo { c_name: cname, ty: inner.clone(), guard: Some(gv), mutable: false },
+                            );
+                        } else {
+                            self.scopes.last_mut().unwrap().insert(
+                                p.name.clone(),
+                                VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                            );
+                        }
+                    } else {
+                        self.scopes.last_mut().unwrap().insert(
+                            p.name.clone(),
+                            VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                        );
+                    }
                     params.push(format!("{} {}", cty, argname));
                 }
                 let ret_cty = self.ctype(&self.cur_ret.clone());
                 let rparams: Vec<(String, Ty)> = m.sig.params.iter().map(|p| (p.name.clone(), self.real(&p.ty))).collect();
                 let safe = crate::range::analyze_body(self.prog, &m.def.body, &rparams);
                 self.safe_ops.extend(safe);
-                let body = self.emit_seq_expr(&m.def.body);
-                format!("static {} {}({}) {{ return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, body)
+                let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
+                let body = self.emit_seq_expr_mode(&m.def.body, ptr_ret);
+                format!("static {} {}({}) {{ {} return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, guards, body)
             }
             JobKind::Const { canon, is_static } => {
                 let ci = if *is_static { self.prog.statics.get(canon) } else { self.prog.consts.get(canon) }.cloned().unwrap();
@@ -994,29 +1261,50 @@ impl<'a> Codegen<'a> {
                 for cap in captures {
                     self.scopes.last_mut().unwrap().insert(
                         cap.name.clone(),
-                        VarInfo { c_name: format!("((({}*){})->{})", env_name, env_var, cap.c_name), ty: Ty::Error },
+                        VarInfo { c_name: format!("((({}*){})->{})", env_name, env_var, cap.c_name), ty: Ty::Error, guard: None, mutable: false },
                     );
                 }
                 let mut params_c = Vec::new();
+                let mut guards = String::new();
                 for (i, (name, mode, ty)) in params.iter().enumerate() {
-                    let eff = param_effective_ty(ty, *mode);
+                    let eff = self.param_eff(ty, *mode);
                     let cty = self.ctype(&eff);
                     let argname = format!("p{}", i);
-                    self.scopes.last_mut().unwrap().insert(name.clone(), VarInfo { c_name: argname.clone(), ty: eff });
+                    if *mode == Mode::Take {
+                        if let Some((stmt, cname, gv)) = self.make_guard(ty, &argname) {
+                            guards.push_str(&stmt);
+                            self.scopes.last_mut().unwrap().insert(
+                                name.clone(),
+                                VarInfo { c_name: cname, ty: ty.clone(), guard: Some(gv), mutable: false },
+                            );
+                        } else {
+                            self.scopes.last_mut().unwrap().insert(
+                                name.clone(),
+                                VarInfo { c_name: argname.clone(), ty: eff, guard: None, mutable: false },
+                            );
+                        }
+                    } else {
+                        self.scopes.last_mut().unwrap().insert(
+                            name.clone(),
+                            VarInfo { c_name: argname.clone(), ty: eff, guard: None, mutable: *mode == Mode::Edit },
+                        );
+                    }
                     params_c.push(format!("{} {}", cty, argname));
                 }
                 let ret_cty = self.ctype(ret);
                 let rparams: Vec<(String, Ty)> = params.iter().map(|(n, _m, t)| (n.clone(), t.clone())).collect();
                 let safe = crate::range::analyze_body(self.prog, body, &rparams);
                 self.safe_ops.extend(safe);
-                let body_expr = self.emit_seq_expr(body);
+                let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
+                let body_expr = self.emit_seq_expr_mode(body, ptr_ret);
                 let mut sig = vec![format!("void* {}", env_var)];
                 sig.extend(params_c);
                 format!(
-                    "static {} {}({}) {{ (void){}; return {}; }}",
+                    "static {} {}({}) {{ {} (void){}; return {}; }}",
                     ret_cty,
                     job.c_name,
                     sig.join(", "),
+                    guards,
                     env_var,
                     body_expr
                 )
@@ -1029,7 +1317,7 @@ impl<'a> Codegen<'a> {
                 let mut call_args = Vec::new();
                 for (i, p) in info.sig.params.iter().enumerate() {
                     let inner = self.real(&p.ty);
-                    let eff = param_effective_ty(&inner, p.mode);
+                    let eff = self.param_eff(&inner, p.mode);
                     let cty = self.ctype(&eff);
                     let argname = format!("p{}", i);
                     params_c.push(format!("{} {}", cty, argname));
@@ -1076,8 +1364,79 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn type_is_copy(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Named(canon, _) => self.prog.blueprints.get(canon).map(|b| b.is_copy).unwrap_or_else(|| ty.is_copy()),
+            _ => ty.is_copy(),
+        }
+    }
+
+    fn build_expected_val(&mut self, a: &Expr, expected: &Ty) -> String {
+        let et = self.real(expected);
+        let at = self.real(&self.prog.expr_type(a.id));
+        if matches!(et, Ty::Any(_, _)) && !matches!(at, Ty::Any(_, _)) {
+            if let Some(w) = self.wrap_any(a, &et, true) {
+                return w;
+            }
+        }
+        self.build_val(a)
+    }
+
+    fn field_ty_of(&self, obj_ty: &Ty, field: &str) -> Option<Ty> {
+        let inner = self.real(obj_ty.deref());
+        if let Ty::Named(canon, args) = inner {
+            let bp = self.prog.blueprints.get(&canon)?;
+            let fields = match &bp.kind {
+                BlueprintKindInfo::Record(fs) => fs,
+                _ => return None,
+            };
+            let f = fields.iter().find(|f| f.name == field)?;
+            let mut map = HashMap::new();
+            for (i, tp) in bp.type_params.iter().enumerate() {
+                map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+            }
+            Some(subst_ty(&f.ty, &map))
+        } else {
+            None
+        }
+    }
+
     fn emit_seq_expr(&mut self, body: &[Expr]) -> String {
+        self.emit_seq_expr_mode(body, false)
+    }
+
+    fn build_ret_expr(&mut self, e: &Expr) -> String {
+        let t = self.real(&self.prog.expr_type(e.id));
+        if !self.is_ptr_like(&t) {
+            return self.build_val(e);
+        }
+        match &e.kind {
+            ExprKind::If { cond, then_branch, else_branch } => {
+                let c = self.build_expr(cond);
+                let tt = self.real(&self.prog.expr_type(then_branch.id));
+                let et = self.real(&self.prog.expr_type(else_branch.id));
+                let tval = if tt.is_never() { self.build_expr(then_branch) } else { self.build_ret_expr(then_branch) };
+                let eval = if et.is_never() { self.build_expr(else_branch) } else { self.build_ret_expr(else_branch) };
+                if !tt.is_never() && !et.is_never() {
+                    return format!("(({}) ? ({}) : ({}))", c, tval, eval);
+                }
+                let rcty = self.ctype(&t);
+                let rv = self.fresh("ifv");
+                let then_stmt = if tt.is_never() { format!("{};", tval) } else { format!("{} = {};", rv, tval) };
+                let else_stmt = if et.is_never() { format!("{};", eval) } else { format!("{} = {};", rv, eval) };
+                format!("({{ {} {} = {{0}}; if ({}) {{ {} }} else {{ {} }} {}; }})", rcty, rv, c, then_stmt, else_stmt, rv)
+            }
+            ExprKind::Match { scrutinee, arms } => self.build_match_mode(e, scrutinee, arms, true),
+            ExprKind::Do(body) => self.emit_seq_expr_mode(body, true),
+            ExprKind::Unsafe(body) => self.emit_seq_expr_mode(body, true),
+            _ => self.build_expr(e),
+        }
+    }
+
+    fn emit_seq_expr_mode(&mut self, body: &[Expr], view_ret: bool) -> String {
         self.scopes.push(HashMap::new());
+        let tasklist = self.fresh("tasks");
+        self.task_scopes.push((tasklist.clone(), false));
         let mut stmts = String::new();
         let mut last_val = String::from("0");
         for (i, e) in body.iter().enumerate() {
@@ -1089,18 +1448,42 @@ impl<'a> Codegen<'a> {
                         None => self.real(&self.prog.expr_type(value.id)),
                     };
                     let cty = self.ctype(&vt);
-                    let val = self.build_val(value);
-                    let cname = self.fresh(&format!("v_{}", sanitize(name)));
+                    let declared_any = matches!(vt, Ty::Any(_, _));
+                    if !declared_any {
+                        stmts.push_str(&self.moved_mark_stmt(value));
+                    }
+                    let val = if self.is_ptr_like(&vt) {
+                        self.build_ret_expr(value)
+                    } else {
+                        self.build_expected_val(value, &vt)
+                    };
+                    if let Some((gstmt, cname, gv)) = self.make_guard(&vt, &val) {
+                        stmts.push_str(&gstmt);
+                        self.scopes.last_mut().unwrap().insert(
+                            name.clone(),
+                            VarInfo { c_name: cname, ty: vt, guard: Some(gv), mutable: *mutable },
+                        );
+                    } else {
+                        let cname = self.fresh(&format!("v_{}", sanitize(name)));
+                        stmts.push_str(&format!("{} {} = {}; ", cty, cname, val));
+                        self.scopes.last_mut().unwrap().insert(
+                            name.clone(),
+                            VarInfo { c_name: cname, ty: vt, guard: None, mutable: *mutable },
+                        );
+                    }
                     let _ = mutable;
-                    stmts.push_str(&format!("{} {} = {}; ", cty, cname, val));
-                    self.scopes.last_mut().unwrap().insert(name.clone(), VarInfo { c_name: cname, ty: vt });
                     if is_last {
                         last_val = "0".into();
                     }
                 }
                 _ => {
                     if is_last {
-                        last_val = self.build_val(e);
+                        stmts.push_str(&self.moved_mark_stmt(e));
+                        last_val = if view_ret && self.is_ptr_like(&self.real(&self.prog.expr_type(e.id))) {
+                            self.build_ret_expr(e)
+                        } else {
+                            self.build_val(e)
+                        };
                     } else {
                         let v = self.build_expr(e);
                         stmts.push_str(&format!("(void)({}); ", v));
@@ -1108,8 +1491,16 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
+        let (tasklist, task_used) = self.task_scopes.pop().unwrap_or((tasklist, false));
         self.scopes.pop();
-        format!("({{ {} {}; }})", stmts, last_val)
+        if task_used {
+            format!(
+                "({{ __attribute__((cleanup(crips_tasklist_cleanup))) crips_tasklist {} = {{0}}; {} {}; }})",
+                tasklist, stmts, last_val
+            )
+        } else {
+            format!("({{ {} {}; }})", stmts, last_val)
+        }
     }
 
     fn build_expr(&mut self, e: &Expr) -> String {
@@ -1150,12 +1541,17 @@ impl<'a> Codegen<'a> {
                     None => self.real(&self.prog.expr_type(value.id)),
                 };
                 let cty = self.ctype(&vt);
-                let val = self.build_val(value);
-                let cname = self.fresh(&format!("v_{}", sanitize(name)));
-                format!("({{ {} {} = {}; (void){}; 0; }})", cty, cname, val, cname)
+                let declared_any = matches!(vt, Ty::Any(_, _));
+                let pre = if declared_any { String::new() } else { self.moved_mark_stmt(value) };
+                let val = self.build_expected_val(value, &vt);
+                if let Some((gstmt, _cname, gv)) = self.make_guard(&vt, &val) {
+                    format!("({{ {}{} (void){}; 0; }})", pre, gstmt, gv)
+                } else {
+                    let cname = self.fresh(&format!("v_{}", sanitize(name)));
+                    format!("({{ {}{} {} = {}; (void){}; 0; }})", pre, cty, cname, val, cname)
+                }
             }
             ExprKind::Put { object, field, value } => {
-                let v = self.build_val(value);
                 let vi = self.lookup_var(object);
                 let (cname, ty) = match vi {
                     Some(v) => (v.c_name, v.ty),
@@ -1164,18 +1560,35 @@ impl<'a> Codegen<'a> {
                         return "0".into();
                     }
                 };
-                if let Some(fname) = field {
+                let expected = if let Some(fname) = field {
+                    self.field_ty_of(&ty, fname).unwrap_or_else(|| self.real(&self.prog.expr_type(value.id)))
+                } else {
+                    self.real(ty.deref())
+                };
+                let pre = if matches!(self.real(&expected), Ty::Any(_, _)) { String::new() } else { self.moved_mark_stmt(value) };
+                let v = self.build_expected_val(value, &expected);
+                let (target, ptr_like) = if let Some(fname) = field {
                     let cfield = format!("f_{}", sanitize(fname));
                     if self.is_ptr_like(&ty) {
-                        format!("((({})->{} = {}), 0)", cname, cfield, v)
+                        (format!("({}->{})", cname, cfield), false)
                     } else {
-                        format!("(({}.{} = {}), 0)", cname, cfield, v)
+                        (format!("{}.{}", cname, cfield), false)
                     }
-                } else if let Ty::Edit(inner) = &ty {
-                    let _ = inner;
-                    format!("((*{} = {}), 0)", cname, v)
+                } else if matches!(ty, Ty::Edit(_)) {
+                    (format!("*{}", cname), false)
                 } else {
-                    format!("(({} = {}), 0)", cname, v)
+                    (cname.clone(), false)
+                };
+                let _ = ptr_like;
+                let drop_old = self.drop_value_stmt(&expected, &target);
+                if drop_old.is_empty() && pre.is_empty() {
+                    format!("(({} = {}), 0)", target, v)
+                } else {
+                    let cty = self.ctype(&self.real(&expected));
+                    format!(
+                        "({{ {} {} __nv = {}; {} {} = __nv; 0; }})",
+                        pre, cty, v, drop_old, target
+                    )
                 }
             }
             ExprKind::Get { object, field } => {
@@ -1191,7 +1604,7 @@ impl<'a> Codegen<'a> {
                 if matches!(res_ty, Ty::View(_)) {
                     format!("(&{})", base)
                 } else {
-                    base
+                    self.maybe_clone_value(&res_ty, base)
                 }
             }
             ExprKind::If { cond, then_branch, else_branch } => {
@@ -1201,7 +1614,16 @@ impl<'a> Codegen<'a> {
                 let tt = self.real(&self.prog.expr_type(then_branch.id));
                 let et = self.real(&self.prog.expr_type(else_branch.id));
                 if !tt.is_never() && !et.is_never() {
-                    return format!("(({}) ? ({}) : ({}))", c, t, el);
+                    let rty = self.real(&self.prog.expr_type(e.id));
+                    let pre = if !self.is_ptr_like(&rty) && self.ty_needs_drop(&rty) {
+                        format!("{}{}", self.moved_mark_stmt(then_branch), self.moved_mark_stmt(else_branch))
+                    } else {
+                        String::new()
+                    };
+                    if pre.is_empty() {
+                        return format!("(({}) ? ({}) : ({}))", c, t, el);
+                    }
+                    return format!("({{ {} (({}) ? ({}) : ({})); }})", pre, c, t, el);
                 }
                 let rty = self.real(&self.prog.expr_type(e.id));
                 let rcty = self.ctype(&rty);
@@ -1233,8 +1655,13 @@ impl<'a> Codegen<'a> {
                 let ctx = self.loops.last().cloned();
                 if let (Some(v), Some(ctx)) = (v, &ctx) {
                     if let Some(rv) = &ctx.result_var {
+                        let pre = if !self.is_ptr_like(&ctx.result_ty) && self.ty_needs_drop(&ctx.result_ty) {
+                            self.moved_mark_stmt(v)
+                        } else {
+                            String::new()
+                        };
                         let val = self.build_expr(v);
-                        return format!("({{ {} = {}; break; }})", rv, val).replace("({ ", "({ ").to_string();
+                        return format!("({{ {} {} = {}; break; }})", pre, rv, val);
                     }
                 }
                 let _ = ctx;
@@ -1243,10 +1670,22 @@ impl<'a> Codegen<'a> {
             ExprKind::Continue => "({ continue; })".into(),
             ExprKind::Return(v) => {
                 let ret_cty = self.ctype(&self.cur_ret.clone());
+                let expected = self.cur_ret.clone();
+                let exp_real = self.real(&expected);
                 match v {
                     Some(v) => {
-                        let val = self.build_val(v);
-                        format!("({{ return ({})({}); }})", ret_cty, val)
+                        if self.is_ptr_like(&exp_real) {
+                            let val = self.build_ret_expr(v);
+                            return format!("({{ return ({})({}); }})", ret_cty, val);
+                        }
+                        let pre = if matches!(exp_real, Ty::Any(_, _)) { String::new() } else { self.moved_mark_stmt(v) };
+                        let val = self.build_expected_val(v, &expected);
+                        let val = if matches!(exp_real, Ty::Any(_, _)) {
+                            self.clear_any_origin(val, &exp_real)
+                        } else {
+                            val
+                        };
+                        format!("({{ {} return ({})({}); }})", pre, ret_cty, val)
                     }
                     None => format!("({{ return ({})(0); }})", ret_cty),
                 }
@@ -1266,10 +1705,17 @@ impl<'a> Codegen<'a> {
                 let (rt_ct, rc_ct) = (self.ctype(&r), self.ctype(&it));
                 let _ = rc_ct;
                 let tramp = self.ensure_task_tramp(&r, &it, &cane_ct);
+                let spawn_pre = String::new();
                 let code = self.build_expr(inner);
+                let scope_reg = if let Some((tl, used)) = self.task_scopes.last_mut() {
+                    *used = true;
+                    format!("crips_tasklist_add(&{}, __tc); ", tl)
+                } else {
+                    String::new()
+                };
                 format!(
-                    "({{ {} __t = {{0}}; {}* __c = ({}*)malloc(sizeof({})); if (!__c) crips_panic(\"out of memory\"); *__c = {}; crips_thread_start* __s = (crips_thread_start*)malloc(sizeof(crips_thread_start)); if (!__s) crips_panic(\"out of memory\"); __s->fn = {}; __s->arg = (void*)__c; __s->result = NULL; __t.start = __s; if (pthread_create(&__t.th, NULL, crips_thread_entry, (void*)__s) != 0) crips_panic(\"failed to spawn task\"); __t; }})",
-                    task_ct, cane_ct, cane_ct, cane_ct, code, tramp
+                    "({{ {} {}* __c = ({}*)crips_xmalloc(sizeof({})); *__c = {}; crips_task_core* __tc = crips_task_spawn({}, (void*)__c); {} ({} )__tc; }})",
+                    spawn_pre, cane_ct, cane_ct, cane_ct, code, tramp, scope_reg, task_ct
                 )
             }
             ExprKind::Await(inner) => {
@@ -1282,7 +1728,7 @@ impl<'a> Codegen<'a> {
                 let r_ct = self.ctype(&r);
                 let code = self.build_expr(inner);
                 format!(
-                    "({{ {} __t = {}; if (!__t.joined) {{ pthread_join(__t.th, NULL); __t.joined = 1; }} if (!__t.start->result) crips_panic(\"await on a task with no result\"); {} __r = *(({}*)__t.start->result); __t.start->result = NULL; __r; }})",
+                    "({{ {} __t = {}; crips_task_join(__t); if (!__t || !__t->result) crips_panic(\"await on a task with no result\"); {} __r = *(({}*)__t->result); crips_xfree(__t->result); __t->result = NULL; __r; }})",
                     task_ct, code, r_ct, r_ct
                 )
             }
@@ -1290,7 +1736,15 @@ impl<'a> Codegen<'a> {
     }
 
     fn build_val(&mut self, e: &Expr) -> String {
-        let t = self.real(&self.prog.expr_type(e.id));
+        let t = if let ExprKind::Var(name) = &e.kind {
+            if let Some(vi) = self.lookup_var(name) {
+                self.real(&vi.ty)
+            } else {
+                self.real(&self.prog.expr_type(e.id))
+            }
+        } else {
+            self.real(&self.prog.expr_type(e.id))
+        };
         let c = self.build_expr(e);
         if self.is_ptr_like(&t) {
             format!("(*({}))", c)
@@ -1364,38 +1818,74 @@ impl<'a> Codegen<'a> {
 
     fn make_named_cane_closure(&mut self, e: &Expr, canon: &str) -> String {
         let info = self.prog.canes[canon].clone();
+        let cty_actual = self.real(&self.prog.expr_type(e.id));
+        let mut subst: HashMap<String, Ty> = HashMap::new();
         if !info.type_params.is_empty() {
-            self.error(format!("generic cane '{}' cannot be used as a first-class value in the native backend yet", info.short));
-            return "0".into();
+            if let Ty::Cane(actual_ps, actual_ret) = &cty_actual {
+                let mut m: HashMap<String, Ty> = HashMap::new();
+                for (i, p) in info.sig.params.iter().enumerate() {
+                    if let Some((_, at)) = actual_ps.get(i) {
+                        let _ = match_impl_ty(&p.ty, at, &mut m);
+                    }
+                }
+                let _ = match_impl_ty(&info.sig.ret, actual_ret, &mut m);
+                for tp in &info.type_params {
+                    let v = m.get(tp).cloned().unwrap_or(Ty::Error);
+                    subst.insert(tp.clone(), self.prog.resolve_ty(&v));
+                }
+            } else {
+                self.error(format!(
+                    "generic cane '{}' cannot be specialized from non-cane type {}",
+                    info.short,
+                    ty_display(&cty_actual)
+                ));
+                return "0".into();
+            }
         }
-        let ret = info.sig.ret.clone();
-        let ps: Vec<(Mode, Ty)> = info.sig.params.iter().map(|p| (p.mode, p.ty.clone())).collect();
+        let ret = self.real_in(&info.sig.ret, &subst);
+        let ps: Vec<(Mode, Ty)> = info
+            .sig
+            .params
+            .iter()
+            .map(|p| (p.mode, self.real_in(&p.ty, &subst)))
+            .collect();
         let cty_name = self.ensure_cane_type(&ps, &ret);
-        let key = format!("cane_thunk_{}", sanitize(canon));
-        let thunk_name = format!("crips_cthunk_{}", sanitize(canon));
+        let mut sub_parts: Vec<String> = Vec::new();
+        for tp in &info.type_params {
+            let v = subst.get(tp).cloned().unwrap_or(Ty::Unit);
+            sub_parts.push(self.mangle(&v));
+        }
+        let suffix = sanitize(&sub_parts.join("_"));
+        let (key, thunk_name) = if info.type_params.is_empty() {
+            (
+                format!("cane_thunk_{}", sanitize(canon)),
+                format!("crips_cthunk_{}", sanitize(canon)),
+            )
+        } else {
+            (
+                format!("cane_thunk_{}_{}", sanitize(canon), suffix),
+                format!("crips_cthunk_{}_{}", sanitize(canon), suffix),
+            )
+        };
         if !self.job_keys.contains(&key) {
             self.job_keys.insert(key.clone());
-            let mut param_eff = Vec::new();
-            for p in &info.sig.params {
-                param_eff.push(param_effective_ty(&p.ty, p.mode));
-            }
             let mut sig = vec!["void* __env".to_string()];
-            for (i, t) in param_eff.iter().enumerate() {
-                sig.push(format!("{} p{}", self.ctype(t), i));
+            for (i, p) in info.sig.params.iter().enumerate() {
+                let inner = self.real_in(&p.ty, &subst);
+                let eff = self.param_eff(&inner, p.mode);
+                sig.push(format!("{} p{}", self.ctype(&eff), i));
             }
-            let arg_names: Vec<String> = (0..info.sig.params.len()).map(|i| format!("p{}", i)).collect();
             let ret_cty = self.ctype(&ret);
             let proto = format!("static {} {}({});", ret_cty, thunk_name, sig.join(", "));
             self.fn_protos.push(proto);
             self.jobs.push(FnJob {
                 key,
                 c_name: thunk_name.clone(),
-                kind: JobKind::CaneThunk { canon: canon.to_string(), subst: HashMap::new() },
+                kind: JobKind::CaneThunk { canon: canon.to_string(), subst: subst.clone() },
             });
-            let _ = arg_names;
         }
         let _ = cty_name;
-        let cty = self.ctype(&self.real(&self.prog.expr_type(e.id)));
+        let cty = self.ctype(&cty_actual);
         format!("(({}){{ .fn = {}, .env = NULL }})", cty, thunk_name)
     }
 
@@ -1415,12 +1905,63 @@ impl<'a> Codegen<'a> {
             return self.build_builtin(call, &name, args);
         }
         if let Some(Resolve::Constructor { blueprint, case, .. }) = callee_res {
+            let ty = self.real(&self.prog.expr_type(call.id));
+            let expected_fields: Vec<Ty> = if let Ty::Named(canon, args) = &ty {
+                self.prog
+                    .blueprints
+                    .get(canon)
+                    .map(|bp| {
+                        let mut map = HashMap::new();
+                        for (i, tp) in bp.type_params.iter().enumerate() {
+                            map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                        }
+                        match (&bp.kind, &case) {
+                            (BlueprintKindInfo::Record(fs), None) => {
+                                fs.iter().map(|f| subst_ty(&f.ty, &map)).collect()
+                            }
+                            (BlueprintKindInfo::Choice(cases), Some(cn)) => cases
+                                .iter()
+                                .find(|c| &c.name == cn)
+                                .map(|c| c.fields.iter().map(|f| subst_ty(&f.ty, &map)).collect())
+                                .unwrap_or_default(),
+                            _ => Vec::new(),
+                        }
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let mut vals = Vec::new();
-            for a in args {
+            let mut mark_pre = String::new();
+            for (i, a) in args.iter().enumerate() {
+                let at = self.real(&self.prog.expr_type(a.id));
+                if let Some(exp) = expected_fields.get(i) {
+                    let exp = self.real(exp);
+                    if matches!(exp, Ty::Any(_, _)) {
+                        if !matches!(at, Ty::Any(_, _)) {
+                            if let Some(w) = self.wrap_any(a, &exp, false) {
+                                vals.push(w);
+                                continue;
+                            }
+                        } else {
+                            let raw = self.build_expr(a);
+                            let cleared = self.clear_any_origin(raw, &exp);
+                            vals.push(cleared);
+                            continue;
+                        }
+                    }
+                    if !self.type_is_copy(&exp) {
+                        mark_pre.push_str(&self.moved_mark_stmt(a));
+                    }
+                }
                 vals.push(self.build_expr(a));
             }
-            let ty = self.real(&self.prog.expr_type(call.id));
-            return self.emit_ctor(&blueprint, &case, &vals, &ty);
+            let ctor = self.emit_ctor(&blueprint, &case, &vals, &ty);
+            return if mark_pre.is_empty() {
+                ctor
+            } else {
+                format!("({{ {} {}; }})", mark_pre, ctor)
+            };
         }
         if let Some(Resolve::Cane { canon }) = self.prog.resolved.get(&callee.id).cloned() {
             return self.build_cane_call(call, &canon, args);
@@ -1463,7 +2004,21 @@ impl<'a> Codegen<'a> {
     }
 
     fn param_effective(&self, inner: &Ty, mode: Mode) -> Ty {
-        param_effective_ty(inner, mode)
+        self.param_eff(inner, mode)
+    }
+
+    fn param_eff(&self, inner: &Ty, mode: Mode) -> Ty {
+        match mode {
+            Mode::View => {
+                if self.type_is_copy(inner) {
+                    inner.clone()
+                } else {
+                    Ty::View(Box::new(inner.clone()))
+                }
+            }
+            Mode::Edit => Ty::Edit(Box::new(inner.clone())),
+            Mode::Take => inner.clone(),
+        }
     }
 
     fn emit_arg(&mut self, a: &Expr, mode: Mode, inner: &Ty) -> (String, String) {
@@ -1471,7 +2026,12 @@ impl<'a> Codegen<'a> {
         if let Ty::Any(_, _) = inner {
             let at = self.real(&self.prog.expr_type(a.id));
             if !matches!(at, Ty::Any(_, _)) {
-                if let Some(w) = self.wrap_any(a, inner) {
+                if let Some(w) = self.wrap_any(a, inner, true) {
+                    if mode == Mode::Edit {
+                        let any_ct = self.ctype(inner);
+                        let tmp = self.fresh("anya");
+                        return (format!("&{}", tmp), format!("{} {} = {}; ", any_ct, tmp, w));
+                    }
                     return (w, String::new());
                 }
             }
@@ -1479,14 +2039,15 @@ impl<'a> Codegen<'a> {
         match mode {
             Mode::Take => {
                 let ty = self.real(&self.prog.expr_type(a.id));
+                let pre = self.moved_mark_stmt(a);
                 if self.is_ptr_like(&ty) {
-                    (self.build_val(a), String::new())
+                    (self.build_val(a), pre)
                 } else {
-                    (self.build_expr(a), String::new())
+                    (self.build_expr(a), pre)
                 }
             }
             Mode::View => {
-                if inner.is_copy() {
+                if self.type_is_copy(inner) {
                     let ty = self.real(&self.prog.expr_type(a.id));
                     let code = self.build_expr(a);
                     if self.is_ptr_like(&ty) {
@@ -1535,7 +2096,7 @@ impl<'a> Codegen<'a> {
         let r_ct = self.ctype(r);
         let proto = format!("static void* {}(void* p);", fname);
         let def = format!(
-            "static void* {}(void* p) {{ {} c = *(({}*)p); {} r = c.fn(c.env); {}* out = ({}*)malloc(sizeof({})); if (!out) crips_panic(\"out of memory\"); *out = r; return (void*)out; }}",
+            "static void* {}(void* p) {{ {} c = *(({}*)p); crips_xfree(p); {} r = c.fn(c.env); {}* out = ({}*)crips_xmalloc(sizeof({})); *out = r; return (void*)out; }}",
             fname, cane_ct, cane_ct, r_ct, r_ct, r_ct, r_ct
         );
         let _ = cane_ty;
@@ -1553,7 +2114,20 @@ impl<'a> Codegen<'a> {
         tag
     }
 
-    fn wrap_any(&mut self, arg: &Expr, any_ty: &Ty) -> Option<String> {
+    fn place_is_mutable(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(name) => self.lookup_var(name).map(|v| v.mutable).unwrap_or(false),
+            ExprKind::Get { object, .. } => self.place_is_mutable(object),
+            _ => false,
+        }
+    }
+
+    fn clear_any_origin(&mut self, expr: String, any_ty: &Ty) -> String {
+        let cty = self.ctype(any_ty);
+        format!("({{ {} __q = {}; __q.origin = NULL; __q; }})", cty, expr)
+    }
+
+    fn wrap_any(&mut self, arg: &Expr, any_ty: &Ty, allow_origin: bool) -> Option<String> {
         let at = self.real(&self.prog.expr_type(arg.id));
         if matches!(at, Ty::Any(_, _)) {
             return None;
@@ -1565,6 +2139,13 @@ impl<'a> Codegen<'a> {
         let any_ct = self.ctype(any_ty);
         let cct = self.ctype(&concrete);
         let tag = self.tag_for(&concrete);
+        let origin_expr = if allow_origin && self.place_is_mutable(arg) {
+            self.build_lvalue(arg)
+                .map(|lv| format!("(void*)&({})", lv))
+                .unwrap_or_else(|| "NULL".to_string())
+        } else {
+            "NULL".to_string()
+        };
         let code = self.build_expr(arg);
         let value = if self.is_ptr_like(&at) {
             format!("(*({}))", code)
@@ -1572,8 +2153,8 @@ impl<'a> Codegen<'a> {
             code
         };
         Some(format!(
-            "({{ {} __av = {}; {}* __ap = ({}*)malloc(sizeof({})); if (!__ap) crips_panic(\"out of memory\"); *__ap = __av; ({} ){{ .tag = {}, .data = (void*)__ap }}; }})",
-            cct, value, cct, cct, cct, any_ct, tag
+            "({{ {} __av = {}; {}* __ap = ({}*)crips_xmalloc(sizeof({})); *__ap = __av; ({} ){{ .tag = {}, .data = (void*)__ap, .origin = {} }}; }})",
+            cct, value, cct, cct, cct, any_ct, tag, origin_expr
         ))
     }
 
@@ -1592,9 +2173,13 @@ impl<'a> Codegen<'a> {
                 return "0".into();
             }
         };
-        let recv_ty = self.real(&self.prog.expr_type(args[0].id));
+        let recv_raw_ty = self.real(&self.prog.expr_type(args[0].id));
+        let recv_code_raw = self.build_expr(&args[0]);
+        let (recv_ty, recv_code) = match recv_raw_ty {
+            Ty::View(inner) | Ty::Edit(inner) => ((*inner).clone(), format!("(*({}))", recv_code_raw)),
+            other => (other, recv_code_raw),
+        };
         let recv_ct = self.ctype(&recv_ty);
-        let recv_code = self.build_expr(&args[0]);
         let mut subst: HashMap<String, Ty> = HashMap::new();
         if let Ty::Any(_, cargs) = &recv_ty {
             for (i, tp) in contract.type_params.iter().enumerate() {
@@ -1617,37 +2202,68 @@ impl<'a> Codegen<'a> {
         }
         let mut cases = String::new();
         let mut concrete_seen = 0;
+        let mut seen_tags: HashSet<i32> = HashSet::new();
         let impls = self.prog.impls.clone();
+        let candidates = collect_program_types(self.prog);
         for (idx, imp) in impls.iter().enumerate() {
             if imp.contract != contract_short {
                 continue;
             }
-            if !imp.type_params.is_empty() {
-                continue;
+            let mut targets: Vec<(Ty, HashMap<String, Ty>)> = Vec::new();
+            if imp.type_params.is_empty() {
+                let t = self.prog.resolve_ty(&imp.ty);
+                if is_concrete_ty(&t) {
+                    targets.push((t, HashMap::new()));
+                }
+            } else {
+                for cand in &candidates {
+                    let mut m = HashMap::new();
+                    if match_impl_ty(&imp.ty, cand, &mut m) && imp.type_params.iter().all(|tp| m.contains_key(tp)) {
+                        targets.push((cand.clone(), m));
+                    }
+                }
             }
-            let imp_ty = self.prog.resolve_ty(&imp.ty);
-            let tag = self.tag_for(&imp_ty);
-            let imp_ct = self.ctype(&imp_ty);
-            let subst_map: HashMap<String, Ty> = HashMap::new();
-            let fname = self.request_impl(idx, method, &subst_map);
-            let m = match imp.methods.get(method) {
-                Some(m) => m.clone(),
-                None => continue,
-            };
-            let self_param = m.sig.params.first();
-            let self_mode = self_param.map(|p| p.mode).unwrap_or(Mode::View);
-            let is_copy = imp_ty.is_copy();
-            let recv_arg = match self_mode {
-                Mode::View if is_copy => format!("(*(({}*)__a.data))", imp_ct),
-                Mode::View => format!("((const {}*)__a.data)", imp_ct),
-                Mode::Edit => format!("(({}*)__a.data)", imp_ct),
-                Mode::Take if is_copy => format!("(*(({}*)__a.data))", imp_ct),
-                Mode::Take => format!("(*((const {}*)__a.data))", imp_ct),
-            };
-            let mut call_args = vec![recv_arg];
-            call_args.extend(other_codes.iter().cloned());
-            cases.push_str(&format!("case {}: __res = {}({}); break; ", tag, fname, call_args.join(", ")));
-            concrete_seen += 1;
+            for (cand, mut subst_map) in targets {
+                let tag = self.tag_for(&cand);
+                if !seen_tags.insert(tag) {
+                    continue;
+                }
+                let imp_ct = self.ctype(&cand);
+                subst_map.insert("Self".to_string(), cand.clone());
+                let fname = self.request_impl(idx, method, &subst_map);
+                let m = match imp.methods.get(method) {
+                    Some(m) => m.clone(),
+                    None => continue,
+                };
+                let self_param = m.sig.params.first();
+                let self_mode = self_param.map(|p| p.mode).unwrap_or(Mode::View);
+                let is_copy = self.type_is_copy(&cand);
+                let recv_arg = match self_mode {
+                    Mode::View if is_copy => format!("(*(({}*)__a.data))", imp_ct),
+                    Mode::View => format!("((const {}*)__a.data)", imp_ct),
+                    Mode::Edit => format!("(({}*)__a.data)", imp_ct),
+                    Mode::Take if is_copy => format!("(*(({}*)__a.data))", imp_ct),
+                    Mode::Take => format!("(*((const {}*)__a.data))", imp_ct),
+                };
+                let mut call_args = vec![recv_arg];
+                call_args.extend(other_codes.iter().cloned());
+                let writeback = if self_mode == Mode::Edit {
+                    format!(
+                        "if (__a.origin) *(({}*)__a.origin) = *(({}*)__a.data); ",
+                        imp_ct, imp_ct
+                    )
+                } else {
+                    String::new()
+                };
+                cases.push_str(&format!(
+                    "case {}: __res = {}({}); {} break; ",
+                    tag,
+                    fname,
+                    call_args.join(", "),
+                    writeback
+                ));
+                concrete_seen += 1;
+            }
         }
         if concrete_seen == 0 {
             self.error(format!("dynamic dispatch of {} has no concrete implementations in the native backend", contract_short));
@@ -1664,7 +2280,7 @@ impl<'a> Codegen<'a> {
         if info.is_extern {
             let mut vals = Vec::new();
             for a in args {
-                vals.push(self.build_expr(a));
+                vals.push(self.build_val(a));
             }
             let ret_ty = self.real(&info.sig.ret);
             let ret_cty = self.ctype(&ret_ty);
@@ -1841,6 +2457,10 @@ impl<'a> Codegen<'a> {
     }
 
     fn build_match(&mut self, e: &Expr, scrutinee: &Expr, arms: &[MatchArm]) -> String {
+        self.build_match_mode(e, scrutinee, arms, false)
+    }
+
+    fn build_match_mode(&mut self, e: &Expr, scrutinee: &Expr, arms: &[MatchArm], view_ret: bool) -> String {
         let sty = self.real(&self.prog.expr_type(scrutinee.id));
         let inner_ty = match &sty {
             Ty::View(t) | Ty::Edit(t) => (**t).clone(),
@@ -1864,7 +2484,15 @@ impl<'a> Codegen<'a> {
             } else {
                 String::new()
             };
-            let body = self.emit_seq_expr(&arm.body);
+            let body = if view_ret && self.is_ptr_like(&rty) {
+                if arm.body.last().map(|x| self.is_ptr_like(&self.real(&self.prog.expr_type(x.id)))).unwrap_or(false) {
+                    self.emit_seq_expr_mode(&arm.body, true)
+                } else {
+                    self.emit_seq_expr(&arm.body)
+                }
+            } else {
+                self.emit_seq_expr(&arm.body)
+            };
             out.push_str(&format!(
                 "if (({}){}) {{ {} {} = {}; goto {}; }} ",
                 cond, g, binds_stmts, rtmp, body, end
@@ -1881,10 +2509,11 @@ impl<'a> Codegen<'a> {
             Pattern::Var(name, _) => {
                 let cty = self.ctype(ty);
                 let cname = self.fresh(&format!("pb_{}", sanitize(name)));
-                binds.push_str(&format!("{} {} = {}; ", cty, cname, path));
+                let init = self.maybe_clone_value(ty, path.to_string());
+                binds.push_str(&format!("{} {} = {}; ", cty, cname, init));
                 // register binding for guard/body scope
                 if let Some(scope) = self.scopes.last_mut() {
-                    scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone() });
+                    scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: None, mutable: false });
                 }
                 "1".into()
             }
@@ -2008,9 +2637,27 @@ impl<'a> Codegen<'a> {
         let b = self.emit_seq_expr(body);
         self.scopes.pop();
         self.loops.pop();
+        let elem_needs_drop = self.ty_needs_drop(&elem);
         format!(
-            "({{ {} {} = {}; for (size_t {} = 0; {} < {}.len; {}++) {{ {} {} = {}.data[{}]; {} if (!({})) crips_panic(\"for pattern did not match\"); (void)({}); }} 0; }})",
-            lcty, ltmp, ival, ivar, ivar, ltmp, ivar, ecty, etmp, ltmp, ivar, binds, cond, b
+            "({{ {} {} = {}; for (size_t {} = 0; {} < {}.len; {}++) {{ {} {} = {}; {} if (!({})) crips_panic(\"for pattern did not match\"); (void)({}); }} 0; }})",
+            lcty,
+            ltmp,
+            ival,
+            ivar,
+            ivar,
+            ltmp,
+            ivar,
+            ecty,
+            etmp,
+            if elem_needs_drop {
+                let h = self.ensure_helper("clone", &elem);
+                format!("{}({}.data[{}])", h, ltmp, ivar)
+            } else {
+                format!("{}.data[{}]", ltmp, ivar)
+            },
+            binds,
+            cond,
+            b
         )
     }
 
@@ -2030,12 +2677,22 @@ impl<'a> Codegen<'a> {
         collect_free_vars(body, &mut locals, &mut free);
         // Types of captured variables from checker table: find a Var expr with that name in body; we approximate by using the local binding's type.
         let mut captures: Vec<Capture> = Vec::new();
+        let mut cap_guard_pre = String::new();
         for (name, _) in &free {
             if let Some(vi) = self.lookup_var(name) {
-                let cty = self.ctype(&self.real(&vi.ty));
-                captures.push(Capture { name: name.clone(), c_name: format!("c_{}", sanitize(name)), cty, expr: vi.c_name.clone() });
+                let vi_real = self.real(&vi.ty);
+                let cty = self.ctype(&vi_real);
+                let mut expr = vi.c_name.clone();
+                if !self.is_ptr_like(&vi_real) && self.ty_needs_drop(&vi_real) {
+                    let h = self.ensure_helper("clone", &vi_real);
+                    expr = format!("{}({})", h, expr);
+                } else if matches!(vi_real, Ty::Any(_, _)) {
+                    expr = self.clear_any_origin(expr, &vi_real);
+                }
+                captures.push(Capture { name: name.clone(), c_name: format!("c_{}", sanitize(name)), cty, expr, ty: vi_real });
             }
         }
+        let _ = &mut cap_guard_pre;
         // Build env struct.
         let env_id = self.fresh("envt");
         let env_name = format!("crips_Env_{}", env_id);
@@ -2047,6 +2704,21 @@ impl<'a> Codegen<'a> {
             env_def.push_str(&format!("{} {}; ", c.cty, c.c_name));
         }
         env_def.push_str(&format!("}} {};", env_name));
+        let dtor_name = format!("crips_env_dtor_{}", env_id);
+        let mut dtor_body = String::new();
+        for c in &captures {
+            let cty_real = self.real(&c.ty);
+            if self.ty_needs_drop(&cty_real) {
+                let h = self.ensure_drop_helper(&cty_real);
+                if !h.is_empty() {
+                    dtor_body.push_str(&format!("{}(&e->{}); ", h, c.c_name));
+                }
+            }
+        }
+        self.env_dtors.push(format!(
+            "static void {}(void* __p) {{ {}* e = ({}*)__p; (void)e; {} }}",
+            dtor_name, env_name, env_name, dtor_body
+        ));
         if self.env_keys.insert(env_name.clone()) {
             self.env_defs.push(env_def);
         }
@@ -2065,7 +2737,7 @@ impl<'a> Codegen<'a> {
         // Effective parameter types for prototype and thunk scope.
         let mut sig_parts = vec!["void* __env".to_string()];
         for (i, (_n, mode, t)) in param_infos.iter().enumerate() {
-            let eff = param_effective_ty(t, *mode);
+            let eff = self.param_eff(t, *mode);
             sig_parts.push(format!("{} p{}", self.ctype(&eff), i));
         }
         let ret_cty = self.ctype(&ret);
@@ -2102,8 +2774,8 @@ impl<'a> Codegen<'a> {
             init.push_str(&format!("__e->{} = {}; ", c.c_name, c.expr));
         }
         format!(
-            "({{ {}* __e = ({}*)malloc(sizeof({})); if (!__e) crips_panic(\"out of memory\"); {} (({}){{ .fn = {}, .env = __e }}); }})",
-            env_name, env_name, env_name, init, cname, thunk_name
+            "({{ {}{}* __e = ({}*)crips_env_alloc(sizeof({}), {}); {} (({}){{ .fn = {}, .env = __e }}); }})",
+            cap_guard_pre, env_name, env_name, env_name, dtor_name, init, cname, thunk_name
         )
     }
 
@@ -2274,7 +2946,7 @@ impl<'a> Codegen<'a> {
                 let s = self.build_val(&args[0]);
                 let sep = self.build_val(&args[1]);
                 format!(
-                    "({{ size_t __n = 0; crips_str* __arr = crips_text_split_arr({}, {}, &__n); {} __l = crips_new_{}(); for (size_t __i = 0; __i < __n; __i++) crips_push_{}(&__l, __arr[__i]); __l; }})",
+                    "({{ size_t __n = 0; crips_str* __arr = crips_text_split_arr({}, {}, &__n); {} __l = crips_new_{}(); for (size_t __i = 0; __i < __n; __i++) crips_push_{}(&__l, __arr[__i]); crips_xfree(__arr); __l; }})",
                     s, sep, lname, lname, lname
                 )
             }
@@ -2334,13 +3006,19 @@ impl<'a> Codegen<'a> {
                 };
                 let lname = self.ensure_list_type(&elem);
                 self.ensure_list_ops(&elem);
-                let mut out = format!("({{ {} __l = crips_new_{}(); ", lname, lname);
+                let mut pre = String::new();
+                if !self.type_is_copy(&elem) {
+                    for a in args {
+                        pre.push_str(&self.moved_mark_stmt(a));
+                    }
+                }
+                let mut body = format!("{} __l = crips_new_{}(); ", lname, lname);
                 for a in args {
                     let c = self.build_val(a);
-                    out.push_str(&format!("crips_push_{}(&__l, {}); ", lname, c));
+                    body.push_str(&format!("crips_push_{}(&__l, {}); ", lname, c));
                 }
-                out.push_str("__l; })");
-                out
+                body.push_str("__l;");
+                format!("({{ {}{} }})", pre, body)
             }
             "at" => {
                 let t = arg_ty(self, 0);
@@ -2353,7 +3031,10 @@ impl<'a> Codegen<'a> {
                         let elem = a2.first().cloned().unwrap_or(Ty::Error);
                         let lname = self.ensure_list_type(&elem);
                         self.ensure_list_ops(&elem);
-                        format!("crips_at_{}({}, {})", lname, val, idx)
+                        let raw = format!("crips_at_{}({}, {})", lname, val, idx);
+                        let read = self.maybe_clone_value(&elem, raw);
+                        let _ = lname;
+                        read
                     }
                     Ty::Bytes => format!("crips_bytes_at({}, {})", val, idx),
                     Ty::Text => format!("crips_text_at({}, {})", val, idx),
@@ -2363,6 +3044,11 @@ impl<'a> Codegen<'a> {
             "set-at!" => {
                 let t = arg_ty(self, 0);
                 let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
+                let (elem, moved) = match &inner {
+                    Ty::Named(c, a2) if c == "Prelude.List" => (a2.first().cloned().unwrap_or(Ty::Error), true),
+                    _ => (Ty::Error, false),
+                };
+                let pre = if moved && !self.type_is_copy(&elem) { self.moved_mark_stmt(&args[2]) } else { String::new() };
                 let v = self.build_val(&args[2]);
                 let idx = self.build_expr(&args[1]);
                 match &inner {
@@ -2384,7 +3070,7 @@ impl<'a> Codegen<'a> {
                                 }
                             },
                         };
-                        format!("(crips_set_{}({}, {}, {}), 0)", lname, ptr, idx, v)
+                        format!("({{ {}(crips_set_{}({}, {}, {}), 0); }})", pre, lname, ptr, idx, v)
                     }
                     Ty::Bytes => {
                         let t0 = self.real(&self.prog.expr_type(args[0].id));
@@ -2398,6 +3084,11 @@ impl<'a> Codegen<'a> {
             "push!" => {
                 let t = arg_ty(self, 0);
                 let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
+                let moved_elem = match &inner {
+                    Ty::Named(c, a2) if c == "Prelude.List" => a2.first().cloned().unwrap_or(Ty::Error),
+                    _ => Ty::Error,
+                };
+                let pre = if !self.type_is_copy(&moved_elem) { self.moved_mark_stmt(&args[1]) } else { String::new() };
                 let v = self.build_val(&args[1]);
                 match &inner {
                     Ty::Named(c, a2) if c == "Prelude.List" => {
@@ -2414,7 +3105,11 @@ impl<'a> Codegen<'a> {
                                 }
                             },
                         };
-                        format!("(crips_push_{}({}, {}), 0)", lname, ptr, v)
+                        if pre.is_empty() {
+                            format!("(crips_push_{}({}, {}), 0)", lname, ptr, v)
+                        } else {
+                            format!("({{ {}(crips_push_{}({}, {}), 0); }})", pre, lname, ptr, v)
+                        }
                     }
                     _ => "0".into(),
                 }
@@ -2469,8 +3164,9 @@ impl<'a> Codegen<'a> {
                     _ => arg_ty(self, 0),
                 };
                 let ect = self.ctype(&elem);
+                let pre = if !self.type_is_copy(&elem) { self.moved_mark_stmt(&args[0]) } else { String::new() };
                 let v = self.build_expr(&args[0]);
-                format!("({{ {}* __b = ({}*)malloc(sizeof({})); if (!__b) crips_panic(\"out of memory\"); *__b = {}; __b; }})", ect, ect, ect, v)
+                format!("({{ {}{}* __b = ({}*)crips_xmalloc(sizeof({})); *__b = {}; __b; }})", pre, ect, ect, ect, v)
             }
             "clone" => {
                 let t = arg_ty(self, 0);
@@ -2908,6 +3604,14 @@ impl<'a> Codegen<'a> {
 
     fn assemble(&mut self, main_fn: &str, main_ret: &Ty, externs: &[String]) -> String {
         let mut c = String::new();
+        let need_conc = self
+            .prog
+            .canes
+            .values()
+            .any(|x| x.is_extern && x.short.starts_with("crips_"));
+        if need_conc {
+            c.push_str("#define CRIPS_USE_CONCURRENCY 1\n");
+        }
         c.push_str(RUNTIME_C);
         c.push('\n');
         c.push_str("static int crips_argc = 0;\nstatic char** crips_argv = NULL;\n");
@@ -2917,12 +3621,16 @@ impl<'a> Codegen<'a> {
                 c.push_str(&format!("typedef struct {} {};\n", inst.c_name, inst.c_name));
             }
         }
-        // list struct typedefs
+        // list struct forward declarations then definitions (nested lists need ordering)
+        for m in self.list_order.clone() {
+            let lname = self.list_types[&m].clone();
+            c.push_str(&format!("typedef struct {} {};\n", lname, lname));
+        }
         for m in self.list_order.clone() {
             let lname = self.list_types[&m].clone();
             let elem = self.list_elem_types[&m].clone();
             let ect = self.ctype(&elem);
-            c.push_str(&format!("typedef struct {{ {}* data; size_t len; size_t cap; }} {};\n", ect, lname));
+            c.push_str(&format!("struct {} {{ {}* data; size_t len; size_t cap; }};\n", lname, ect));
         }
         // named struct definitions
         let mut done = HashSet::new();
@@ -2933,12 +3641,13 @@ impl<'a> Codegen<'a> {
         c.push_str(&defs);
         // Any (dynamic contract) handles
         for n in self.any_order.clone() {
-            c.push_str(&format!("typedef struct {{ int32_t tag; void* data; }} {};\n", n));
+            c.push_str(&format!("typedef struct {{ int32_t tag; void* data; void* origin; }} {};\n", n));
         }
-        // Task handles
+        // Task handles are shared pointers to a runtime task core so copying a
+        // handle, auto-join cleanup, and await all observe the same task.
         for m in self.task_order.clone() {
             if let Some((n, _)) = self.task_types.get(&m) {
-                c.push_str(&format!("typedef struct {{ pthread_t th; crips_thread_start* start; int joined; }} {};\n", n));
+                c.push_str(&format!("typedef crips_task_core* {};\n", n));
             }
         }
         // closure typedefs
@@ -2947,7 +3656,7 @@ impl<'a> Codegen<'a> {
             let params: Vec<String> = inst
                 .params
                 .iter()
-                .map(|(m, t)| self.ctype(&param_effective_ty(t, *m)))
+                .map(|(m, t)| self.ctype(&self.param_eff(t, *m)))
                 .collect();
             let ret = self.ctype(&inst.ret);
             let mut sig = vec!["void* env".to_string()];
@@ -2984,6 +3693,20 @@ impl<'a> Codegen<'a> {
             c.push_str(p);
             c.push('\n');
         }
+        // deterministic drop/Release lowering helpers
+        for p in &self.drop_protos {
+            c.push_str(p);
+            c.push('\n');
+        }
+        for d in &self.drop_defs {
+            c.push_str(d);
+            c.push('\n');
+        }
+        // closure-environment destructors (released at runtime cleanup)
+        for d in &self.env_dtors {
+            c.push_str(d);
+            c.push('\n');
+        }
         // function definitions
         for (_, d) in &self.fn_defs {
             c.push_str(d);
@@ -2994,27 +3717,35 @@ impl<'a> Codegen<'a> {
         let ret = self.prog.resolve_ty(main_ret);
         match &ret {
             Ty::Unit | Ty::Never | Ty::Error => {
-                c.push_str(&format!("  (void){}();\n  return 0;\n", main_fn));
+                c.push_str(&format!("  (void){}();\n  crips_runtime_cleanup();\n  return 0;\n", main_fn));
             }
             Ty::Int(_) => {
-                c.push_str(&format!("  return (int){}();\n", main_fn));
+                c.push_str(&format!(
+                    "  int __mc = (int){}();\n  crips_runtime_cleanup();\n  return __mc;\n",
+                    main_fn
+                ));
             }
             Ty::Named(n, args) if n == "Prelude.Outcome" && args.len() == 2 => {
+                let _ = args;
+            }
+            _ => {
+                c.push_str(&format!("  (void){}();\n  crips_runtime_cleanup();\n  return 0;\n", main_fn));
+            }
+        }
+        if let Ty::Named(n, args) = &ret {
+            if n == "Prelude.Outcome" && args.len() == 2 {
                 let rcty = self.ctype(&ret);
                 c.push_str(&format!("  {} r = {}();\n  if (r.tag == 0) {{\n", rcty, main_fn));
                 match &args[0] {
-                    Ty::Int(_) => c.push_str("    return (int)r.u.c_Ok.f_value;\n  }\n"),
-                    _ => c.push_str("    return 0;\n  }\n"),
+                    Ty::Int(_) => c.push_str("    int __mc = (int)r.u.c_Ok.f_value;\n    crips_runtime_cleanup();\n    return __mc;\n  }\n"),
+                    _ => c.push_str("    crips_runtime_cleanup();\n    return 0;\n  }\n"),
                 }
                 let err_ty = args[1].clone();
                 let h = self.ensure_helper("disp", &err_ty);
                 c.push_str(&format!(
-                    "  crips_eprintln_str(crips_str_concat(crips_str_lit(\"error: \", 7), {}(r.u.c_Err.f_error)));\n  return 1;\n}}\n",
+                    "  crips_eprintln_str(crips_str_concat(crips_str_lit(\"error: \", 7), {}(r.u.c_Err.f_error)));\n  crips_runtime_cleanup();\n  return 1;\n}}\n",
                     h
                 ));
-            }
-            _ => {
-                c.push_str(&format!("  (void){}();\n  return 0;\n", main_fn));
             }
         }
         if !matches!(&ret, Ty::Named(n, args) if n == "Prelude.Outcome" && args.len() == 2) {
@@ -3040,6 +3771,117 @@ pub fn param_effective_ty(inner: &Ty, mode: Mode) -> Ty {
         }
         Mode::Edit => Ty::Edit(Box::new(inner.clone())),
         Mode::Take => inner.clone(),
+    }
+}
+
+fn place_var_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Var(n) => Some(n.clone()),
+        ExprKind::Get { object, .. } => place_var_name(object),
+        _ => None,
+    }
+}
+
+fn collect_program_types(prog: &ProgramInfo) -> Vec<Ty> {
+    fn is_concrete(ty: &Ty) -> bool {
+        match ty {
+            Ty::Var(_) | Ty::Gen(_) | Ty::Error | Ty::Never => false,
+            Ty::Named(_, args) | Ty::Any(_, args) => args.iter().all(is_concrete),
+            Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => is_concrete(t),
+            Ty::Cane(ps, r) => ps.iter().all(|(_, t)| is_concrete(t)) && is_concrete(r),
+            _ => true,
+        }
+    }
+    fn add_nested(ty: &Ty, out: &mut Vec<Ty>) {
+        if out.iter().any(|x| x == ty) {
+            return;
+        }
+        out.push(ty.clone());
+        match ty {
+            Ty::Named(_, args) | Ty::Any(_, args) => {
+                for a in args {
+                    add_nested(a, out);
+                }
+            }
+            Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => add_nested(t, out),
+            Ty::Cane(ps, r) => {
+                for (_, t) in ps {
+                    add_nested(t, out);
+                }
+                add_nested(r, out);
+            }
+            _ => {}
+        }
+    }
+    let mut raw: Vec<Ty> = Vec::new();
+    for t in prog.expr_ty.values() {
+        raw.push(t.clone());
+    }
+    for t in prog.let_decl_ty.values() {
+        raw.push(t.clone());
+    }
+    for m in prog.call_substs.values() {
+        for t in m.values() {
+            raw.push(t.clone());
+        }
+    }
+    for c in prog.canes.values() {
+        for p in &c.sig.params {
+            raw.push(p.ty.clone());
+        }
+        raw.push(c.sig.ret.clone());
+    }
+    for ct in prog.contracts.values() {
+        for m in &ct.methods {
+            for p in &m.sig.params {
+                raw.push(p.ty.clone());
+            }
+            raw.push(m.sig.ret.clone());
+        }
+    }
+    for imp in &prog.impls {
+        raw.push(imp.ty.clone());
+        for m in imp.methods.values() {
+            for p in &m.sig.params {
+                raw.push(p.ty.clone());
+            }
+            raw.push(m.sig.ret.clone());
+        }
+    }
+    for c in prog.consts.values().chain(prog.statics.values()) {
+        raw.push(c.ty.clone());
+    }
+    for bp in prog.blueprints.values() {
+        match &bp.kind {
+            BlueprintKindInfo::Record(fs) => {
+                for f in fs {
+                    raw.push(f.ty.clone());
+                }
+            }
+            BlueprintKindInfo::Choice(cs) => {
+                for c in cs {
+                    for f in &c.fields {
+                        raw.push(f.ty.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for t in raw {
+        let r = prog.resolve_ty(&t);
+        add_nested(&r, &mut out);
+    }
+    out.into_iter().filter(is_concrete).collect()
+}
+
+fn is_concrete_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(_) | Ty::Gen(_) | Ty::Error | Ty::Never => false,
+        Ty::Named(_, args) | Ty::Any(_, args) => args.iter().all(is_concrete_ty),
+        Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => is_concrete_ty(t),
+        Ty::Cane(ps, r) => ps.iter().all(|(_, t)| is_concrete_ty(t)) && is_concrete_ty(r),
+        _ => true,
     }
 }
 

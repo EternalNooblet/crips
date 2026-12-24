@@ -1,0 +1,47 @@
+(set PreludeDemo
+  (export main)
+
+  (cane parse-positive ((s (view Text))) -> (Outcome Int Problem)
+    (if (empty? s)
+        (Err (problem "empty"))
+        (do
+          (let n (? (parse-int s)))
+          (if (> n 0)
+              (Ok n)
+              (Err (problem "not positive" (int->text n)))))))
+
+  (cane text-fail () -> (Outcome Int Text)
+    (Err "text failure"))
+
+  (cane convert-fail () -> (Outcome Int Problem)
+    (let n (? (text-fail)))
+    (Ok (+ n 1)))
+
+  (cane describe-opt ((m (view (Maybe Int)))) -> Int
+    (match m
+      ((Some x) x)
+      ((None) 8)))
+
+  (cane ord-text ((o (view Ordering))) -> Text
+    (match o
+      ((Less) "less")
+      ((Equal) "equal")
+      ((Greater) "greater")))
+
+  (cane main () -> ()
+    (match (parse-positive "12")
+      ((Ok n) (println (format "ok=~a" n)))
+      ((Err p) (println (format "err=~a" (get p message)))))
+    (match (parse-positive "0")
+      ((Ok _) (println "bad"))
+      ((Err p) (println (format "neg=~a" (get p message)))))
+    (match (convert-fail)
+      ((Ok _) (println "bad"))
+      ((Err p) (println (format "conv=~a" (get p message)))))
+    (let p (with-context (problem "root" 7) "extra"))
+    (println (format "ctx=~a:~a:~a" (get p message) (len (get p context)) (at (get p context) 0)))
+    (let none (Maybe Int) (None))
+    (println (format "maybe=~a,~a" (describe-opt (Some 5)) (describe-opt none)))
+    (println (format "order=~a,~a,~a" (ord-text (Less)) (ord-text (Equal)) (ord-text (Greater))))
+    (let ok (Ok 5))
+    (println (format "checks=~a,~a,~a" (is-ok ok) (is-err ok) (is-some (Some 1))))))

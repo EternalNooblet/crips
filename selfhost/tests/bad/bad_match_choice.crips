@@ -1,0 +1,13 @@
+(set BadMatchChoice
+  (export main)
+
+  (blueprint Choice
+    (case A)
+    (case B))
+
+  (cane pick ((c (view Choice))) -> Int
+    (match c
+      ((A) 1)))
+
+  (cane main () -> ()
+    (println (int->text (pick (A))))))

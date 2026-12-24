@@ -1,0 +1,5 @@
+(set BadTypeName
+  (export main)
+  (cane f ((x NoSuchType)) -> Int 0)
+  (cane main () -> ()
+    (println (int->text (f 1)))))

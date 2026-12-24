@@ -1,0 +1,78 @@
+(set MatchMoveDemo
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane pick-token ((b Bool)) -> Int
+    (var t (Token 7))
+    (match b
+      (true (consume t))
+      (false (get t id))))
+
+  (cane reinit-all ((b Bool)) -> Int
+    (var t (Token 1))
+    (match b
+      (true (do
+              (let a (consume t))
+              (put! t (Token 2))))
+      (false (do
+               (let c (consume t))
+               (put! t (Token 3)))))
+    (get t id))
+
+  (cane loop-break ((b Bool)) -> Int
+    (var t (Token 1))
+    (var i 0)
+    (loop
+      (if b (break) ())
+      (let a (consume t))
+      (put! t (Token (+ i 2)))
+      (put! i (+ i 1))
+      (if (>= i 3) (break) ()))
+    (get t id))
+
+  (cane panic-branch ((b Bool)) -> Int
+    (var t (Token 5))
+    (if b
+        (do (consume t) (panic "stop"))
+        ())
+    (get t id))
+
+  (cane panic-match ((b Bool)) -> Int
+    (var t (Token 3))
+    (match b
+      (true (do (consume t) (panic "stop")))
+      (false (get t id))))
+
+  (cane return-branch ((b Bool)) -> Int
+    (var t (Token 7))
+    (if b
+        (do (consume t) (return 1))
+        ())
+    (get t id))
+
+  (cane loop-continue-ok () -> Int
+    (var t (Token 1))
+    (var i 0)
+    (while (< i 4)
+      (put! i (+ i 1))
+      (if (== i 2)
+          (do
+            (let a (consume t))
+            (put! t (Token 5))
+            (continue))
+          ()))
+    (get t id))
+
+  (cane main () -> ()
+    (println (format "pick=~a,~a" (pick-token true) (pick-token false)))
+    (println (format "reinit=~a,~a" (reinit-all true) (reinit-all false)))
+    (println (format "loop=~a,~a" (loop-break true) (loop-break false)))
+    (println (format "panic=~a" (panic-branch false)))
+    (println (format "matchpanic=~a" (panic-match false)))
+    (println (format "return=~a,~a" (return-branch true) (return-branch false)))
+    (println (format "continue=~a" (loop-continue-ok)))))

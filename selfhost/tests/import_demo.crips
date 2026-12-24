@@ -1,0 +1,17 @@
+(set ImportDemo
+  (export main)
+  (use Helper (Widget add base-value))
+  (use Helper as H)
+
+  (cane bump-widget ((w (view Widget))) -> Widget
+    (Widget (add (get w n))))
+
+  (cane main () -> ()
+    (println (format "add=~a" (add 4)))
+    (println (format "base=~a" base-value))
+    (let w (Widget 7))
+    (let w2 (bump-widget w))
+    (println (format "widget=~a,~a" (get w n) (get w2 n)))
+    (println (format "alias=~a,~a" (H.add 9) H.base-value))
+    (let hw (H.Widget 3))
+    (println (format "alias-widget=~a" (get hw n)))))

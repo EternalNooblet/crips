@@ -1,0 +1,17 @@
+(set BadUnreachableReturn
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane f () -> Int
+    (var t (Token 1))
+    (return (get t id))
+    (consume t)
+    (get t id))
+
+  (cane main () -> ()
+    (println (format "f=~a" (f)))))

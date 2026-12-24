@@ -1,0 +1,37 @@
+(set MacrosDemo
+  (export main)
+
+  (macro assert-eq (expected actual)
+    `(assert (== ,expected ,actual)))
+
+  (macro twice (expr)
+    `(do
+       (let tmp ,expr)
+       (+ tmp tmp)))
+
+  (macro with-temp (body)
+    `(do
+       (let temp 999)
+       ,body))
+
+  (macro when-true (cond body)
+    `(if ,cond ,body ()))
+
+  (macro calc (x)
+    `(+ ,x ,(+ 1 2)))
+
+  (macro prepend-zero (xs)
+    `(list 0 ,@xs))
+
+  (macro invoke (f a b)
+    `(,f ,a ,b))
+
+  (cane main () -> ()
+    (let temp 10)
+    (assert-eq (twice 21) 42)
+    (assert-eq (with-temp (+ temp 5)) 15)
+    (assert-eq temp 10)
+    (when-true true (println "when ok"))
+    (println (format "calc=~a" (calc 4)))
+    (println (format "invoke=~a" (invoke + 2 3)))
+    (println (format "splice=~a" (len (prepend-zero (1 2 3)))))))

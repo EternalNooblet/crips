@@ -1,0 +1,10 @@
+(set BadMoveLet
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane main () -> ()
+    (let tok (Token 1))
+    (let owned tok)
+    (println (format "owned=~a tok=~a" (get owned id) (get tok id)))))

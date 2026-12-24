@@ -1,0 +1,21 @@
+(set BadLoopNestedCarrier
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> ()
+    (var t (Token 1))
+    (var i 0)
+    (var j 0)
+    (while (< i 2)
+      (put! i (+ i 1))
+      (loop
+        (put! j (+ j 1))
+        (let id (get t id))
+        (consume t)
+        (break)))
+    (println (format "id=~a" (get t id)))))

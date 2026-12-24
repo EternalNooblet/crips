@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Native-only semantic conformance: dynamic dispatch, deterministic Release drops,
+# structured task auto-join, Copy blueprints, and first-class generic canes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+CRIPS="${CRIPS_BIN:-./compiler/target/debug/crips}"
+if [ ! -x "$CRIPS" ]; then
+  CRIPS="./compiler/target/release/crips"
+fi
+if [ ! -x "$CRIPS" ]; then
+  cargo build --manifest-path compiler/Cargo.toml -q
+  CRIPS="./compiler/target/debug/crips"
+fi
+
+mkdir -p .crips-build
+fail=0
+pass=0
+for f in tests/native/*.crips; do
+  name="$(basename "$f")"
+  expected="${f%.crips}.expected"
+  echo -n "native $name ... "
+  leakopt="detect_leaks=1"
+  if out="$(ASAN_OPTIONS=$leakopt:abort_on_error=1 "$CRIPS" run "$f" 2>&1)"; then
+    if [ -f "$expected" ] && ! diff -u "$expected" <(printf '%s\n' "$out") >/dev/null; then
+      echo "FAILED (output mismatch)"
+      diff -u "$expected" <(printf '%s\n' "$out") || true
+      fail=$((fail + 1))
+    else
+      echo "ok"
+      pass=$((pass + 1))
+    fi
+  else
+    echo "FAILED"
+    printf '%s\n' "$out"
+    fail=$((fail + 1))
+  fi
+done
+for f in tests/native/WorkStealing.crips tests/native/AsyncIOCompletes.crips; do
+  if [ ! -f "$f" ]; then continue; fi
+  expected="${f%.crips}.expected"
+  base="$(basename "$f")"
+  for workers in 1 2; do
+    echo -n "native $base (CRIPS_WORKERS=$workers) ... "
+    if out="$(CRIPS_WORKERS=$workers "$CRIPS" run "$f" 2>&1)" && diff -u "$expected" <(printf '%s\n' "$out") >/dev/null; then
+      echo "ok"
+    else
+      echo "FAILED"
+      printf '%s\n' "$out"
+      fail=$((fail + 1))
+    fi
+  done
+done
+if [ -f tests/native/AsyncIOCompletes.crips ]; then
+  f="tests/native/AsyncIOCompletes.crips"
+  expected="${f%.crips}.expected"
+  echo -n "native AsyncIOCompletes.crips (CRIPS_WORKERS=1 CRIPS_IO_WORKERS=2) ... "
+  if out="$(CRIPS_WORKERS=1 CRIPS_IO_WORKERS=2 "$CRIPS" run "$f" 2>&1)" && diff -u "$expected" <(printf '%s\n' "$out") >/dev/null; then
+    echo "ok"
+  else
+    echo "FAILED"
+    printf '%s\n' "$out"
+    fail=$((fail + 1))
+  fi
+fi
+echo "native conformance: $pass passed, $fail failed"
+if [ "$fail" -ne 0 ]; then exit 1; fi

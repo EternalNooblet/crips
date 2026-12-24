@@ -1,0 +1,4 @@
+(set BadBreak
+  (export main)
+  (cane main () -> ()
+    (break)))

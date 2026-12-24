@@ -1,0 +1,21 @@
+(set DirectLLVM
+  (export main)
+  (const N U64 10)
+
+  (cane fib ((n U64)) -> U64
+    (if (< n 2u64)
+        n
+        (+ (fib (- n 1u64)) (fib (- n 2u64)))))
+
+  (cane sum-to ((n Int)) -> Int
+    (var acc 0)
+    (var i 1)
+    (while (<= i n)
+      (put! acc (+ acc i))
+      (put! i (+ i 1)))
+    acc)
+
+  (cane main () -> ()
+    (println "direct-llvm-ok")
+    (println (int->text (fib N)))
+    (println (int->text (sum-to 10)))))

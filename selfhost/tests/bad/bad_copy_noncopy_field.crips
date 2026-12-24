@@ -1,0 +1,10 @@
+(set BadCopyNonCopyField
+  (export main)
+
+  (blueprint Boxed
+    (xs (List Int)))
+
+  (implement Copy Boxed)
+
+  (cane main () -> ()
+    (println "bad")))

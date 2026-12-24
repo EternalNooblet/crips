@@ -1,0 +1,13 @@
+(set BadReturnViewLocal
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane make-view () -> (view Point)
+    (let p (Point 1 2))
+    p)
+
+  (cane main () -> ()
+    (println "bad")))

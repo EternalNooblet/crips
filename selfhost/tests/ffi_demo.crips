@@ -1,0 +1,13 @@
+(set FfiDemo
+  (export main)
+
+  (extern "c" labs ((x Int)) -> Int)
+  (extern "c" getenv ((s Text)) -> Text)
+
+  (unsafe-cane raw-abs ((x Int)) -> Int
+    (labs x))
+
+  (cane main () -> ()
+    (println (format "labs=~a" (unsafe (raw-abs -7))))
+    (let path (getenv "PATH"))
+    (println (format "env=~a" (> (len path) 0)))))

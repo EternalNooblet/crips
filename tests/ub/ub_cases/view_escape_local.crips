@@ -1,0 +1,15 @@
+;; ub-check: expect=violation code=view_escape_local
+(set UbEscapeLocal
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane bad () -> (view Point)
+    (let local (Point 1 2))
+    local)
+
+  (cane main () -> ()
+    (let v (bad))
+    ()))

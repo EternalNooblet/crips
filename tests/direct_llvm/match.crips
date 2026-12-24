@@ -1,0 +1,48 @@
+(set DirectLLVMMatch
+  (export main)
+
+  (cane int-desc ((n Int)) -> Text
+    (match n
+      ((or 0 3) "zero-or-three")
+      (1 "one")
+      (2 "two")
+      (x (if (< x 0) "negative" (format "other:~a" x)))))
+
+  (cane guarded ((n Int)) -> Int
+    (match n
+      (0 (when false) 100)
+      (x (when (< x 0)) (+ x 10))
+      (x (when (== x 5)) 55)
+      (_ -1)))
+
+  (cane bool-to-int ((b Bool)) -> Int
+    (match b
+      (true 1)
+      (false 0)))
+
+  (cane term-match ((n Int)) -> Int
+    (match n
+      (0 (return 10))
+      (_ (return 20))))
+
+  (cane find-first ((limit Int)) -> Int
+    (var i 0)
+    (loop
+      (match (== i limit)
+        (true (break i))
+        (false (put! i (+ i 1))))))
+
+  (cane main () -> ()
+    (println (format "~a/~a/~a/~a"
+                     (int-desc 0) (int-desc 1) (int-desc 2) (int-desc 3)))
+    (println (format "~a/~a" (int-desc -4) (int-desc 9)))
+    (println (format "g=~a/~a/~a/~a" (guarded 0) (guarded -5) (guarded 5) (guarded 9)))
+    (println (format "b=~a/~a" (bool-to-int true) (bool-to-int false)))
+    (let t (match true (true "yes") (false "no")))
+    (println (format "m=~a/~a" t (term-match 0)))
+    (var acc 0)
+    (for i (range 0 5)
+      (put! acc (+ acc (match (== i 2)
+                           (true (continue))
+                           (false i)))))
+    (println (format "loop=~a/~a/~a" acc (term-match 1) (find-first 4)))))

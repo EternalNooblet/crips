@@ -1,0 +1,9 @@
+pair=3,three
+swap=three,3
+id=42,hi
+fallback=7,9
+show=(1,2)|42
+tag=default-tag|named:x
+loud=(1,2)|POINT!
+all=[(1,2), (5,6)]
+all-int=[1, 2, 3]

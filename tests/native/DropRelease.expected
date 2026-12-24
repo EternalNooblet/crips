@@ -1,0 +1,10 @@
+consume 3
+release 3
+release 4
+inner-end
+release 6
+release 7
+release 5
+release 2
+release 1
+main-end

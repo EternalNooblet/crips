@@ -1,0 +1,33 @@
+(set ClosuresDemo
+  (export main)
+
+  (cane add1 ((x (view Int))) -> Int
+    (+ x 1))
+
+  (cane double ((x (view Int))) -> Int
+    (* x 2))
+
+  (cane apply-one ((f (view (Cane (Int) -> Int))) (x Int)) -> Int
+    (f x))
+
+  (cane apply-twice ((f (view (Cane (Int) -> Int))) (x Int)) -> Int
+    (f (f x)))
+
+  (cane adder ((n Int)) -> (Cane (Int) -> Int)
+    (cane ((x Int)) -> Int (+ x n)))
+
+  (cane main () -> ()
+    (let inc (cane ((x Int)) -> Int (+ x 1)))
+    (println (format "inc=~a" (inc 4)))
+    (let const (cane () -> Int 42))
+    (println (format "const=~a" (const)))
+    (let f add1)
+    (println (format "named=~a,~a" (f 9) (apply-one add1 5)))
+    (println (format "apply=~a,~a" (apply-one double 5)
+                                    (apply-one (cane ((x Int)) -> Int (* x 3)) 4)))
+    (let add10 (adder 10))
+    (println (format "cap=~a,~a" (add10 5) (add10 1)))
+    (let add100 (adder 100))
+    (println (format "caps=~a,~a" (add10 1) (add100 1)))
+    (let inc-then-double (cane ((x Int)) -> Int (double (add1 x))))
+    (println (format "compose=~a,~a" (inc-then-double 3) (apply-twice inc-then-double 1)))))

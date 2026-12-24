@@ -1,0 +1,245 @@
+(set NativeAsyncIOCompletes
+  (export main)
+
+  (use Async
+    (read-text-start write-text-start
+     job-status job-error job-cancel! job-release! job-await-timeout
+     job-await job-result-text
+     read-text-async write-text-async
+     tcp-connect-async tcp-accept-async tcp-send-async tcp-recv-async
+     tcp-accept-start tcp-accept-start-timeout
+     udp-bind udp-local-port udp-local-addr udp-close!
+     udp-send-async udp-recv-start-timeout
+     dns-resolve dns-resolve-timeout))
+  (use Concurrency
+    (tcp-listen tcp-local-port tcp-close!))
+
+  (cane main () -> ()
+    (system "mkdir -p .crips-build")
+
+    (let path ".crips-build/native_async_io.txt")
+    (match (write-text-async path "async-hello")
+      ((Ok _) ())
+      ((Err _) (println "file-write=ERR")))
+    (match (read-text-async path)
+      ((Ok got) (println (format "file=~a" got)))
+      ((Err _) (println "file=ERR")))
+
+    (let job (read-text-start path))
+    (match (job-await job)
+      ((Ok _)
+        (match (job-result-text job)
+          ((Ok got) (println (format "file-job=~a" got)))
+          ((Err _) (println "file-job=ERR"))))
+      ((Err _) (println "file-job=ERR")))
+
+    (match (read-text-async ".crips-build/native_async_io_missing.txt")
+      ((Ok _) (println "missing=false"))
+      ((Err _) (println "missing=true")))
+
+    (let t1 (spawn (cane () -> Bool
+      (is-ok (write-text-async ".crips-build/native_async_c1.txt" "one")))))
+    (let t2 (spawn (cane () -> Bool
+      (is-ok (write-text-async ".crips-build/native_async_c2.txt" "two")))))
+    (let t3 (spawn (cane () -> Bool
+      (is-ok (write-text-async ".crips-build/native_async_c3.txt" "three")))))
+    (let ok1 (await t1))
+    (let ok2 (await t2))
+    (let ok3 (await t3))
+    (let conc-ok (and ok1 (and ok2 ok3)))
+    (match (read-text-async ".crips-build/native_async_c3.txt")
+      ((Ok s) (println (format "concurrent=~a:~a" conc-ok s)))
+      ((Err _) (println (format "concurrent=~a:ERR" conc-ok))))
+
+    ;; Main thread acts as client while a spawned task runs the async server.
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Text
+      (match (tcp-accept-async listener)
+        ((Ok stream)
+          (match (tcp-recv-async stream 64)
+            ((Ok req)
+              (do
+                (let sent-ok (is-ok (tcp-send-async stream (text-concat "echo:" req))))
+                (tcp-close! stream)
+                (if sent-ok (text-concat "echo:" req) "send-err")))
+            ((Err _)
+              (do
+                (tcp-close! stream)
+                "recv-err"))))
+        ((Err _) "accept-err")))))
+    (match (tcp-connect-async "127.0.0.1" port)
+      ((Ok cstream)
+        (match (tcp-send-async cstream "hello")
+          ((Ok _)
+            (match (tcp-recv-async cstream 64)
+              ((Ok reply)
+                (do
+                  (tcp-close! cstream)
+                  (let sreply (await server))
+                  (println (format "tcp-client=~a" reply))
+                  (println (format "tcp-server=~a" sreply))))
+              ((Err _)
+                (do
+                  (tcp-close! cstream)
+                  (await server)
+                  (println "tcp-client=ERR")))))
+          ((Err _)
+            (do
+              (tcp-close! cstream)
+              (await server)
+              (println "tcp-client=ERR")))))
+      ((Err _)
+        (do
+          (await server)
+          (println "tcp-client=ERR"))))
+
+    ;; With CRIPS_WORKERS=1, the server worker awaits async accept and must
+    ;; help run the queued client task so the connect can happen.
+    (let listener2 (tcp-listen 0))
+    (let port2 (tcp-local-port listener2))
+    (let help-server (spawn (cane () -> Text
+      (match (tcp-accept-async listener2)
+        ((Ok stream)
+          (match (tcp-recv-async stream 64)
+            ((Ok got)
+              (do
+                (tcp-close! stream)
+                got))
+            ((Err _)
+              (do
+                (tcp-close! stream)
+                "recv-err"))))
+        ((Err _) "accept-err")))))
+    (let help-client (spawn (cane () -> Bool
+      (match (tcp-connect-async "127.0.0.1" port2)
+        ((Ok stream)
+          (do
+            (let sent (is-ok (tcp-send-async stream "ping")))
+            (tcp-close! stream)
+            sent))
+        ((Err _) false)))))
+    (let hgot (await help-server))
+    (let hsent (await help-client))
+    (println (format "tcp-help=~a:~a" hgot hsent))
+
+    (let timeout-listener (tcp-listen 0))
+    (let timeout-job (tcp-accept-start-timeout timeout-listener 100))
+    (let timeout-wait (job-await timeout-job))
+    (let timeout-ok (and (is-err timeout-wait)
+                         (and (== (job-status timeout-job) 2)
+                              (not (empty? (job-error timeout-job))))))
+    (let timeout-res-err (is-err (job-result-text timeout-job)))
+    (println (format "accept-timeout=~a:~a" timeout-ok timeout-res-err))
+
+    (let wait-listener (tcp-listen 0))
+    (let wait-job (tcp-accept-start wait-listener))
+    (let wait-res (job-await-timeout wait-job 100))
+    (let wait-ok (and (is-err wait-res)
+                      (and (== (job-status wait-job) 2)
+                           (not (empty? (job-error wait-job))))))
+    (println (format "await-timeout=~a" wait-ok))
+
+    (let cancel-listener (tcp-listen 0))
+    (let cancel-job (tcp-accept-start cancel-listener))
+    (let cancel-first (job-cancel! cancel-job))
+    (let cancel-second (job-cancel! cancel-job))
+    (let cancel-err (and (is-err (job-await cancel-job))
+                         (not (empty? (job-error cancel-job)))))
+    (println (format "cancel=~a:~a:~a" cancel-first cancel-second cancel-err))
+
+    (let p1 (write-text-start ".crips-build/native_async_pool1.txt" "p1"))
+    (let p2 (write-text-start ".crips-build/native_async_pool2.txt" "p2"))
+    (let p3 (write-text-start ".crips-build/native_async_pool3.txt" "p3"))
+    (let p4 (write-text-start ".crips-build/native_async_pool4.txt" "p4"))
+    (let p5 (write-text-start ".crips-build/native_async_pool5.txt" "p5"))
+    (let p6 (write-text-start ".crips-build/native_async_pool6.txt" "p6"))
+    (let pool-files
+      (and (is-ok (job-await p1))
+           (and (is-ok (job-await p2))
+                (and (is-ok (job-await p3))
+                     (and (is-ok (job-await p4))
+                          (and (is-ok (job-await p5))
+                               (is-ok (job-await p6))))))))
+    (println (format "pool-files=~a" pool-files))
+
+    (let pool-listener (tcp-listen 0))
+    (let pj1 (tcp-accept-start-timeout pool-listener 100))
+    (let pj2 (tcp-accept-start-timeout pool-listener 100))
+    (let pj3 (tcp-accept-start-timeout pool-listener 100))
+    (let pj4 (tcp-accept-start-timeout pool-listener 100))
+    (let pj5 (tcp-accept-start-timeout pool-listener 100))
+    (let pj6 (tcp-accept-start-timeout pool-listener 100))
+    (let pool6
+      (and (is-err (job-await pj1))
+           (and (is-err (job-await pj2))
+                (and (is-err (job-await pj3))
+                     (and (is-err (job-await pj4))
+                          (and (is-err (job-await pj5))
+                               (is-err (job-await pj6))))))))
+    (println (format "pool6=~a" pool6))
+
+    (match (udp-bind 0)
+      ((Ok recv-sock)
+        (match (udp-bind 0)
+          ((Ok send-sock)
+            (do
+              (let recv-port (udp-local-port recv-sock))
+              (let recv-addr (udp-local-addr recv-sock))
+              (let local-ok (and (== recv-addr "127.0.0.1") (> recv-port 0)))
+              (let rjob (udp-recv-start-timeout recv-sock 64 2000))
+              (let send-res (udp-send-async send-sock "127.0.0.1" recv-port "udp-hello"))
+              (let recv-wait (job-await rjob))
+              (let recv-data
+                (match recv-wait
+                  ((Ok _)
+                    (match (job-result-text rjob)
+                      ((Ok s) s)
+                      ((Err _) "ERR")))
+                  ((Err _) "TIMEOUT")))
+              (let rrel (job-release! rjob))
+              (let close-ok (and (udp-close! send-sock) (udp-close! recv-sock)))
+              (println (format "udp=~a:~a:~a:~a"
+                               (and (is-ok send-res) local-ok)
+                               recv-data
+                               rrel
+                               close-ok))))
+          ((Err _) (println "udp=false:ERR:false:false"))))
+      ((Err _) (println "udp=false:ERR:false:false")))
+
+    (let dns-ok
+      (match (dns-resolve "localhost")
+        ((Ok addr) (not (empty? addr)))
+        ((Err _) false)))
+    (let dns-timeout-ok (is-err (dns-resolve-timeout "localhost" 0)))
+    (println (format "dns=~a:~a" dns-ok dns-timeout-ok))
+
+    (let stress-path ".crips-build/native_async_release.txt")
+    (match (write-text-async stress-path "seed")
+      ((Ok _) ())
+      ((Err _) (println "release-write=ERR")))
+    (let first (read-text-start stress-path))
+    (match (job-await first)
+      ((Ok _) ())
+      ((Err _) (println "release-first=ERR")))
+    (let first-released (job-release! first))
+    (let first-stale (and (not (job-release! first))
+                          (and (== (job-status first) -1)
+                               (is-err (job-await first)))))
+    (var i 0)
+    (var stress-ok first-released)
+    (while (< i 1000)
+      (let w (write-text-start stress-path "r"))
+      (match (job-await w)
+        ((Ok _) ())
+        ((Err _) (put! stress-ok false)))
+      (if (job-release! w) () (put! stress-ok false))
+      (let r (read-text-start stress-path))
+      (match (job-await r)
+        ((Ok _) ())
+        ((Err _) (put! stress-ok false)))
+      (if (job-release! r) () (put! stress-ok false))
+      (put! i (+ i 1)))
+    (let stale-after (and (== (job-status first) -1)
+                          (not (job-release! first))))
+    (println (format "release-stress=~a:~a" stress-ok (and first-stale stale-after)))))

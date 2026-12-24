@@ -1,0 +1,79 @@
+(set DirectLLVMOutcome
+  (export main)
+
+  (cane check-positive ((n Int)) -> (Outcome Int Problem)
+    (if (> n 0)
+        (Ok n)
+        (Err (problem "bad" n))))
+
+  (cane passthrough ((n Int)) -> (Outcome Int Problem)
+    (let v (? (check-positive n)))
+    (Ok (+ v 1)))
+
+  (cane text-fail () -> (Outcome Int Text)
+    (Err "boom"))
+
+  (cane convert-text () -> (Outcome Int Problem)
+    (let v (? (text-fail)))
+    (Ok v))
+
+  (cane ctx-err () -> (Outcome Text Problem)
+    (Err (with-context (problem "root" "ctx") "extra")))
+
+  (cane default-err () -> (Outcome Int)
+    (Ok 99))
+
+  (cane unit-through () -> (Outcome () Problem)
+    (? (Ok ()))
+    (Ok ()))
+
+  (cane unwrap-or ((o (take (Outcome Int Text))) (fallback Int)) -> Int
+    (match o
+      ((Ok v) v)
+      ((Err _) fallback)))
+
+  (cane main () -> ()
+    (match (check-positive 5)
+      ((Ok v) (println (format "ok=~a" v)))
+      ((Err _) (println "unexpected")))
+    (match (check-positive 0)
+      ((Ok _) (println "unexpected"))
+      ((Err p)
+        (println (format "err=~a/~a/~a"
+                         (get p code)
+                         (get p message)
+                         (at (get p context) 0)))))
+    (match (passthrough 7)
+      ((Ok v) (assert (== v 8)))
+      ((Err _) (assert false)))
+    (match (passthrough 0)
+      ((Ok _) (assert false))
+      ((Err p) (assert (== (get p message) "bad"))))
+    (match (convert-text)
+      ((Ok _) (assert false))
+      ((Err p)
+        (println (format "conv=~a/~a/~a" (get p code) (get p message) (len (get p context))))))
+    (match (ctx-err)
+      ((Ok _) (assert false))
+      ((Err p)
+        (println (format "ctx=~a/~a/~a/~a"
+                         (get p message)
+                         (len (get p context))
+                         (at (get p context) 0)
+                         (at (get p context) 1)))))
+    (match (default-err)
+      ((Ok v) (println (format "default=~a" v)))
+      ((Err _) (println "unexpected")))
+    (match (unit-through)
+      ((Ok _) (println "unit=true"))
+      ((Err _) (println "unit=false")))
+    (var current (Outcome Int Problem) (Ok 1))
+    (put! current (Err (problem "later")))
+    (match current
+      ((Ok _) (assert false))
+      ((Err p) (println (format "var=~a" (get p message)))))
+    (println (format "unwrap=~a/~a/~a"
+                     (unwrap-or (Ok 4) 9)
+                     (unwrap-or (Err "x") 9)
+                     (== (Ok 4) (Ok 4))))
+    (assert (!= (Ok 4) (Ok 5)))))

@@ -1,0 +1,58 @@
+(set TaskPoolDemo
+  (export main)
+
+  (blueprint Holder
+    (f (Cane (Int) -> Int)))
+
+  (cane make-adder ((base Int)) -> (Cane (Int) -> Int)
+    (cane ((x Int)) -> Int (+ x base)))
+
+  (cane main () -> ()
+    (var total 0)
+    (var i 0)
+    (while (< i 20)
+      (let t (spawn (cane () -> ()
+        (do
+          (put! total (+ total 1))
+          (let inner (spawn (cane () -> Int
+            (do
+              (put! total (+ total 10))
+              (let deep (spawn (cane () -> Int
+                (do
+                  (put! total (+ total 100))
+                  1))))
+              (await deep)
+              2))))
+          (await inner)
+          ()))))
+      (await t)
+      (put! i (+ i 1)))
+    (println (format "total=~a" total))
+    (assert (== total 2220))
+    (let h (Holder (make-adder 5)))
+    (let f (get h f))
+    (let tcap (spawn (cane () -> Int (f 7))))
+    (let hv (Holder (make-adder 100)))
+    (let tcap2 (spawn (cane () -> Int
+      (do
+        (let g (get hv f))
+        (g 23)))))
+    (println (format "captured=~a,~a" (await tcap) (await tcap2)))
+    (var shared 0)
+    (let c1 (spawn (cane () -> Int
+      (do
+        (var j 0)
+        (while (< j 100)
+          (put! shared (+ shared 1))
+          (put! j (+ j 1)))
+        shared))))
+    (let c2 (spawn (cane () -> Int
+      (do
+        (var j 0)
+        (while (< j 100)
+          (put! shared (+ shared 1))
+          (put! j (+ j 1)))
+        shared))))
+    (await c1)
+    (await c2)
+    (println (format "cell=~a" shared))))

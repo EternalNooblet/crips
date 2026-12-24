@@ -1,0 +1,39 @@
+(set PathMoveDemo
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane pick ((c Bool)) -> Int
+    (var t (Token 7))
+    (if c
+        (consume t)
+        (get t id)))
+
+  (cane both ((c Bool)) -> Int
+    (var t (Token 1))
+    (if c
+        (do
+          (let a (consume t))
+          (put! t (Token 2)))
+        (do
+          (let b (consume t))
+          (put! t (Token 3))))
+    (get t id))
+
+  (cane loop-reinit ((n Int)) -> Int
+    (var t (Token 0))
+    (var i 0)
+    (while (< i n)
+      (let a (consume t))
+      (put! t (Token i))
+      (put! i (+ i 1)))
+    (get t id))
+
+  (cane main () -> ()
+    (println (format "pick=~a,~a" (pick true) (pick false)))
+    (println (format "both=~a,~a" (both true) (both false)))
+    (println (format "loop=~a" (loop-reinit 3)))))

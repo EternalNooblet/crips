@@ -1,0 +1,80 @@
+(set RecordsChoicesDemo
+  (export Point Shape main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint Shape
+    (case Circle (radius Float))
+    (case Rect (width Float) (height Float)))
+
+  (blueprint MaybeInt
+    (case Just (value Int))
+    (case Nothing))
+
+  (blueprint Nested
+    (p Point)
+    (m MaybeInt))
+
+  (contract Area
+    (cane area ((s (view Shape))) -> Float))
+
+  (implement Area Shape
+    (cane area ((s (view Shape))) -> Float
+      (match s
+        ((Circle r) (* (* 3.0 r) r))
+        ((Rect w h) (* w h)))))
+
+  (cane move-point ((p (edit Point)) (dx Int) (dy Int)) -> ()
+    (put! p x (+ (get p x) dx))
+    (put! p y (+ (get p y) dy)))
+
+  (cane classify ((n (view Int))) -> Text
+    (match n
+      ((or 0 1) "small")
+      (_ "big")))
+
+  (cane sign ((n (view Int))) -> Int
+    (match n
+      (_ (when (> n 0)) 1)
+      (_ (when (< n 0)) -1)
+      (_ 0)))
+
+  (cane b2i ((b (view Bool))) -> Int
+    (match b
+      (true 1)
+      (false 0)))
+
+  (cane maybe-or ((m (view MaybeInt)) (d Int)) -> Int
+    (match m
+      ((Just x) x)
+      ((Nothing) d)))
+
+  (cane nested-point-x ((n (view Nested))) -> Int
+    (match n
+      ((Nested (Point x y) (Just v)) (+ (+ x y) v))
+      ((Nested (Point x y) (Nothing)) (+ x y))))
+
+  (cane main () -> ()
+    (var p (Point 3 4))
+    (println (format "p=~a,~a" (get p x) (get p y)))
+    (put! p x 10)
+    (move-point p 2 3)
+    (println (format "p2=~a,~a" (get p x) (get p y)))
+
+    (println (format "area=~a ~a"
+                     (area (Circle 2.0))
+                     (area (Rect 3.0 4.0))))
+
+    (println (format "classify=~a,~a"
+                     (classify 1) (classify 7)))
+    (println (format "sign=~a,~a,~a"
+                     (sign 5) (sign -3) (sign 0)))
+    (println (format "bool=~a,~a" (b2i true) (b2i false)))
+    (println (format "maybe=~a,~a"
+                     (maybe-or (Just 9) 0)
+                     (maybe-or (Nothing) 8)))
+    (println (format "nested=~a,~a"
+                     (nested-point-x (Nested (Point 1 2) (Just 10)))
+                     (nested-point-x (Nested (Point 1 2) (Nothing)))))))

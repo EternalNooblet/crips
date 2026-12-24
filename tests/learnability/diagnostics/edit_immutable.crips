@@ -1,0 +1,9 @@
+(blueprint Counter
+  (n Int))
+
+(cane bump ((c (edit Counter))) -> ()
+  (put! c n 1))
+
+(cane main () -> ()
+  (let c (Counter 0))
+  (bump c))

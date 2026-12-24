@@ -1,0 +1,18 @@
+(set AdvInvalidTaskViewConflict
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-point ((p (view Point))) -> (view Point)
+    p)
+
+  (cane bump ((p (edit Point))) -> ()
+    (put! p x 9))
+
+  (cane main () -> Int
+    (var p (Point 1 2))
+    (let v (view-point p))
+    (let t (spawn (cane () -> Int (get v x))))
+    (bump p)
+    (let from-task (await t))
+    (+ (get v x) from-task)))

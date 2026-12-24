@@ -1,0 +1,11 @@
+(set BadMovePut
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane main () -> ()
+    (var a (Token 1))
+    (var b (Token 2))
+    (put! a b)
+    (println (format "a=~a b=~a" (get a id) (get b id)))))

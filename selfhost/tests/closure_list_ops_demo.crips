@@ -1,0 +1,19 @@
+(set ClosureListOpsDemo
+  (export main)
+
+  (cane make-adder ((base Int)) -> (Cane (Int) -> Int)
+    (cane ((x Int)) -> Int (+ x base)))
+
+  (cane main () -> ()
+    (let l (list (make-adder 1) (make-adder 2)))
+    (let l2 (clone l))
+    (let a (at l2 0))
+    (let b (at l2 1))
+    (println (format "clone=~a,~a" (a 10) (b 20)))
+    (let c (pop! l))
+    (let d (at l 0))
+    (println (format "pop=~a,~a" (c 100) (d 200)))
+    (clear! l2)
+    (set-at! l 0 (make-adder 5))
+    (let e (at l 0))
+    (println (format "set=~a" (e 1)))))

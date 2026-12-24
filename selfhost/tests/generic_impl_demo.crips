@@ -1,0 +1,41 @@
+(set GenericImplDemo
+  (export main)
+
+  (blueprint (Pair A B)
+    (first A)
+    (second B))
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (contract Show
+    (cane show ((self (view Self))) -> Text)
+    (cane label ((self (view Self))) -> Text "obj"))
+
+  (implement Show Int
+    (cane show ((self (view Int))) -> Text
+      (int->text self)))
+
+  (implement Show Text
+    (cane show ((self (view Text))) -> Text
+      self))
+
+  (implement Show Bool
+    (cane show ((self (view Bool))) -> Text
+      (if self "true" "false")))
+
+  (implement Show Point
+    (cane show ((self (view Point))) -> Text
+      (format "(~a,~a)" (get self x) (get self y))))
+
+  (implement Show (Pair A B)
+    (cane show ((self (view (Pair A B)))) -> Text
+      (format "(~a,~a)" (show (get self first)) (show (get self second)))))
+
+  (cane main () -> ()
+    (let p (Pair 7 "seven"))
+    (let q (Pair (Point 1 2) true))
+    (println (format "p=~a" (show p)))
+    (println (format "q=~a" (show q)))
+    (println (format "label=~a" (label p)))))

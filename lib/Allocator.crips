@@ -1,0 +1,36 @@
+(set Allocator
+  (export Allocator BumpArena
+          bump-new bump-capacity
+          arena-get-int arena-set-int!)
+  (use SmartPointers
+    (ArenaInt arena-new arena-push! arena-get arena-set! arena-len arena-clear!))
+
+  (contract Allocator
+    (cane alloc-int ((self (view Self)) (value Int)) -> Int)
+    (cane alloc-count ((self (view Self))) -> Int)
+    (cane alloc-reset! ((self (view Self))) -> Bool))
+
+  (blueprint BumpArena
+    (arena ArenaInt))
+
+  (implement Copy BumpArena)
+
+  (implement Allocator BumpArena
+    (cane alloc-int ((self (view BumpArena)) (value Int)) -> Int
+      (arena-push! (get self arena) value))
+    (cane alloc-count ((self (view BumpArena))) -> Int
+      (arena-len (get self arena)))
+    (cane alloc-reset! ((self (view BumpArena))) -> Bool
+      (arena-clear! (get self arena))))
+
+  (cane bump-new () -> BumpArena
+    (BumpArena (arena-new)))
+
+  (cane bump-capacity () -> Int
+    64)
+
+  (cane arena-get-int ((a (view BumpArena)) (idx Int)) -> Int
+    (arena-get (get a arena) idx))
+
+  (cane arena-set-int! ((a (view BumpArena)) (idx Int) (v Int)) -> Bool
+    (arena-set! (get a arena) idx v)))

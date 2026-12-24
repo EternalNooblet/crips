@@ -1,0 +1,7 @@
+(set BadMatchBool
+  (export main)
+  (cane bool-int ((b (view Bool))) -> Int
+    (match b
+      (true 1)))
+  (cane main () -> ()
+    (println (int->text (bool-int true)))))

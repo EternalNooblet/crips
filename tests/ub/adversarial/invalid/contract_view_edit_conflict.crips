@@ -1,0 +1,23 @@
+(set AdvInvalidContractConflict
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (contract Peek
+    (cane peek-x ((self (view Self))) -> Int)
+    (cane bump-y ((self (edit Self)) (by Int)) -> ()))
+
+  (implement Peek Point
+    (cane peek-x ((self (view Point))) -> Int
+      (get self x))
+    (cane bump-y ((self (edit Point)) (by Int)) -> ()
+      (put! self y (+ (get self y) by))))
+
+  (cane view-point ((p (view Point))) -> (view Point)
+    p)
+
+  (cane main () -> Int
+    (var p (Point 1 2))
+    (let v (view-point p))
+    (bump-y p 3)
+    (get v x)))

@@ -1,0 +1,27 @@
+(set UbOwnership
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane bump ((p (edit Point)) (dx Int)) -> ()
+    (put! p x (+ (get p x) dx)))
+
+  (cane peek ((p (view Point))) -> Int
+    (+ (get p x) (get p y)))
+
+  (cane main () -> ()
+    (var p (Point 2 3))
+    (let n (peek p))
+    (bump p n)
+    (let after (peek p))
+    (var xs (list 1 2 3))
+    (push! xs after)
+    (let ys (clone xs))
+    (set-at! xs 0 (+ (at ys 0) 10))
+    (var acc 0)
+    (for x xs
+      (put! acc (+ acc x)))
+    (let pair (Point acc (get p x)))
+    (println (format "~a ~a ~a" (get pair x) (get p x) (len xs)))))

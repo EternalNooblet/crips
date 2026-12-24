@@ -1,0 +1,4 @@
+(set BadArith
+  (export main)
+  (cane main () -> ()
+    (println (int->text (+ true 1)))))

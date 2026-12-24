@@ -1,0 +1,6 @@
+(set DirectLLVMOutcomeMain
+  (export main)
+
+  (cane main () -> (Outcome Int Text)
+    (println "main-ok")
+    (Ok 7)))

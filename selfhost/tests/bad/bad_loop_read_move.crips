@@ -1,0 +1,17 @@
+(set BadLoopReadMove
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> ()
+    (var t (Token 1))
+    (var i 0)
+    (while (< i 3)
+      (let id (get t id))
+      (consume t)
+      (put! i (+ i 1)))
+    (println (format "id=~a" (get t id)))))

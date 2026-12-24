@@ -1,0 +1,5 @@
+(set BadGeneric
+  (export main)
+  (cane main () -> ()
+    (let n (None))
+    (println "bad")))

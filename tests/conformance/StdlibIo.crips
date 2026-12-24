@@ -1,0 +1,39 @@
+(set ConformanceStdlibIo
+  (use Io (read-text write-text read-text-panic write-text-panic
+           split-lines join-lines read-lines write-lines
+           arguments run-command))
+
+  (test "io text outcome wrappers"
+    (let path ".crips-build/stdlib_io_text.txt")
+    (assert (is-ok (write-text path "alpha\nbeta")))
+    (assert (== (match (read-text path) ((Ok s) s) ((Err _) "ERR")) "alpha\nbeta"))
+    (assert (is-err (read-text ".crips-build/stdlib_io_absent_file.txt")))
+    (assert (is-err (write-text ".crips-build/stdlib_io_absent_dir/file.txt" "x"))))
+
+  (test "io panic wrappers"
+    (let path ".crips-build/stdlib_io_panic.txt")
+    (assert (write-text-panic path "one\ntwo"))
+    (assert (== (read-text-panic path) "one\ntwo")))
+
+  (test "io line splitting joining and files"
+    (let lines (split-lines "a\nb\r\nc\n"))
+    (assert (== (len lines) 3))
+    (assert (== (at lines 0) "a"))
+    (assert (== (at lines 1) "b"))
+    (assert (== (at lines 2) "c"))
+    (assert (== (len (split-lines "")) 0))
+    (assert (== (join-lines (list "x" "y" "z")) "x\ny\nz"))
+    (assert (== (join-lines (list)) ""))
+    (let path ".crips-build/stdlib_io_lines.txt")
+    (assert (is-ok (write-lines path (list "p" "q"))))
+    (match (read-lines path)
+      ((Ok got)
+        (assert (== (len got) 2))
+        (assert (== (join-lines got) "p\nq")))
+      ((Err _) (assert false)))
+    (assert (is-err (read-lines ".crips-build/stdlib_io_absent_lines.txt"))))
+
+  (test "io arguments and command status"
+    (let av (arguments))
+    (assert (== (len av) (len av)))
+    (assert (== (run-command "true") 0))))

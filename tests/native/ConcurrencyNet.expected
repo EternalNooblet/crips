@@ -1,0 +1,6 @@
+mutex=true
+atomic=2000
+chan=5050
+text=hello
+cancel=true
+tcp=echo:hello

@@ -1,0 +1,31 @@
+(set NativeSmartPointers
+  (export main)
+  (use SmartPointers
+    (cell-new cell-get cell-set!
+     refcell-new refcell-get refcell-set! refcell-borrow-write! refcell-release-write!
+     rc-new rc-clone rc-get rc-strong-count rc-drop!
+     weak-downgrade-rc weak-count weak-live? weak-drop!
+     arena-new arena-push! arena-get arena-len arena-clear!))
+
+  (cane main () -> ()
+    (let c (cell-new 3))
+    (cell-set! c 8)
+    (println (format "cell=~a" (cell-get c)))
+    (let rf (refcell-new 5))
+    (refcell-borrow-write! rf)
+    (refcell-release-write! rf)
+    (refcell-set! rf 9)
+    (println (format "refcell=~a" (refcell-get rf)))
+    (let r (rc-new 40))
+    (let r2 (rc-clone r))
+    (let w (weak-downgrade-rc r))
+    (println (format "rc=~a/~a/~a" (rc-get r2) (rc-strong-count r) (if (rc-drop! r2) 1 0)))
+    (rc-drop! r)
+    (println (format "weak=~a/~a" (weak-count w) (if (weak-live? w) 1 0)))
+    (weak-drop! w)
+    (let a (arena-new))
+    (arena-push! a 1)
+    (arena-push! a 2)
+    (println (format "arena=~a/~a" (arena-len a) (arena-get a 1)))
+    (arena-clear! a)
+    (println (format "arena2=~a" (arena-len a)))))

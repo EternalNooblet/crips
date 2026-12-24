@@ -1,0 +1,15 @@
+(set BadUnreachableBreak
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> ()
+    (var t (Token 1))
+    (loop
+      (break)
+      (consume t))
+    (println "bad")))

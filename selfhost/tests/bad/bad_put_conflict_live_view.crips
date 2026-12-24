@@ -1,0 +1,15 @@
+(set BadPutConflictLiveView
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane main () -> ()
+    (var p (Point 1 2))
+    (let v (view-of p))
+    (put! p x 9)
+    (println (format "v=~a p=~a" (get v x) (get p x)))))

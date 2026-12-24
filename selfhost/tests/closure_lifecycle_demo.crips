@@ -1,0 +1,39 @@
+(set ClosureLifecycleDemo
+  (export main)
+
+  (cane make-adder ((base Int)) -> (Cane (Int) -> Int)
+    (cane ((x Int)) -> Int (+ x base)))
+
+  (cane main () -> ()
+    (let a (make-adder 10))
+    (let b (make-adder 20))
+    (println (format "escape=~a,~a" (a 1) (b 2)))
+    (let fs (list a b))
+    (let fa (at fs 0))
+    (let fb (at fs 1))
+    (println (format "list=~a,~a" (fa 3) (fb 4)))
+    (var shared 5)
+    (let outer (cane () -> Int
+      (do
+        (let inner (cane () -> Int
+          (do
+            (put! shared (+ shared 1))
+            shared)))
+        (inner))))
+    (println (format "nested=~a,~a" (outer) shared))
+    (var i 0)
+    (var total 0)
+    (while (< i 1000)
+      (do
+        (var local 0)
+        (let bump (cane () -> Int
+          (do
+            (put! local (+ local 1))
+            local)))
+        (put! total (+ total (bump))))
+      (put! i (+ i 1)))
+    (println (format "loop=~a" total))
+    (let tc (spawn (cane () -> (Cane (Int) -> Int)
+      (make-adder 30))))
+    (let tf (await tc))
+    (println (format "taskclosure=~a" (tf 4)))))

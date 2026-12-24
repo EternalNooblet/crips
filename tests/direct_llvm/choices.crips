@@ -1,0 +1,133 @@
+(set DirectLLVMChoices
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint Shape
+    (case Circle (radius Float))
+    (case Rect (width Float) (height Float))
+    (case Dot))
+
+  (blueprint Nested
+    (case One (shape Shape))
+    (case Two (value Int)))
+
+  (blueprint Wrapped
+    (case WrappedPoint (point Point))
+    (case NoPoint))
+
+  (blueprint Flag
+    (case On)
+    (case Off))
+
+  (blueprint Note
+    (case NoteText (text Text))
+    (case Blank))
+
+  (cane area ((s (take Shape))) -> Float
+    (match s
+      ((Circle r) (* 3.0 (* r r)))
+      ((Rect w h) (* w h))
+      ((Dot) 0.0)))
+
+  (cane describe ((s (take Shape))) -> Text
+    (match s
+      ((Circle r) (when (< r 0.0)) "bad")
+      ((Circle r) (format "circle:~a" r))
+      ((Rect w h) (if (== w h) "square" "rect"))
+      (_ "dot")))
+
+  (cane shape-kind ((s (take Shape))) -> Text
+    (match s
+      ((Rect w h) (when (== w h)) "square")
+      (other (match other
+               ((Circle r) (format "circle:~a" r))
+               ((Rect w h) "rect")
+               ((Dot) "dot")))))
+
+  (cane is-round ((s (take Shape))) -> Bool
+    (match s
+      ((or (Circle _) (Dot)) true)
+      ((Rect _ _) false)))
+
+  (cane same-shape? ((a (take Shape)) (b (take Shape))) -> Bool
+    (== a b))
+
+  (cane note-text ((n (take Note))) -> Text
+    (match n
+      ((NoteText s) s)
+      ((Blank) "")))
+
+  (cane same-note? ((a (take Note)) (b (take Note))) -> Bool
+    (== a b))
+
+  (cane nested-desc ((x (take Nested))) -> Text
+    (match x
+      ((One (Circle r)) (format "circle-in:~a" r))
+      ((One (Rect w h)) (format "rect-in:~a/~a" w h))
+      ((One (Dot)) "dot-in")
+      ((Two n) (format "two:~a" n))))
+
+  (cane wrapped-sum ((t (take Wrapped))) -> Int
+    (match t
+      ((WrappedPoint (Point x y)) (+ x y))
+      ((NoPoint) -1)))
+
+  (cane toggle ((f (take Flag))) -> Flag
+    (match f
+      ((On) (Off))
+      ((Off) (On))))
+
+  (cane count-down ((n Int)) -> Int
+    (var acc 0)
+    (var i n)
+    (while (> i 0)
+      (let v (match (== (% i 2) 0)
+               (true i)
+               (false 0)))
+      (put! acc (+ acc v))
+      (put! i (- i 1)))
+    acc)
+
+  (cane main () -> ()
+    (println (format "area=~a/~a/~a"
+                     (area (Circle 2.0))
+                     (area (Rect 3.0 4.0))
+                     (area (Dot))))
+    (println (format "desc=~a/~a/~a/~a"
+                     (describe (Circle 1.5))
+                     (describe (Circle -1.0))
+                     (describe (Rect 2.0 2.0))
+                     (describe (Dot))))
+    (println (format "kind=~a/~a/~a/~a"
+                     (shape-kind (Rect 2.0 2.0))
+                     (shape-kind (Rect 2.0 3.0))
+                     (shape-kind (Circle 1.0))
+                     (shape-kind (Dot))))
+    (println (format "round=~a/~a" (is-round (Circle 1.0)) (is-round (Rect 1.0 2.0))))
+    (println (format "nested=~a/~a/~a/~a"
+                     (nested-desc (One (Circle 2.0)))
+                     (nested-desc (One (Rect 1.0 2.0)))
+                     (nested-desc (One (Dot)))
+                     (nested-desc (Two 9))))
+    (println (format "wrapped=~a/~a"
+                     (wrapped-sum (WrappedPoint (Point 4 5)))
+                     (wrapped-sum (NoPoint))))
+    (println (format "same=~a/~a/~a"
+                     (same-shape? (Circle 1.5) (Circle 1.5))
+                     (same-shape? (Rect 1.0 2.0) (Rect 1.0 2.0))
+                     (same-shape? (Dot) (Rect 0.0 0.0))))
+    (println (format "note=~a/~a/~a"
+                     (note-text (NoteText "x"))
+                     (same-note? (NoteText "x") (NoteText "x"))
+                     (same-note? (NoteText "x") (Blank))))
+    (var current Shape (Dot))
+    (put! current (Rect 2.0 3.0))
+    (println (format "var=~a" (area current)))
+    (println (format "toggle=~a"
+                     (match (toggle (On))
+                       ((On) "on")
+                       ((Off) "off"))))
+    (println (format "even-sum=~a" (count-down 6)))))

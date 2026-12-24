@@ -20,34 +20,34 @@ Each language implementation is in `benchmarks/{crips,blood,rust}/`; all five ch
 
 | Workload | crips | Blood | Rust | crips vs Blood | crips vs Rust |
 |---|---:|---:|---:|---:|---:|
-| fib | **22.30 ms** | 27.18 ms | 22.73 ms | 1.22× | 1.02× |
-| sieve | 14.87 ms | 18.77 ms | 14.27 ms | 1.26× | 0.96× |
-| mandelbrot | **123.07 ms** | 129.09 ms | 132.83 ms | 1.05× | 1.08× |
-| matmul | **44.35 ms** | 48.85 ms | 44.54 ms | 1.10× | 1.00× |
-| text | **35.01 ms** | 40.76 ms | 45.57 ms | 1.16× | 1.30× |
-| **Geomean** | | | | **1.157×** | **1.067×** |
+| fib | 24.29 ms | 27.18 ms | 22.73 ms | 1.12× | 0.94× |
+| sieve | **14.70 ms** | 18.77 ms | 14.27 ms | 1.28× | 0.97× |
+| mandelbrot | **123.75 ms** | 129.09 ms | 132.83 ms | 1.04× | 1.07× |
+| matmul | 46.47 ms | 48.85 ms | 44.54 ms | 1.05× | 0.96× |
+| text | **35.62 ms** | 40.76 ms | 45.57 ms | 1.14× | 1.28× |
+| **Geomean** | | | | **1.124×** | **1.036×** |
 
 ## Binary size (stripped, bytes)
 
 | Workload | crips | Blood | Rust | Blood/crips | Rust/crips |
 |---|---:|---:|---:|---:|---:|
-| fib | 5,648 | 86,360 | 290,104 | 15.3× | 51.4× |
-| sieve | 6,776 | 86,872 | 290,392 | 12.8× | 42.9× |
-| mandelbrot | 6,336 | 86,488 | 290,328 | 13.6× | 45.8× |
-| matmul | 6,744 | 88,984 | 291,000 | 13.2× | 43.1× |
-| text | 6,696 | 87,320 | 290,488 | 13.0× | 43.4× |
-| **Geomean** | | | | **13.57×** | **45.21×** |
+| fib | 6,440 | 86,360 | 290,104 | 13.4× | 45.0× |
+| sieve | 7,544 | 86,872 | 290,392 | 11.5× | 38.5× |
+| mandelbrot | 7,112 | 86,488 | 290,328 | 12.2× | 40.8× |
+| matmul | 8,424 | 88,984 | 291,000 | 10.6× | 34.5× |
+| text | 7,648 | 87,320 | 290,488 | 11.4× | 38.0× |
+| **Geomean** | | | | **11.78×** | **39.23×** |
 
 ## Compile time (clean build of one workload, milliseconds)
 
 | Workload | crips (compiler + clang) | Blood | Rust | Blood/crips | Rust/crips |
 |---|---:|---:|---:|---:|---:|
-| fib | 55.3 | 677.3 | 1612.7 | 12.2× | 29.2× |
-| sieve | 64.9 | 689.0 | 1618.7 | 10.6× | 24.9× |
-| mandelbrot | 59.5 | 677.8 | 1616.9 | 11.4× | 27.2× |
-| matmul | 69.3 | 718.6 | 1626.5 | 10.4× | 23.5× |
-| text | 62.4 | 688.7 | 1626.9 | 11.0× | 26.1× |
-| **Geomean** | | | | **11.11×** | **26.09×** |
+| fib | 63.0 | 677.3 | 1612.7 | 10.8× | 25.6× |
+| sieve | 73.6 | 689.0 | 1618.7 | 9.4× | 22.0× |
+| mandelbrot | 66.3 | 677.8 | 1616.9 | 10.2× | 24.4× |
+| matmul | 90.6 | 718.6 | 1626.5 | 7.9× | 18.0× |
+| text | 71.9 | 688.7 | 1626.9 | 9.6× | 22.6× |
+| **Geomean** | | | | **9.52×** | **22.35×** |
 
 ## Flags and fairness
 
@@ -68,7 +68,7 @@ Each language implementation is in `benchmarks/{crips,blood,rust}/`; all five ch
 
 - Compile time for crips includes clang front end + LTO link; the front-end portion is small (~single-digit ms). Blood compile reuses its prebuilt `std-store`; Rust clean build uses Cargo with no dependencies.
 - The crips `text` and `sieve` numbers benefit directly from clang auto-vectorization unlocked by the range analysis; with checks fully disabled the same C would be only ~5–15% faster still.
-- `matmul` vs Rust is 44.35 vs 44.54 ms (within noise, reported as 1.00×); `sieve` is 14.87 vs 14.27 ms (0.96×, within run-to-run noise across rounds).
+- `fib` is 24.29 vs 22.73 ms (0.94×, ~6.9% behind Rust on this 7-run refresh after adding allocation tracking; the main headline outside the 5% acceptance target); `matmul` is 46.47 vs 44.54 ms (0.96×, ~4.3% behind Rust, within 5%); `sieve` is 14.70 vs 14.27 ms (0.97×).
 - Timings include process spawn (~1–2 ms), most visible in the short 14–23 ms workloads.
 - `peak_rss` is comparable for all three (small, dominated by process startup) and is published in the baseline JSON files.
 

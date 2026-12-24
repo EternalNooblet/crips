@@ -1,0 +1,67 @@
+(set RecordClosureDemo
+  (export main)
+
+  (blueprint Holder
+    (f (Cane (Int) -> Int))
+    (n Int))
+
+  (blueprint ChoiceFun
+    (case Has (f (Cane (Int) -> Int)))
+    (case None))
+
+  (blueprint Outer
+    (inner Holder)
+    (opt ChoiceFun))
+
+  (cane make-adder ((base Int)) -> (Cane (Int) -> Int)
+    (cane ((x Int)) -> Int (+ x base)))
+
+  (cane apply-holder ((h (view Holder)) (x Int)) -> Int
+    (let f (get h f))
+    (f x))
+
+  (cane main () -> ()
+    (let h (Holder (make-adder 10) 5))
+    (println (format "holder=~a" (apply-holder h 3)))
+    (var h2 h)
+    (let f1 (get h f))
+    (let f2 (get h2 f))
+    (println (format "copy=~a,~a" (f1 1) (f2 2)))
+    (let c ChoiceFun (Has (make-adder 20)))
+    (match c
+      ((Has f) (println (format "choice=~a" (f 4))))
+      ((None) (println "none")))
+    (let o (Outer h (Has (make-adder 30))))
+    (println (format "nested=~a" (apply-holder (get o inner) 7)))
+    (var shared 0)
+    (let bump (cane () -> Int
+      (do
+        (put! shared (+ shared 1))
+        shared)))
+    (let hr (Holder (cane ((x Int)) -> Int (+ x (bump))) 0))
+    (let hf (get hr f))
+    (println (format "shared=~a,~a,~a" (hf 10) (hf 10) shared))
+    (let f0 (get h2 f))
+    (put! h2 f (make-adder 20))
+    (let f0b (get h2 f))
+    (println (format "replace=~a,~a" (f0 1) (f0b 1)))
+    (var hv (Holder (make-adder 5) 0))
+    (let fv (get hv f))
+    (put! hv f (make-adder 7))
+    (let fv2 (get hv f))
+    (println (format "mutfield=~a,~a" (fv 1) (fv2 1)))
+    (var total 0)
+    (var i 0)
+    (while (< i 100)
+      (do
+        (let hl (Holder (make-adder i) 0))
+        (let fl (get hl f))
+        (put! total (+ total (fl 0))))
+      (put! i (+ i 1)))
+    (println (format "loop=~a" total))
+    (var hbox (Holder (make-adder 50) 0))
+    (let getbox (cane () -> Int
+      (do
+        (let fb (get hbox f))
+        (fb 5))))
+    (println (format "boxed=~a" (getbox)))))

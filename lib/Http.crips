@@ -14,9 +14,8 @@
     (let head (format "~a ~a HTTP/1.1\r\nHost: localhost\r\n" (get req method) (get req path)))
     (var out head)
     (var i 0)
-    (let hs (get req headers))
-    (while (< i (len hs))
-      (put! out (text-concat out (format "~a\r\n" (at hs i))))
+    (while (< i (len (get req headers)))
+      (put! out (text-concat out (format "~a\r\n" (at (get req headers) i))))
       (put! i (+ i 1)))
     (text-concat out (format "\r\n~a" (get req body))))
 

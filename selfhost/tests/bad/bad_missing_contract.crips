@@ -1,0 +1,13 @@
+(set BadMissingContract
+  (export main)
+
+  (blueprint Point
+    (x Int))
+
+  (contract Show
+    (cane show ((self (view Self))) -> Text))
+
+  (implement Show Point)
+
+  (cane main () -> ()
+    (println "bad")))

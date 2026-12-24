@@ -1,0 +1,4 @@
+(blueprint R (x Int))
+(implement Release R
+  (cane release ((self (edit R))) -> () ()))
+(implement Copy R)

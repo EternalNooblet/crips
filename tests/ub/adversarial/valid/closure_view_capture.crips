@@ -1,0 +1,31 @@
+(set AdvClosureViewCapture
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane read-x ((p (view Point))) -> Int
+    (get p x))
+
+  (cane apply-reader ((f (view (Cane (Int) -> Int))) (dx Int)) -> Int
+    (f dx))
+
+  (cane make-reader ((p (view Point))) -> (Cane (Int) -> Int)
+    (cane ((dx Int)) -> Int (+ (read-x p) dx)))
+
+  (cane use-local-view ((p (view Point)) (dx Int)) -> Int
+    (let local-read (cane () -> Int (get p y)))
+    (apply-reader (cane ((n Int)) -> Int (+ (local-read) n)) dx))
+
+  (test "closures capture view parameters and use higher-order canes"
+    (let p (Point 5 6))
+    (let f (make-reader p))
+    (assert (== (f 4) 9))
+    (assert (== (apply-reader f 10) 15))
+    (assert (== (use-local-view p 2) 8)))
+
+  (cane main () -> ()
+    (let p (Point 12 13))
+    (let f (make-reader p))
+    (println (format "~a ~a" (f 1) (use-local-view p 2)))))

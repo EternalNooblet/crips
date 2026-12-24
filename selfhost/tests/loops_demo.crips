@@ -1,0 +1,50 @@
+(set LoopsDemo
+  (export main)
+
+  (blueprint Pair
+    (a Int)
+    (b Int))
+
+  (cane main () -> ()
+    (var i 0)
+    (var sum 0)
+    (while (< i 10)
+      (put! i (+ i 1))
+      (if (== (% i 2) 0)
+          (continue)
+          (put! sum (+ sum i))))
+    (println (format "while=~a" sum))
+
+    (var n 0)
+    (let total
+      (loop
+        (if (>= n 5)
+            (break n)
+            (put! n (+ n 1)))))
+    (println (format "loop=~a" total))
+
+    (var rsum 0)
+    (for x (range 1 6)
+      (put! rsum (+ rsum x)))
+    (println (format "range=~a" rsum))
+
+    (var count 0)
+    (for x (range 0 5)
+      (if (== x 2) (continue) ())
+      (if (== x 4) (break) ())
+      (put! count (+ count 1)))
+    (println (format "count=~a" count))
+
+    (var lsum 0)
+    (for x (list 2 4 6)
+      (put! lsum (+ lsum x)))
+    (println (format "list=~a" lsum))
+
+    (let pairs (list (Pair 1 2) (Pair 3 4)))
+    (var psum 0)
+    (for (Pair a b) pairs
+      (put! psum (+ psum (+ a b))))
+    (println (format "pairs=~a" psum))
+
+    (let block-value (do (let t (+ 20 22)) t))
+    (println (format "do=~a" block-value))))

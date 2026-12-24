@@ -1,0 +1,40 @@
+(set AdvContractViewMethods
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (contract Peek
+    (cane peek-x ((self (view Self))) -> Int)
+    (cane bump-y ((self (edit Self)) (by Int)) -> ()))
+
+  (implement Peek Point
+    (cane peek-x ((self (view Point))) -> Int
+      (get self x))
+    (cane bump-y ((self (edit Point)) (by Int)) -> ()
+      (put! self y (+ (get self y) by))))
+
+  (cane view-point ((p (view Point))) -> (view Point)
+    p)
+
+  (cane read-box ((p (view (any Peek)))) -> Int
+    (peek-x p))
+
+  (test "contract view and edit methods respect loans"
+    (var p (Point 2 3))
+    (let v (view-point p))
+    (assert (== (peek-x v) 2))
+    (assert (== (peek-x p) 2))
+    (bump-y p 4)
+    (assert (== (get p y) 7))
+    (var boxed (any Peek) p)
+    (assert (== (peek-x boxed) 2))
+    (bump-y boxed 1)
+    (assert (== (get p y) 8)))
+
+  (cane main () -> ()
+    (var p (Point 6 7))
+    (let before (peek-x p))
+    (bump-y p 2)
+    (println (format "~a ~a ~a" before (read-box p) (get p y)))))

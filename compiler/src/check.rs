@@ -337,6 +337,80 @@ impl Checker {
         self.register_contracts();
         self.register_canes();
         self.register_impls();
+        // Copy-optimized value types require every field to be Copy.
+        let copy_conflicts: Vec<(String, String)> = self
+            .prog
+            .impls
+            .iter()
+            .filter(|imp| imp.contract == "Copy")
+            .filter_map(|imp| {
+                let t = self.prog.resolve_ty(&imp.ty);
+                if let Ty::Named(canon, args) = &t {
+                    if let Some(bp) = self.prog.blueprints.get(canon).cloned() {
+                        let mut map = HashMap::new();
+                        for (i, tp) in bp.type_params.iter().enumerate() {
+                            map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                        }
+                        let mut fields: Vec<Ty> = Vec::new();
+                        match &bp.kind {
+                            BlueprintKindInfo::Record(fs) => {
+                                for f in fs {
+                                    fields.push(subst_ty(&f.ty, &map));
+                                }
+                            }
+                            BlueprintKindInfo::Choice(cs) => {
+                                for c in cs {
+                                    for f in &c.fields {
+                                        fields.push(subst_ty(&f.ty, &map));
+                                    }
+                                }
+                            }
+                        }
+                        let ok = fields.iter().all(|ft| {
+                            let r = self.prog.resolve_ty(ft);
+                            match &r {
+                                Ty::Named(c, _) => self.prog.blueprints.get(c).map(|b| b.is_copy).unwrap_or(false),
+                                Ty::Gen(_) | Ty::Var(_) | Ty::Error => false,
+                                other => other.is_copy(),
+                            }
+                        });
+                        if !ok {
+                            return Some((imp.set.clone(), ty_display(&t)));
+                        }
+                    }
+                }
+                None
+            })
+            .collect();
+        for (set, t) in copy_conflicts {
+            let fi = *self.prog.file_of_set.get(&set).unwrap_or(&0);
+            let f = self.prog.files.get(fi).map(|x| x.file.clone()).unwrap_or_default();
+            self.err_at(&f, Span::new(1, 1), format!("Copy blueprint '{}' has a non-Copy field", t));
+        }
+        // Release types may not also be Copy (deterministic cleanup requires ownership).
+        let release_conflicts: Vec<(String, String)> = self
+            .prog
+            .impls
+            .iter()
+            .filter(|imp| imp.contract == "Release")
+            .filter_map(|imp| {
+                let t = self.prog.resolve_ty(&imp.ty);
+                let is_copy = match &t {
+                    Ty::Named(c, _) => self.prog.blueprints.get(c).map(|b| b.is_copy).unwrap_or(false),
+                    other => other.is_copy(),
+                };
+                if is_copy {
+                    Some((imp.set.clone(), ty_display(&t)))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (set, t) in release_conflicts {
+            let fi = *self.prog.file_of_set.get(&set).unwrap_or(&0);
+            let f = self.prog.files.get(fi).map(|x| x.file.clone()).unwrap_or_default();
+            self.err_at(&f, Span::new(1, 1), format!("type '{}' implements Release and cannot also be Copy", t));
+        }
         self.initialize_builtins();
         self.check_all_bodies();
         self.find_entry();
@@ -1090,6 +1164,8 @@ impl Checker {
                     // collect implicit type params in impl type
                     let mut tparams: HashMap<String, Ty> = HashMap::new();
                     collect_impl_gens(&imp.ty, &mut tparams);
+                    // A short uppercase name that resolves to a declared blueprint is a type, not a generic param.
+                    tparams.retain(|k, _| !self.prog.bp_by_short.contains_key(k));
                     let ty = self.resolve_type(&imp.ty, &tparams);
                     // Self in method types resolves to impl ty
                     let mut method_tparams = tparams.clone();
@@ -1143,6 +1219,24 @@ impl Checker {
                             }
                         }
                     }
+                    if imp.contract == "Release" {
+                        for (mname, mm) in &methods {
+                            if mname != "release" {
+                                continue;
+                            }
+                            let release_sig_ok = mm.sig.params.len() == 1
+                                && mm.sig.params[0].mode == Mode::Edit
+                                && self.prog.resolve_ty(&mm.sig.ret) == Ty::Unit
+                                && mm.type_params.is_empty();
+                            if !release_sig_ok {
+                                self.err_at(
+                                    &file.file,
+                                    mm.def.span,
+                                    "Release cane must have signature ((self (edit Self))) -> ()",
+                                );
+                            }
+                        }
+                    }
                     let mut tp_names: Vec<String> = tparams.keys().cloned().collect();
                     tp_names.sort();
                     let key = format!("{}@{}", imp.contract, ty_display(&ty));
@@ -1155,6 +1249,8 @@ impl Checker {
                             if let Some(bp) = self.prog.blueprints.get_mut(canon) {
                                 bp.is_copy = true;
                             }
+                        } else {
+                            self.err_at(&file.file, imp.span, "Copy can only be implemented for user blueprints");
                         }
                     }
                     self.prog.impls.push(ImplInfo {
@@ -1340,7 +1436,7 @@ impl Checker {
         for p in params {
             let ty = match p.mode {
                 Mode::View => {
-                    if p.ty.is_copy() {
+                    if self.ty_is_copy(&p.ty) {
                         p.ty.clone()
                     } else {
                         Ty::View(Box::new(p.ty.clone()))
@@ -1834,7 +1930,7 @@ impl Checker {
                                     map.insert(tp.clone(), targs.get(i).cloned().unwrap_or(Ty::Error));
                                 }
                                 let fty = subst_ty(&f.ty, &map);
-                                if ot.is_view_like() && !fty.is_copy() {
+                                if ot.is_view_like() && !self.ty_is_copy(&fty) {
                                     Ty::View(Box::new(fty))
                                 } else {
                                     fty
@@ -2170,7 +2266,7 @@ impl Checker {
         for p in params {
             let ty = match p.mode {
                 Mode::View => {
-                    if p.ty.is_copy() {
+                    if self.ty_is_copy(&p.ty) {
                         p.ty.clone()
                     } else {
                         Ty::View(Box::new(p.ty.clone()))
@@ -2201,6 +2297,14 @@ impl Checker {
             }
             true
         })
+    }
+
+    fn ty_is_copy(&self, ty: &Ty) -> bool {
+        let t = self.prog.resolve_ty(ty);
+        match &t {
+            Ty::Named(c, _) => self.prog.blueprints.get(c).map(|b| b.is_copy).unwrap_or(false),
+            other => other.deref().is_copy(),
+        }
     }
 
     fn check_var(&mut self, e: &Expr, name: &str) -> Ty {

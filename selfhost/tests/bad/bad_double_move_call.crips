@@ -1,0 +1,12 @@
+(set BadDoubleMoveCall
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane take-both ((a (take Token)) (b (take Token))) -> Int
+    (+ (get a id) (get b id)))
+
+  (cane main () -> ()
+    (let tok (Token 1))
+    (println (int->text (take-both tok tok)))))

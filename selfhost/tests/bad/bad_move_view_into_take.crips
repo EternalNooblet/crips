@@ -1,0 +1,14 @@
+(set BadMoveViewIntoTake
+  (export main)
+
+  (blueprint Point
+    (x Int))
+
+  (cane consume ((p (take Point))) -> Int
+    (get p x))
+
+  (cane pass-view ((p (view Point))) -> Int
+    (consume p))
+
+  (cane main () -> ()
+    (println (format "v=~a" (pass-view (Point 3))))))

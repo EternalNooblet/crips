@@ -1,0 +1,82 @@
+(set ConformanceAnyGeneric
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (contract Show
+    (cane show ((self (view Self))) -> Text))
+
+  (implement Show Point
+    (cane show ((self (view Point))) -> Text
+      (format "(~a,~a)" (get self x) (get self y))))
+
+  (implement Show Text
+    (cane show ((self (view Text))) -> Text
+      (text-concat "text:" self)))
+
+  (implement Show (List T)
+    (cane show ((self (view (List T)))) -> Text
+      (format "list[~a]" (len self))))
+
+  (contract Inc
+    (cane inc ((self (edit Self))) -> ())
+    (cane count ((self (view Self))) -> Int))
+
+  (blueprint Counter
+    (n Int))
+
+  (implement Inc Counter
+    (cane inc ((self (edit Counter))) -> ()
+      (put! self n (+ (get self n) 1)))
+    (cane count ((self (view Counter))) -> Int
+      (get self n)))
+
+  (cane bump-counter ((v (edit (any Inc)))) -> ()
+    (inc v))
+
+  (cane render ((v (view (any Show)))) -> Text
+    (show v))
+
+  (cane (identity T) ((x T)) -> T
+    x)
+
+  (cane apply-int ((f (view (Cane (Int) -> Int))) (x Int)) -> Int
+    (f x))
+
+  (cane apply-text ((f (view (Cane (Text) -> Text))) (x (view Text))) -> Text
+    (f x))
+
+  (test "dynamic dispatch boxes concrete and generic implementations"
+    (assert (== (render (Point 1 2)) "(1,2)"))
+    (assert (== (render "ok") "text:ok"))
+    (assert (== (render (list 1 2 3)) "list[3]"))
+    (let p (Point 3 4))
+    (let a (any Show) p)
+    (let b (any Show) "hi")
+    (let c (any Show) (list 1 2))
+    (assert (== (render a) "(3,4)"))
+    (assert (== (render b) "text:hi"))
+    (assert (== (render c) "list[2]"))
+    (assert (== (get p x) 3)))
+
+  (test "edit-through-any writes back to the original mutable place"
+    (var p (Counter 10))
+    (var a (any Inc) p)
+    (inc a)
+    (assert (== (get p n) 11))
+    (assert (== (count a) 11))
+    (bump-counter p)
+    (assert (== (get p n) 12))
+    (let frozen (Counter 20))
+    (var b (any Inc) frozen)
+    (inc b)
+    (assert (== (get frozen n) 20))
+    (assert (== (count b) 21)))
+
+  (test "generic canes are first-class values"
+    (let f identity)
+    (assert (== (apply-int f 41) 41))
+    (assert (== (apply-int identity 7) 7))
+    (let g identity)
+    (assert (== (apply-text g "crips") "crips"))
+    (assert (== (apply-text identity "ok") "ok"))))

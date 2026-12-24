@@ -1,0 +1,17 @@
+(set ConformanceAllocator
+  (use Allocator
+    (Allocator BumpArena bump-new bump-capacity
+     arena-get-int arena-set-int!))
+
+  (test "BumpArena implements Allocator contract"
+    (var a (bump-new))
+    (assert (== (alloc-count a) 0))
+    (assert (== (bump-capacity) 64))
+    (assert (== (alloc-int a 7) 0))
+    (assert (== (alloc-int a 11) 1))
+    (assert (== (alloc-count a) 2))
+    (assert (== (arena-get-int a 1) 11))
+    (assert (arena-set-int! a 0 9))
+    (assert (== (arena-get-int a 0) 9))
+    (assert (alloc-reset! a))
+    (assert (== (alloc-count a) 0))))

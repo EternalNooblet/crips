@@ -1,0 +1,147 @@
+(set Concurrency
+  (export MutexHandle RwLockHandle AtomicInt CancellationToken
+          ChannelInt ChannelText TcpListener TcpStream
+          mutex-new mutex-lock! mutex-unlock!
+          rwlock-new rwlock-read-lock! rwlock-read-unlock!
+          rwlock-write-lock! rwlock-write-unlock!
+          atomic-new atomic-load atomic-store! atomic-add! atomic-cas!
+          cancel-new cancel-request! cancel-requested?
+          chan-int-new chan-int-send! chan-int-recv
+          chan-text-new chan-text-send! chan-text-recv
+          tcp-listen tcp-local-port tcp-accept tcp-connect
+          tcp-send! tcp-recv! tcp-close!)
+
+  (blueprint MutexHandle (handle Int))
+  (blueprint RwLockHandle (handle Int))
+  (blueprint AtomicInt (handle Int))
+  (blueprint CancellationToken (handle Int))
+  (blueprint ChannelInt (handle Int))
+  (blueprint ChannelText (handle Int))
+  (blueprint TcpListener (handle Int))
+  (blueprint TcpStream (handle Int))
+
+  (extern "c" crips_mutex_new () -> Int)
+  (extern "c" crips_mutex_lock ((handle Int)) -> Bool)
+  (extern "c" crips_mutex_unlock ((handle Int)) -> Bool)
+  (extern "c" crips_rwlock_new () -> Int)
+  (extern "c" crips_rwlock_read_lock ((handle Int)) -> Bool)
+  (extern "c" crips_rwlock_read_unlock ((handle Int)) -> Bool)
+  (extern "c" crips_rwlock_write_lock ((handle Int)) -> Bool)
+  (extern "c" crips_rwlock_write_unlock ((handle Int)) -> Bool)
+  (extern "c" crips_atomic_new ((value Int)) -> Int)
+  (extern "c" crips_atomic_load ((handle Int)) -> Int)
+  (extern "c" crips_atomic_store ((handle Int) (value Int)) -> Bool)
+  (extern "c" crips_atomic_add ((handle Int) (value Int)) -> Int)
+  (extern "c" crips_atomic_cas ((handle Int) (expected Int) (desired Int)) -> Bool)
+  (extern "c" crips_cancel_new () -> Int)
+  (extern "c" crips_cancel_request ((handle Int)) -> Bool)
+  (extern "c" crips_cancel_is_cancelled ((handle Int)) -> Bool)
+  (extern "c" crips_chan_int_new () -> Int)
+  (extern "c" crips_chan_int_send ((handle Int) (value Int)) -> Bool)
+  (extern "c" crips_chan_int_recv ((handle Int)) -> Int)
+  (extern "c" crips_chan_text_new () -> Int)
+  (extern "c" crips_chan_text_send ((handle Int) (value Text)) -> Bool)
+  (extern "c" crips_chan_text_recv ((handle Int)) -> Text)
+  (extern "c" crips_tcp_listen ((port Int)) -> Int)
+  (extern "c" crips_tcp_local_port ((handle Int)) -> Int)
+  (extern "c" crips_tcp_accept ((handle Int)) -> Int)
+  (extern "c" crips_tcp_connect ((host Text) (port Int)) -> Int)
+  (extern "c" crips_tcp_send ((handle Int) (data Text)) -> Bool)
+  (extern "c" crips_tcp_recv ((handle Int) (max-bytes Int)) -> Text)
+  (extern "c" crips_tcp_close ((handle Int)) -> Bool)
+
+  (implement Copy MutexHandle)
+  (implement Copy RwLockHandle)
+  (implement Copy AtomicInt)
+  (implement Copy CancellationToken)
+  (implement Copy ChannelInt)
+  (implement Copy ChannelText)
+  (implement Copy TcpListener)
+  (implement Copy TcpStream)
+
+  (cane mutex-new () -> MutexHandle
+    (MutexHandle (unsafe (crips_mutex_new))))
+
+  (cane mutex-lock! ((m (view MutexHandle))) -> Bool
+    (unsafe (crips_mutex_lock (get m handle))))
+
+  (cane mutex-unlock! ((m (view MutexHandle))) -> Bool
+    (unsafe (crips_mutex_unlock (get m handle))))
+
+  (cane rwlock-new () -> RwLockHandle
+    (RwLockHandle (unsafe (crips_rwlock_new))))
+
+  (cane rwlock-read-lock! ((l (view RwLockHandle))) -> Bool
+    (unsafe (crips_rwlock_read_lock (get l handle))))
+
+  (cane rwlock-read-unlock! ((l (view RwLockHandle))) -> Bool
+    (unsafe (crips_rwlock_read_unlock (get l handle))))
+
+  (cane rwlock-write-lock! ((l (view RwLockHandle))) -> Bool
+    (unsafe (crips_rwlock_write_lock (get l handle))))
+
+  (cane rwlock-write-unlock! ((l (view RwLockHandle))) -> Bool
+    (unsafe (crips_rwlock_write_unlock (get l handle))))
+
+  (cane atomic-new ((value Int)) -> AtomicInt
+    (AtomicInt (unsafe (crips_atomic_new value))))
+
+  (cane atomic-load ((a (view AtomicInt))) -> Int
+    (unsafe (crips_atomic_load (get a handle))))
+
+  (cane atomic-store! ((a (view AtomicInt)) (value Int)) -> Bool
+    (unsafe (crips_atomic_store (get a handle) value)))
+
+  (cane atomic-add! ((a (view AtomicInt)) (value Int)) -> Int
+    (unsafe (crips_atomic_add (get a handle) value)))
+
+  (cane atomic-cas! ((a (view AtomicInt)) (expected Int) (desired Int)) -> Bool
+    (unsafe (crips_atomic_cas (get a handle) expected desired)))
+
+  (cane cancel-new () -> CancellationToken
+    (CancellationToken (unsafe (crips_cancel_new))))
+
+  (cane cancel-request! ((t (view CancellationToken))) -> Bool
+    (unsafe (crips_cancel_request (get t handle))))
+
+  (cane cancel-requested? ((t (view CancellationToken))) -> Bool
+    (unsafe (crips_cancel_is_cancelled (get t handle))))
+
+  (cane chan-int-new () -> ChannelInt
+    (ChannelInt (unsafe (crips_chan_int_new))))
+
+  (cane chan-int-send! ((c (view ChannelInt)) (value Int)) -> Bool
+    (unsafe (crips_chan_int_send (get c handle) value)))
+
+  (cane chan-int-recv ((c (view ChannelInt))) -> Int
+    (unsafe (crips_chan_int_recv (get c handle))))
+
+  (cane chan-text-new () -> ChannelText
+    (ChannelText (unsafe (crips_chan_text_new))))
+
+  (cane chan-text-send! ((c (view ChannelText)) (value (view Text))) -> Bool
+    (unsafe (crips_chan_text_send (get c handle) value)))
+
+  (cane chan-text-recv ((c (view ChannelText))) -> Text
+    (unsafe (crips_chan_text_recv (get c handle))))
+
+  (cane tcp-listen ((port Int)) -> TcpListener
+    (TcpListener (unsafe (crips_tcp_listen port))))
+
+  (cane tcp-local-port ((l (view TcpListener))) -> Int
+    (unsafe (crips_tcp_local_port (get l handle))))
+
+  (cane tcp-accept ((l (view TcpListener))) -> TcpStream
+    (TcpStream (unsafe (crips_tcp_accept (get l handle)))))
+
+  (cane tcp-connect ((host (view Text)) (port Int)) -> TcpStream
+    (TcpStream (unsafe (crips_tcp_connect host port))))
+
+  (cane tcp-send! ((s (view TcpStream)) (data (view Text))) -> Bool
+    (unsafe (crips_tcp_send (get s handle) data)))
+
+  (cane tcp-recv! ((s (view TcpStream)) (max-bytes Int)) -> Text
+    (unsafe (crips_tcp_recv (get s handle) max-bytes)))
+
+  (cane tcp-close! ((s (view TcpStream))) -> Bool
+    (unsafe (crips_tcp_close (get s handle)))))

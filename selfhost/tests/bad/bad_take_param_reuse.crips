@@ -1,0 +1,17 @@
+(set BadTakeParamReuse
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane forward ((t (take Token))) -> Int
+    (do
+      (let a (consume t))
+      (let b (consume t))
+      (+ a b)))
+
+  (cane main () -> ()
+    (println (format "v=~a" (forward (Token 1))))))

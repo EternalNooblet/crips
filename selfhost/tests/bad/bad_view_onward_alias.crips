@@ -1,0 +1,21 @@
+(set BadViewOnwardAlias
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane mutate ((p (edit Point))) -> Int
+    (do
+      (put! p x 99)
+      (get p x)))
+
+  (cane main () -> ()
+    (var p (Point 1 2))
+    (let v1 (view-of p))
+    (let v2 v1)
+    (mutate p)
+    (println (format "v=~a" (get v2 x)))))

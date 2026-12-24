@@ -7,9 +7,11 @@ mod expand;
 mod fmt;
 mod interp;
 mod loader;
+mod llvm;
 mod lsp;
 mod range;
 mod sexpr;
+mod tls;
 mod tools;
 mod ty;
 
@@ -28,13 +30,33 @@ fn report_diagnostics(prog: &check::ProgramInfo) -> bool {
 }
 
 fn compile_program(entry: &str) -> Result<check::ProgramInfo, i32> {
-    let actual = match tools::resolve_entry(entry) {
-        Ok((p, _, _)) => p,
+    let (actual, pkg_dir, manifest) = match tools::resolve_entry(entry) {
+        Ok((p, d, m)) => (p, d, m),
         Err(e) => {
             eprintln!("error: {}", e);
             return Err(1);
         }
     };
+    if let (Some(dir), Some(m)) = (&pkg_dir, &manifest) {
+        if let Err(e) = tools::verify_package_deps(dir, m) {
+            eprintln!("error: {}", e);
+            return Err(1);
+        }
+    } else {
+        match tools::nearest_package(&actual) {
+            Ok(Some((dir, m))) => {
+                if let Err(e) = tools::verify_package_deps(&dir, &m) {
+                    eprintln!("error: {}", e);
+                    return Err(1);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return Err(1);
+            }
+        }
+    }
     let mut prog = match loader::compile_entry(&actual.to_string_lossy()) {
         Ok(p) => p,
         Err(e) => {
@@ -50,6 +72,88 @@ fn compile_program(entry: &str) -> Result<check::ProgramInfo, i32> {
         return Err(1);
     }
     Ok(prog)
+}
+
+fn native_build_llvm(entry: &str, out: &str, ir_out: Option<&PathBuf>) -> Result<PathBuf, i32> {
+    let (actual_entry, _pkg_dir, _manifest) = match tools::resolve_entry(entry) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {}", e);
+            return Err(1);
+        }
+    };
+    let entry_str = actual_entry.to_string_lossy().to_string();
+    let prog = compile_program(&entry_str)?;
+    let ir = match llvm::generate_llvm(&prog) {
+        Ok(ir) => ir,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("error: {}", e);
+            }
+            return Err(1);
+        }
+    };
+    let build_dir = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(".crips-build");
+    if let Err(e) = std::fs::create_dir_all(&build_dir) {
+        eprintln!("error: cannot create build directory: {}", e);
+        return Err(1);
+    }
+    let stem = PathBuf::from(out)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "main".into());
+    let ll_path = match ir_out {
+        Some(p) => p.clone(),
+        None => build_dir.join(format!("{}.ll", stem)),
+    };
+    if let Some(parent) = ll_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    if let Err(e) = std::fs::write(&ll_path, &ir) {
+        eprintln!("error: cannot write {}: {}", ll_path.display(), e);
+        return Err(1);
+    }
+    let out_path = PathBuf::from(out);
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let sanitize = std::env::var("CRIPS_SANITIZE").map(|v| v == "1").unwrap_or(false);
+    let mut args: Vec<String> = if sanitize {
+        vec![
+            "-O1".into(),
+            "-g".into(),
+            "-fsanitize=address,undefined".into(),
+            "-fno-omit-frame-pointer".into(),
+            "-fno-sanitize-recover=all".into(),
+            "-Wno-override-module".into(),
+        ]
+    } else {
+        vec![
+            "-O3".into(),
+            "-march=native".into(),
+            "-Wno-override-module".into(),
+        ]
+    };
+    args.push(ll_path.to_string_lossy().to_string());
+    args.push("-o".into());
+    args.push(out_path.to_string_lossy().to_string());
+    match Command::new("clang").args(&args).status() {
+        Ok(s) if s.success() => Ok(out_path),
+        Ok(_) => {
+            eprintln!("error: clang failed to compile direct LLVM IR {}", ll_path.display());
+            Err(1)
+        }
+        Err(e) => {
+            eprintln!("error: failed to run clang on direct LLVM IR: {}", e);
+            Err(1)
+        }
+    }
 }
 
 fn native_build(entry: &str, out: &str) -> Result<PathBuf, i32> {
@@ -216,7 +320,7 @@ fn cmd_run(args: &[String]) -> i32 {
 
 fn cmd_build(args: &[String]) -> i32 {
     if args.is_empty() {
-        eprintln!("usage: crips build <file.crips> [-o output]");
+        eprintln!("usage: crips build <file.crips> [-o output] [--emit-llvm-ir file.ll]");
         return 2;
     }
     let entry = &args[0];
@@ -226,20 +330,78 @@ fn cmd_build(args: &[String]) -> i32 {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "main".into()),
     );
+    let mut emit_ir: Option<PathBuf> = None;
+    let mut backend = String::from("c");
     let mut i = 1;
     while i < args.len() {
         if args[i] == "-o" && i + 1 < args.len() {
             out = PathBuf::from(&args[i + 1]);
+            i += 2;
+        } else if args[i] == "--emit-llvm-ir" && i + 1 < args.len() {
+            emit_ir = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else if args[i] == "--backend" && i + 1 < args.len() {
+            backend = args[i + 1].clone();
             i += 2;
         } else {
             eprintln!("crips build: unknown option {}", args[i]);
             return 2;
         }
     }
-    match native_build(entry, &out.to_string_lossy()) {
-        Ok(_) => 0,
-        Err(c) => c,
+    if backend == "llvm" || backend == "direct-llvm" {
+        match native_build_llvm(entry, &out.to_string_lossy(), emit_ir.as_ref()) {
+            Ok(_) => {
+                if let Some(p) = emit_ir {
+                    println!("wrote LLVM IR {}", p.display());
+                }
+                return 0;
+            }
+            Err(c) => return c,
+        }
     }
+    if backend != "c" {
+        eprintln!("crips build: unknown backend '{}' (expected c or llvm)", backend);
+        return 2;
+    }
+    match native_build(entry, &out.to_string_lossy()) {
+        Ok(_) => {}
+        Err(c) => return c,
+    }
+    if let Some(ir_path) = emit_ir {
+        let build_dir = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(".crips-build");
+        let stem = out
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "main".into());
+        let c_path = build_dir.join(format!("{}.c", stem));
+        if let Some(parent) = ir_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        let status = Command::new("clang")
+            .args(["-std=gnu11", "-O3", "-march=native", "-S", "-emit-llvm", "-w"])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&ir_path)
+            .status();
+        match status {
+            Ok(s) if s.success() => {
+                println!("wrote LLVM IR {}", ir_path.display());
+            }
+            Ok(_) => {
+                eprintln!("error: failed to emit LLVM IR from {}", c_path.display());
+                return 1;
+            }
+            Err(e) => {
+                eprintln!("error: failed to run clang for LLVM IR: {}", e);
+                return 1;
+            }
+        }
+    }
+    0
 }
 
 fn collect_crips_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
@@ -361,6 +523,17 @@ fn cmd_fmt(args: &[String]) -> i32 {
 fn cmd_doc(args: &[String]) -> i32 {
     if args.is_empty() {
         eprintln!("usage: crips doc <file.crips|package-dir> [-o out.md]");
+        eprintln!("       crips doc --check <file.md>");
+        return 2;
+    }
+    if args.iter().any(|a| a == "--check" || a == "--test") {
+        if let Some(file) = args
+            .iter()
+            .find(|a| a.as_str() != "--check" && a.as_str() != "--test" && !a.starts_with('-'))
+        {
+            return tools::cmd_doc_check(file);
+        }
+        eprintln!("usage: crips doc --check <file.md>");
         return 2;
     }
     let entry = &args[0];
@@ -396,7 +569,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         eprintln!("usage: crips <command> [args...]");
-        eprintln!("commands: check, build, run, test, fmt, repl, doc, bench, new, lsp, version");
+        eprintln!("commands: check, build, run, test, fmt, repl, doc, bench, profile, new, lsp, version, publish, install, add, search, serve-registry");
         exit(2);
     }
     let code = match args[1].as_str() {
@@ -435,6 +608,12 @@ fn main() {
         }
         "new" => tools::cmd_new(&args[2..]),
         "bench" => tools::cmd_bench(&args[2..], &native_build),
+        "profile" => tools::cmd_profile(&args[2..], &native_build),
+        "publish" => tools::cmd_publish(&args[2..]),
+        "install" => tools::cmd_install(&args[2..]),
+        "add" => tools::cmd_add(&args[2..]),
+        "search" => tools::cmd_search(&args[2..]),
+        "serve-registry" => tools::cmd_serve_registry(&args[2..]),
         "fmt" => cmd_fmt(&args[2..]),
         "lsp" => {
             lsp::serve();

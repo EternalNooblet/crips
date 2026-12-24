@@ -1,0 +1,38 @@
+(set AdvStoredViewNll
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane read-x ((p (view Point))) -> Int
+    (get p x))
+
+  (cane set-x ((p (edit Point)) (v Int)) -> ()
+    (put! p x v))
+
+  (test "stored views end at last use (NLL)"
+    (var p (Point 3 4))
+    (let v (view-of p))
+    (assert (== (get v x) 3))
+    (assert (== (read-x v) 3))
+    (set-x p 9)
+    (assert (== (get p x) 9)))
+
+  (test "stored view can be rebound after edit"
+    (var p (Point 1 2))
+    (let first (view-of p))
+    (assert (== (read-x first) 1))
+    (set-x p 5)
+    (let second (view-of p))
+    (assert (== (read-x second) 5)))
+
+  (cane main () -> ()
+    (var p (Point 7 8))
+    (let v (view-of p))
+    (let before (read-x v))
+    (set-x p 11)
+    (println (format "~a ~a" before (read-x (view-of p))))))

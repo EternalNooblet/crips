@@ -1,0 +1,27 @@
+(set DirectLLVMFloat
+  (export main)
+
+  (cane add-mul ((a Float) (b Float)) -> Float
+    (+ (* a b) 1.5))
+
+  (cane classify-sign ((x Float)) -> Int
+    (if (< x 0.0) -1 (if (== x 0.0) 0 1)))
+
+  (cane main () -> ()
+    (let a 2.5)
+    (var b Float 1.25)
+    (put! b (+ b 0.25))
+    (println (format "arith=~a/~a/~a/~a" (+ a b) (- a b) (* a b) (/ a b)))
+    (println (format "cmp=~a/~a/~a/~a/~a/~a" (== a 2.5) (!= a b) (< b a) (<= a a) (> a b) (>= a a)))
+    (println (format "absmm=~a/~a/~a" (abs -3.5) (min 2.5 -1.5) (max 2.5 -1.5)))
+    (println (format "fn=~a/~a" (add-mul 2.0 3.0) (classify-sign -0.5)))
+    (println (float->text (/ 7.0 2.0)))
+    (assert (== (float->text 2.5) "2.5"))
+    (assert (== (to-f64 2) 2.0))
+    (assert (== (to-f32 2.5) 2.5f32))
+    (let f32v f32 1.5f32)
+    (println (format "f32=~a/~a/~a" f32v (to-f64 f32v) (+ f32v 0.5f32)))
+    (println (format "neg=~a inf=~a nan=~a"
+                     (- a)
+                     (> (/ 1.0 0.0) 1000000.0)
+                     (not (== (/ 0.0 0.0) (/ 0.0 0.0)))))))

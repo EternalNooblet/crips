@@ -1,0 +1,13 @@
+(set BadMoveConstructor
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (blueprint Holder
+    (item Token))
+
+  (cane main () -> ()
+    (let tok (Token 7))
+    (let h (Holder tok))
+    (println (format "h=~a tok=~a" (get h item) (get tok id)))))

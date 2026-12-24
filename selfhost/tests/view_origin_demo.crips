@@ -1,0 +1,47 @@
+(set ViewOriginDemo
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint Box
+    (p Point))
+
+  (blueprint Named
+    (v Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane mutate ((p (edit Point))) -> Int
+    (do
+      (put! p x (+ (get p x) 10))
+      (get p x)))
+
+  (cane return-alias ((p (view Point))) -> (view Point)
+    (let v (view-of p))
+    v)
+
+  (cane return-expr ((p (view Point))) -> (view Point)
+    (view-of (view-of p)))
+
+  (cane cond-nll ((c Bool)) -> Int
+    (var p (Point 1 2))
+    (let v (view-of p))
+    (if c
+        (get v x)
+        (do
+          (mutate p)
+          (get p x))))
+
+  (cane main () -> ()
+    (let p (Point 1 2))
+    (let b (Box (view-of p)))
+    (let v (get b p))
+    (println (format "stored=~a" (get v x)))
+    (let n (mutate p))
+    (let named (Named 7))
+    (println (format "after=~a,~a,~a" n (get p x) (get named v)))
+    (println (format "ret=~a,~a" (get (return-alias p) x) (get (return-expr p) x)))
+    (println (format "cond=~a,~a" (cond-nll true) (cond-nll false)))))

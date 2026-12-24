@@ -1,0 +1,134 @@
+(set Queue
+  (export queue-new queue-push! queue-pop! queue-peek queue-size queue-empty?
+          stack-new stack-push! stack-pop! stack-peek
+          RingBuffer ring-new ring-push! ring-pop! ring-peek
+          ring-size ring-empty? ring-full?)
+
+  (cane copy-edit ((xs (edit (List Int)))) -> (List Int)
+    (var out (list))
+    (var i 0)
+    (while (< i (len xs))
+      (push! out (at xs i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane queue-new () -> (List Int)
+    (list))
+
+  (cane queue-push! ((q (edit (List Int))) (v Int)) -> ()
+    (var out (copy-edit q))
+    (push! out v)
+    (put! q out))
+
+  (cane queue-pop! ((q (edit (List Int)))) -> (Maybe Int)
+    (let items (copy-edit q))
+    (if (empty? items)
+        (None)
+        (do
+          (let first (at items 0))
+          (var out (list))
+          (var i 1)
+          (while (< i (len items))
+            (push! out (at items i))
+            (put! i (+ i 1)))
+          (put! q out)
+          (Some first))))
+
+  (cane queue-peek ((q (view (List Int)))) -> (Maybe Int)
+    (if (empty? q)
+        (None)
+        (Some (at q 0))))
+
+  (cane queue-size ((q (view (List Int)))) -> Int
+    (len q))
+
+  (cane queue-empty? ((q (view (List Int)))) -> Bool
+    (empty? q))
+
+  (cane stack-new () -> (List Int)
+    (list))
+
+  (cane stack-push! ((s (edit (List Int))) (v Int)) -> ()
+    (var out (copy-edit s))
+    (push! out v)
+    (put! s out))
+
+  (cane stack-pop! ((s (edit (List Int)))) -> (Maybe Int)
+    (let items (copy-edit s))
+    (if (empty? items)
+        (None)
+        (do
+          (let last (- (len items) 1))
+          (let v (at items last))
+          (var out (list))
+          (var i 0)
+          (while (< i last)
+            (push! out (at items i))
+            (put! i (+ i 1)))
+          (put! s out)
+          (Some v))))
+
+  (cane stack-peek ((s (view (List Int)))) -> (Maybe Int)
+    (if (empty? s)
+        (None)
+        (Some (at s (- (len s) 1)))))
+
+  (blueprint RingBuffer
+    (capacity Int)
+    (buf (List Int))
+    (head Int)
+    (count Int))
+
+  (cane ring-new ((capacity Int)) -> RingBuffer
+    (let cap (if (< capacity 1) 1 capacity))
+    (var buf (list))
+    (var i 0)
+    (while (< i cap)
+      (push! buf 0)
+      (put! i (+ i 1)))
+    (RingBuffer cap buf 0 0))
+
+  (cane ring-push! ((r (edit RingBuffer)) (v Int)) -> Bool
+    (let cap (get r capacity))
+    (let count (get r count))
+    (if (>= count cap)
+        false
+        (do
+          (let head (get r head))
+          (let tail (% (+ head count) cap))
+          (let n (len (get r buf)))
+          (var out (list))
+          (var bi 0)
+          (while (< bi n)
+            (push! out (at (get r buf) bi))
+            (put! bi (+ bi 1)))
+          (set-at! out tail v)
+          (put! r buf out)
+          (put! r count (+ count 1))
+          true)))
+
+  (cane ring-pop! ((r (edit RingBuffer))) -> (Maybe Int)
+    (let count (get r count))
+    (if (== count 0)
+        (None)
+        (do
+          (let cap (get r capacity))
+          (let head (get r head))
+          (let v (at (get r buf) head))
+          (put! r head (% (+ head 1) cap))
+          (put! r count (- count 1))
+          (Some v))))
+
+  (cane ring-peek ((r (view RingBuffer))) -> (Maybe Int)
+    (if (== (get r count) 0)
+        (None)
+        (Some (at (get r buf) (get r head)))))
+
+  (cane ring-size ((r (view RingBuffer))) -> Int
+    (get r count))
+
+  (cane ring-empty? ((r (view RingBuffer))) -> Bool
+    (== (get r count) 0))
+
+  (cane ring-full? ((r (view RingBuffer))) -> Bool
+    (>= (get r count) (get r capacity))))

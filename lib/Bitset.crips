@@ -1,0 +1,118 @@
+(set Bitset
+  (export bitset-new bitset-set bitset-clear bitset-test bitset-count
+          bitset-union bitset-intersect bitset-difference
+          bitset-equal? bitset-empty?)
+
+  (cane copy-ints ((xs (edit (List Int)))) -> (List Int)
+    (var out (list))
+    (var i 0)
+    (while (< i (len xs))
+      (push! out (at xs i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane bitset-new ((nbits Int)) -> (List Int)
+    (let words (if (<= nbits 0) 0 (/ (+ nbits 31) 32)))
+    (var out (list))
+    (var i 0)
+    (while (< i words)
+      (push! out 0)
+      (put! i (+ i 1)))
+    out)
+
+  (cane bitset-set ((bs (edit (List Int))) (i Int)) -> ()
+    (if (< i 0)
+        ()
+        (do
+          (let wi (/ i 32))
+          (let bit (<< 1 (% i 32)))
+          (var out (copy-ints bs))
+          (while (<= (len out) wi)
+            (push! out 0))
+          (let old (at out wi))
+          (set-at! out wi (| old bit))
+          (put! bs out))))
+
+  (cane bitset-clear ((bs (edit (List Int))) (i Int)) -> ()
+    (if (< i 0)
+        ()
+        (do
+          (let wi (/ i 32))
+          (var out (copy-ints bs))
+          (if (< wi (len out))
+              (do
+                (let bit (<< 1 (% i 32)))
+                (let old (at out wi))
+                (set-at! out wi (& old (^ 4294967295 bit)))
+                (put! bs out))
+              (put! bs out)))))
+
+  (cane bitset-test ((bs (view (List Int))) (i Int)) -> Bool
+    (if (< i 0)
+        false
+        (do
+          (let wi (/ i 32))
+          (if (>= wi (len bs))
+              false
+              (do
+                (let bit (<< 1 (% i 32)))
+                (not (== (& (at bs wi) bit) 0)))))))
+
+  (cane bitset-count ((bs (view (List Int)))) -> Int
+    (var total 0)
+    (var i 0)
+    (while (< i (len bs))
+      (var w (at bs i))
+      (while (> w 0)
+        (put! w (& w (- w 1)))
+        (put! total (+ total 1)))
+      (put! i (+ i 1)))
+    total)
+
+  (cane bitset-union ((a (view (List Int))) (b (view (List Int)))) -> (List Int)
+    (let n (max (len a) (len b)))
+    (var out (list))
+    (var i 0)
+    (while (< i n)
+      (let wa (if (< i (len a)) (at a i) 0))
+      (let wb (if (< i (len b)) (at b i) 0))
+      (push! out (| wa wb))
+      (put! i (+ i 1)))
+    out)
+
+  (cane bitset-intersect ((a (view (List Int))) (b (view (List Int)))) -> (List Int)
+    (let n (min (len a) (len b)))
+    (var out (list))
+    (var i 0)
+    (while (< i n)
+      (push! out (& (at a i) (at b i)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane bitset-difference ((a (view (List Int))) (b (view (List Int)))) -> (List Int)
+    (var out (list))
+    (var i 0)
+    (while (< i (len a))
+      (let wb (if (< i (len b)) (at b i) 0))
+      (push! out (& (at a i) (^ 4294967295 wb)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane bitset-equal? ((a (view (List Int))) (b (view (List Int)))) -> Bool
+    (let n (max (len a) (len b)))
+    (var ok true)
+    (var i 0)
+    (while (and (< i n) ok)
+      (let wa (if (< i (len a)) (at a i) 0))
+      (let wb (if (< i (len b)) (at b i) 0))
+      (if (not (== wa wb)) (put! ok false) ())
+      (put! i (+ i 1)))
+    ok)
+
+  (cane bitset-empty? ((bs (view (List Int)))) -> Bool
+    (var ok true)
+    (var i 0)
+    (while (and (< i (len bs)) ok)
+      (if (not (== (at bs i) 0)) (put! ok false) ())
+      (put! i (+ i 1)))
+    ok))

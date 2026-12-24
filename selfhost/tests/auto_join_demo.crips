@@ -1,0 +1,9 @@
+(set AutoJoinDemo
+  (export main)
+
+  (cane main () -> ()
+    (spawn (cane () -> ()
+      (do
+        (write-text! "build/selfhost-tests/auto_join_probe.txt" "ok")
+        ())))
+    (println "main")))

@@ -1,0 +1,40 @@
+(set DirectLLVMRanges
+  (export main)
+
+  (cane sum-range ((a Int) (b Int)) -> Int
+    (var s 0)
+    (for i (range a b)
+      (put! s (+ s i)))
+    s)
+
+  (cane count-evens ((a Int) (b Int)) -> Int
+    (var c 0)
+    (for i (range a b)
+      (if (== (% i 2) 1)
+          (continue)
+          ())
+      (put! c (+ c 1)))
+    c)
+
+  (cane until-five () -> Int
+    (var last 0)
+    (for i (range 0 100)
+      (put! last i)
+      (if (== i 5)
+          (break)
+          ()))
+    last)
+
+  (cane nested-sum ((n Int)) -> Int
+    (var total 0)
+    (for i (range 0 n)
+      (for j (range i n)
+        (put! total (+ total j))))
+    total)
+
+  (cane main () -> ()
+    (println (format "sum=~a" (sum-range 0 5)))
+    (println (format "empty=~a/~a" (sum-range 5 5) (sum-range -2 2)))
+    (println (format "evens=~a" (count-evens 0 6)))
+    (println (format "break=~a" (until-five)))
+    (println (format "nested=~a" (nested-sum 4)))))

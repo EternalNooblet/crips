@@ -1,12 +1,13 @@
 # crips — Full Language Plan
 
 **Status:** design baseline + implementation status  
-**Date:** 2026-12-23 (baseline) · implementation status updated 2026-12-24  
+**Date:** 2026-12-23 (baseline) · implementation status updated 2026-12-24 (v0.2 progress)
 **Working name:** crips
 
 ## 0. Implementation status (2026-12-24)
 
-A working v0.1 bootstrap exists and is committed (`db54356`). It is not a
+A working v0.2 bootstrap exists (committed baseline `db54356` plus the current
+round of memory/dynamic-dispatch/tooling/stdlib/verification work). It is not a
 complete implementation of the 1.0 goals; the plan below remains the target.
 
 ### What exists now
@@ -15,67 +16,144 @@ complete implementation of the 1.0 goals; the plan below remains the target.
   expander with fuel/depth limits, set/import resolver, local type inference,
   blueprints/records/choices/generics with defaults, pattern matching and
   exhaustiveness checking, contracts (default methods, `where` bounds, static
-  and dynamic `(any Contract)` dispatch), `Outcome`/`?` error conversion, unsafe
-  blocks and C `extern` FFI, and an ownership/territory checker (take moves,
+  and dynamic `(any Contract)` dispatch including generic impls and
+  edit-through-`any` writeback), `Copy`/`Release` marker contracts with field
+  validation, `Outcome`/`?` error conversion, unsafe blocks and C `extern` FFI,
+  first-class generic canes, and an ownership/territory checker (take moves,
   immutable-edit rejection, stored-view last-use conflict detection, view-escape
   rejection, region schemes, Task `Transfer`/`Share` capture checks).
 - **Execution:** tree-walking interpreter shared with the compiler's typed
   tables (`crips test`, `run --interp`, REPL) and a native backend lowering to
   C11 compiled by clang/LLVM (`-O3 -march=native -flto -s`). Native supports
-  closures, monomorphized generics, static + native dynamic dispatch,
-  pthread-backed `spawn`/`await`, FFI externs with asm-aliased symbols, and
-  text/bytes/list/read/write/parse builtins. Range analysis elides provably safe
-  overflow checks; checked multiply-add fusion; checked unsigned self-tail
-  accumulator lowering.
+  closures, monomorphized generics, static + dynamic dispatch (concrete and
+  generic impls), edit-through-`any` writeback for mutable origins, pthread
+  `spawn`/`await` with task-core sharing, structured scope auto-join and a
+  stackful work-stealing worker pool, deterministic `Release` lowering plus
+  List/Bytes/Box cleanup and value guards,
+  an allocation tracker reclaiming remaining Text/temporary/closure allocations
+  at runtime cleanup (closure environments carry capture destructors), FFI
+  externs with asm-aliased symbols, and text/bytes/list/read/write/parse
+  builtins. Interpreter mirrors observable `Release` cleanup. Range analysis
+  elides provably safe overflow checks; checked multiply-add fusion; checked
+  unsigned self-tail accumulator lowering.
 - **Self-hosting bootstrap (`selfhost/`):** `selfhost/compiler.crips` is a
-  crips-written compiler for the core imperative subset. `selfhost/build.sh`
-  drives Rust seed → stage1 → stage2 → stage3 and verifies byte-identical
-  stage2/stage3 C output (fixed point); self-compile ~740 ms. The
+  crips-written compiler for a growing subset: sets/exports/imports and aliases,
+  consts, records/choices/pattern matching, for/loop/break/continue, floats,
+  generic runtime lists, prelude Outcome/Maybe/Problem/Ordering with `?` and
+  problem/with-context, generic blueprints/canes monomorphization, contract
+  default methods and where helper dispatch, generic implementations over
+  blueprint families, macros/quasiquote with hygienic binder renaming and
+  fuel/depth limits, first-class closures/lambdas with refcounted environments/
+  destructors and locked refcounted mutable captures, FFI/extern/unsafe, inline
+  spawn/await on a persistent work-stealing task pool with per-worker-mutex
+  deques, untyped empty-list inference, static Copy classification, CFG-style
+  if/match/loop/break/continue move merging with repeated-iteration loop
+  fixed-point analysis, semantic terminator detection/unreachable-code rejection,
+  use-after-move/double-move/take-view checks, view-origin propagation through
+  aliases/expressions/constructors/stored fields/returns/closures/closure fields/
+  lists with path-aware NLL view/edit conflicts, generated record/choice/closure
+  drop-and-clone helpers, spawn-env destructors, runtime tracked cleanup +
+  ASan/UBSan/TSan support and a basic static checker. `selfhost/build.sh` drives
+  Rust seed → stage1 → stage2 → stage3 with byte-identical stage2/stage3 C output
+  (~30.1 s self-compile); `selfhost/tests/run.sh` verifies 24 valid programs and
+  48 rejections; `selfhost/tests/run_sanitized.sh` passes ASan/UBSan leak and
+  optional TSan synchronization tests; all repository examples compile/run. The
   S-expression reader/parser/renderer is also in crips (`lib/Reader.crips`).
-- **Tooling:** `crips check/build/run/test/fmt/repl/doc/new/bench/lsp`;
-  canonical comment-preserving formatter; docs generator showing region
-  schemes; package manifest `crips.pkg` + SHA-256 `crips.lock`; LSP diagnostics
-  and formatting over stdio; benchmark runner.
-- **Standard library:** Prelude plus crips sets `Math`, `TextUtil`, `Json`,
-  `Result`, `Csv`, `Path`, `Collections`, `Random`, `Http`, `Reader`.
-- **Verification:** 60 conformance tests (16 files) + 11 compile-fail
-  ownership/type cases = 71/71 passing; 10 formatter tests; 8 native examples
-  clean under ASan+UBSan (leak detection disabled; leaks are safe by design).
-- **Benchmarks (5 identical workloads, verified checksums):** geomean 1.16×
-  faster than Blood 0.0.22 and 1.07× faster than Rust 1.100.1; stripped binaries
-  5.6–6.8 KB (13.6× smaller than Blood, 45× smaller than Rust); clean compile
-  55–69 ms (11.1× / 26.1× faster). Raw results in `benchmarks/REPORT.md` and
-  `benchmarks/out/`.
+- **Tooling:** `crips check/build/run/test/fmt/repl/doc/new/bench/profile/`
+  `publish/install/add/search/serve-registry/lsp`; canonical
+  comment-preserving formatter; docs generator showing region schemes;
+  `doc --check/--test` fenced-example compile tests; content-addressed package
+  registry with directory, `file://`, `http://`, and `https://`
+  publish/install/add/search plus built-in `serve-registry` HTTP/HTTPS server
+  (OpenSSL TLS, certificate verification, `CRIPS_CAFILE`, bearer-token write auth
+  via `--token`/`CRIPS_SERVE_TOKEN` + `CRIPS_REGISTRY_TOKEN`, systemd unit +
+  `docs/REGISTRY_HOSTING.md` deployment guidance), transitive vendoring,
+  SHA-256 blob/metadata verification and `crips.lock`; LSP diagnostics,
+  formatting, hover, definition, references, rename, document symbols and
+  completion over stdio; profiling with binary section sizes; direct textual
+  LLVM IR core-subset backend (`--backend llvm`) and LLVM IR export
+  (`--emit-llvm-ir`); benchmark runner.
+- **Standard library:** Prelude plus 27 crips sets: `Math`, `TextUtil`, `Json`,
+  `JsonParse`, `Iter`, `Unicode`, `Result`, `Csv`, `Path`, `Collections`,
+  `CollectionsExtra`, `Bitset`, `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`,
+  `Concurrency`, `Async`, `SmartPointers`, `Allocator`, `Io`, `Net`, `Sql`,
+  `Random`, `Http`, `Reader` (28 sets total). `Concurrency` wraps native
+  mutex/rwlock/atomics/cancellation/channels/TCP runtime primitives; `Async`
+  exposes generation-tagged/refcounted async file/TCP/UDP/DNS job handles over a
+  lazy I/O helper pool with explicit release/slot reuse, polling/await/error/
+  result, cancellation/timeouts and worker-await helping; `SmartPointers` wraps
+  `CellInt`/`RefCellInt`/`RcInt`/`ArcInt`/`WeakInt`/`ArenaInt` refcount/weak/
+  borrow/arena runtime primitives; `Allocator` provides a custom `Allocator`
+  contract with a `BumpArena` implementation; interpreter emulates mutex/atomic/
+  cancel/channel/smart-pointer wrappers and immediate async file jobs.
+- **Verification:** 127 conformance tests across 35 files + 13 compile-fail
+  ownership/type/copy/release cases = 140/140 passing; 11 native semantic
+  fixtures including ASan leak-detection-enabled cleanup/concurrency/Text/closure/
+  smart-pointer/allocator/work-stealing/async-I/O tests; 10 formatter tests;
+  direct LLVM IR backend tests (scalar/Text/Float/match/ranges/chars/panic);
+  FFI binding fuzzing (native + interpreter differential); sanitizer audit of 8
+  native examples with leak detection enabled; UB audit; deterministic
+  differential fuzz harness; bounded safe-core ownership/task model and
+  Miri-style model/runtime checker; operational semantics + proof sketch
+  (`docs/SEMANTICS.md`); learnability protocol/fixture (`docs/LEARNABILITY.md`);
+  registry local/HTTP/HTTPS, LSP and selfhost tests.
+- **Benchmarks (5 identical workloads, verified checksums):** latest 7-run
+  refresh: geomean 1.124× faster than Blood 0.0.22 and 1.036× faster than Rust
+  1.100.1; stripped binaries 6.4–8.4 KB (11.78× smaller than Blood, 39.23×
+  smaller than Rust); clean compile 63–91 ms (9.52× / 22.35× faster). Raw
+  results in `benchmarks/REPORT.md` and `benchmarks/out/`.
 
 ### Milestone status
 
 | Milestone | Status | Notes |
 |---|---|---|
-| M0 — Specification and risk retirement | **Partial** | Syntax, formatter, basic ownership model and macro hygiene work; full formal semantics, adversarial hidden-region suite and backend-free exit gate not complete. |
-| M1 — Front end and interpreter | **Mostly complete (core)** | Reader/expander/resolver/type+contract+exhaustiveness and ownership checks plus interpreter and REPL; ownership checker is pragmatic rather than the full solver across separate sets. |
-| M2 — Native compiler and memory model | **Partial** | Native compiler and static/dynamic dispatch exist, but backend is C11+clang/LLVM (not direct LLVM IR), no automatic deterministic drop/`Release` lowering, no allocators, separate-set interfaces are basic. |
-| M3 — Runtime, concurrency, standard library | **Partial** | pthread spawn/await and tasks; no auto-join structured scope; 10 stdlib sets and builtin collections/text/bytes; no full networking/I/O, allocator-aware collections, or package breadth from the plan. |
-| M4 — Unsafe, FFI, macros, tooling | **Partial** | Unsafe/FFI, macros, formatter, REPL, doc, bench, LSP (diagnostics+formatting), local package lockfile; no hosted registry/publishing, full LSP (rename/goto/hover), or doc compile-tests. |
-| M5 — Verification and release gates | **Not started** | No mechanized soundness proof, Miri-style UB checker, formal learnability gate, or full acceptance decision; only tests + ASan/UBSan audit so far. |
+| M0 — Specification and risk retirement | **Partial** | Syntax, formatter, formal operational semantics + bounded executable model and adversarial ownership/task suites exist; mechanized proof and backend-free formal exit gate not complete. |
+| M1 — Front end and interpreter | **Mostly complete (core)** | Reader/expander/resolver/type+contract+exhaustiveness and ownership checks plus interpreter and REPL; Release cleanup mirroring and copy/generic-any semantics landed; ownership checker remains pragmatic rather than a full solver across sets. |
+| M2 — Native compiler and memory model | **Partial / improved** | Native compiler, generic static/dynamic dispatch, edit-through-any, deterministic Release + List/Bytes/Box cleanup, allocation-tracked Text/temporary/closure reclamation at runtime cleanup, auto-join tasks, optional LLVM IR export, direct textual LLVM IR backend (`--backend llvm`) covering scalar/Text/Float/F64/F32, non-generic records/choices, match on Bool/Int/records/choices with nested patterns/guards/equality, monomorphized List ops/bounds panics/for-loops, Outcome/Problem/`?` Text conversion, first-class closures/lambdas with heap capture envs and higher-order/stored/returned closures, for ranges, Char/Text ops, checked arithmetic/panics, `Allocator` contract + `BumpArena` arena primitives; still C11+clang primary pipeline for generic user blueprints/Map/Set/Box/Array/Bytes/contracts/FFI/tasks, direct closure env destruction/mutable captures, built-in generic smart-pointer families partial, cross-set region solver partial. |
+| M3 — Runtime, concurrency, standard library | **Partial / improved** | Stackful work-stealing worker-pool spawn/await with per-worker deques, stealing, joining-worker help, shared task cores and scope auto-join; mutex/rwlock/atomic/cancellation/channel/TCP runtime primitives wrapped in `lib/Concurrency.crips`; lazy configurable I/O helper pool (`CRIPS_IO_WORKERS` 1–16, dynamic growth to 16) and generation-tagged/refcounted async file/TCP/UDP/DNS job handles with explicit release/slot reuse, worker-await helping, per-job cancellation and timeout start/await wrappers in `lib/Async.crips`; 28 stdlib sets with iter/json/unicode/encoding/graph/matrix/queue/io/net/sql/smart-pointer/allocator/async breadth; still no language-level suspend/resume syntax, mid-call interruption of blocking `getaddrinfo`/stdio calls, or slot-table shrinking. |
+| M4 — Unsafe, FFI, macros, tooling | **Partial / improved** | Unsafe/FFI, macros, formatter, REPL, doc/doc-tests, bench/profile, rich LSP, content-addressed directory/file/HTTP/HTTPS registry with publish/install/add/search and built-in HTTP/HTTPS serve-registry (OpenSSL TLS, cert verification, `CRIPS_CAFILE`, bearer-token write auth via `--token`/`CRIPS_SERVE_TOKEN` + `CRIPS_REGISTRY_TOKEN`, systemd unit + `docs/REGISTRY_HOSTING.md` deployment guidance), bounded FFI binding fuzzing (`run_ffi_fuzz.sh`); actual public hosted registry/DNS/certificates remain operator-owned, no full debugger or full composite/struct/pointer FFI layout/intrinsics surfaces. |
+| M5 — Verification and release gates | **Partial (artifacts)** | Operational semantics/proof sketch, bounded ownership/task model + abstract work-stealing scheduler model (1-3 workers, stealing/help/nested-help/join/progress), fuzz/differential + FFI fuzz harness, UB/sanitizer audit, learnability gate protocol + fixtures, refreshed benchmarks; no mechanized soundness proof, full raw-pointer/FFI Miri interpreter, TLA+/Iris scheduler proof/stress suite, or human one-hour session. |
 
 ### Revised remaining work (priority order)
 
-1. **Self-hosting completion:** port blueprints/choices/matching, contracts/impls,
-   generics, macros, closures, tasks/FFI, type/borrow checking and LLVM IR
-   lowering into the crips compiler; retire the Rust seed.
-2. **Memory model completion:** automatic deterministic drop/`Release` lowering,
-   allocator contracts/arena support, sound NLL region solver across sets, and
-   generic-dynamic-dispatch/edit-through-`any` semantics.
-3. **Runtime and stdlib breadth:** structured task auto-join, full collections /
-   iterators / Unicode text / I/O / networking / JSON-parser / SQL-type breadth,
-   plus a local/remote package registry with fetching and publishing.
-4. **Tooling depth:** full LSP (rename, goto-definition, hover, incremental
-   checking), doc tests checked at compile time, debugger/profiler, full test
-   harness integration.
-5. **Verification gates:** formal operational semantics + mechanized safe-core
-   proof, Miri-like UB interpreter, fuzzing/differential suite, one-hour
-   learnability gate, and final benchmark/acceptance report against all listed
-   baselines.
+1. **Self-hosting completion:** continue improving the self-hosted compiler's
+   exact region schemes/lifetime parameters, cross-iteration view-edit fixed
+   points, full SSA/CFG loop precision, closure explicit-return origin descriptors
+   and closure fields in choices/generic templates, constant-true loop Never
+   inference, drop guards for remaining expression temporaries/container elements,
+   lock-free scheduler deques, broader macro evaluator/hygiene coverage, generic
+   `implement` over container types and full `where` solving, generic Copy
+   soundness, composite FFI marshalling, and remaining container/byte/array/map/
+   set types; retire the Rust seed eventually. CFG/loop move fixed-point analysis,
+   semantic unreachable-code rejection, view-origin/NLL alias/field/return/
+   closure/closure-field tracking, refcounted closure environments/destructors,
+   locked shared mutable cells, record/choice/closure drop-and-clone helpers,
+   spawn-env destructors and a persistent per-worker-mutex work-stealing task
+   pool have landed with ASan/UBSan/TSan tests.
+2. **Memory/runtime completion:** replace exit-tracked reclamation with
+   scope-exact destruction for Text/closure temporaries, finish cross-set region
+   solving, and extend the now-landed stackful work-stealing worker pool plus
+   configurable/dynamic I/O helper pool and generation-safe cancellable/timeout
+   async job handles with language-level suspend/resume, mid-call interruption
+   of blocking `getaddrinfo`/stdio calls, slot-table shrinking and a dedicated
+   blocking pool; the `Allocator`
+   contract/`BumpArena` arena primitives and `lib/Async.crips` async file/TCP
+   wrappers have landed.
+3. **Stdlib/platform breadth:** compiler-native generic `Rc`/`Arc`/`Cell`/
+   `RefCell` containers and allocator-aware built-in collections, richer SQL/UI
+   breadth, and actual public registry hosting/DNS/certificates (operator-owned);
+   HTTP/HTTPS registry server/client, bearer-token write auth, systemd/hosting
+   deployment artifacts, sync/channel/TCP primitives, smart-pointer/arena
+   wrappers and the custom `Allocator` contract now exist in
+   `lib/Concurrency.crips`, `lib/SmartPointers.crips`, `lib/Allocator.crips`,
+   `deploy/` and `docs/REGISTRY_HOSTING.md`.
+4. **Tooling depth:** interactive debugger, incremental LSP checking across
+   multi-file workspaces, debug-profile vs release pipeline, broader package
+   registry features.
+5. **Verification gates:** mechanized safe-core soundness proof, Miri-like UB
+   interpreter, scheduler modeling/stress, package/LSP/FFI fuzzing (FFI binding
+   fuzzer now in `tests/fuzz/run_ffi_fuzz.sh`), human one-hour learnability gate,
+   and final benchmark run across all baselines.
 
 ## 1. Summary
 

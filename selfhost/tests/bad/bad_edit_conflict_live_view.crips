@@ -1,0 +1,20 @@
+(set BadEditConflictLiveView
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane mutate ((p (edit Point))) -> Int
+    (do
+      (put! p x 99)
+      (get p x)))
+
+  (cane main () -> ()
+    (var p (Point 1 2))
+    (let v (view-of p))
+    (let n (mutate p))
+    (println (format "n=~a v=~a" n (get v x)))))

@@ -1,0 +1,20 @@
+(set BadViewHelperLocalReturn
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane wrap-view ((p (view Point))) -> (view Point)
+    (view-of p))
+
+  (cane make-view () -> (view Point)
+    (let p (Point 1 2))
+    (let g wrap-view)
+    (g p))
+
+  (cane main () -> ()
+    (println "bad")))

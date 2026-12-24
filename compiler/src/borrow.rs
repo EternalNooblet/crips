@@ -298,14 +298,17 @@ impl<'a> Bc<'a> {
             self.expire_refs(body, i);
             let is_last = i == body.len().saturating_sub(1);
             match &e.kind {
-                ExprKind::Let { mutable, name, ty: _, value } => {
-                    let v = self.check_expr_single(value, body, i, Mode::Take);
+                ExprKind::Let { mutable, name, ty: declared_ty, value } => {
+                    let declared_any = matches!(declared_ty, Some(TypeExpr::Any(_, _)));
+                    let v = self.check_expr_single(value, body, i, if declared_any { Mode::View } else { Mode::Take });
                     let ty = self.prog.resolve_ty(&self.prog.expr_type(value.id));
-                    let is_ref = v.is_ref || matches!(ty, Ty::View(_) | Ty::Edit(_));
-                    let edit_ref = v.edit_ref || matches!(ty, Ty::Edit(_));
+                    let is_ref = if declared_any { false } else { v.is_ref || matches!(ty, Ty::View(_) | Ty::Edit(_)) };
+                    let edit_ref = if declared_any { false } else { v.edit_ref || matches!(ty, Ty::Edit(_)) };
                     let id = self.fresh_id();
                     let mut binding_ty = ty.clone();
-                    if is_ref && !matches!(ty, Ty::View(_) | Ty::Edit(_)) {
+                    if let Some(TypeExpr::Any(c, _args)) = declared_ty {
+                        binding_ty = Ty::Any(c.clone(), vec![]);
+                    } else if is_ref && !matches!(ty, Ty::View(_) | Ty::Edit(_)) {
                         if edit_ref {
                             binding_ty = Ty::Edit(Box::new(ty.clone()));
                         } else {
@@ -538,23 +541,28 @@ impl<'a> Bc<'a> {
                 }
                 Val { ty, ..Default::default() }
             }
-            ExprKind::Let { name, value, .. } => {
+            ExprKind::Let { name, value, ty, .. } => {
                 // nested let in expression position (do blocks handle their own sequence)
-                let v = self.check_expr(value, &[], Mode::Take);
+                let declared_any = matches!(ty, Some(TypeExpr::Any(_, _)));
+                let v = self.check_expr(value, &[], if declared_any { Mode::View } else { Mode::Take });
                 let vty = self.prog.resolve_ty(&self.prog.expr_type(value.id));
-                let is_ref = v.is_ref || matches!(vty, Ty::View(_) | Ty::Edit(_));
+                let is_ref = if declared_any { false } else { v.is_ref || matches!(vty, Ty::View(_) | Ty::Edit(_)) };
                 let id = self.fresh_id();
                 let depth = self.depth();
+                let binding_ty = match ty {
+                    Some(TypeExpr::Any(c, _)) => Ty::Any(c.clone(), vec![]),
+                    _ => vty.clone(),
+                };
                 self.declare(BVar {
                     id,
                     name: name.clone(),
-                    ty: vty.clone(),
+                    ty: binding_ty,
                     mutable: matches!(e.kind, ExprKind::Let { mutable: true, .. }),
                     mode: Mode::Take,
                     is_param: false,
                     param_index: None,
                     is_ref,
-                    edit_ref: matches!(vty, Ty::Edit(_)) || v.edit_ref,
+                    edit_ref: if declared_any { false } else { matches!(vty, Ty::Edit(_)) || v.edit_ref },
                     deps: if is_ref { v.roots } else { HashSet::new() },
                     moved: false,
                     moved_into: String::new(),
@@ -1008,8 +1016,9 @@ impl<'a> Bc<'a> {
                     let v = self.check_expr(a, &[], Mode::Take);
                     let _ = aty;
                     if let Some((rid, rname)) = place_root_named(self, a) {
+                        let copy_ty = self.lookup(&rname).map(|b| ty_is_copy(self.prog, &b.ty)).unwrap_or(false);
                         if let Some(vb) = self.lookup_mut(&rname) {
-                            if !vb.is_ref {
+                            if !vb.is_ref && !copy_ty {
                                 vb.moved = true;
                                 vb.moved_into = canonical
                                     .as_ref()

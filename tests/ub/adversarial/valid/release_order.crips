@@ -1,0 +1,39 @@
+(set AdvReleaseOrder
+  (export main)
+
+  (blueprint Resource
+    (id Int))
+
+  (implement Release Resource
+    (cane release ((self (edit Resource))) -> ()
+      (println (format "release ~a" (get self id)))))
+
+  (blueprint Pair
+    (left Resource)
+    (right Resource))
+
+  (cane consume ((r (take Resource))) -> ()
+    (println (format "consume ~a" (get r id)))
+    ())
+
+  (test "Release order is deterministic"
+    (do
+      (let first (Resource 1))
+      (let second (Resource 2))
+      (let third (Resource 3))
+      ())
+    (consume (Resource 4))
+    (var old (Resource 5))
+    (put! old (Resource 6))
+    (let pair (Pair (Resource 7) (Resource 8)))
+    ())
+
+  (cane main () -> ()
+    (do
+      (let a (Resource 10))
+      (let b (Resource 11))
+      ())
+    (var r (Resource 12))
+    (put! r (Resource 13))
+    (let pair (Pair (Resource 14) (Resource 15)))
+    (println "done")))

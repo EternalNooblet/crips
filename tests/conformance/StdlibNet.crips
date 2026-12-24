@@ -1,0 +1,64 @@
+(set ConformanceStdlibNet
+  (use Net (UrlParts QueryParam Header
+            url-encode url-decode parse-url
+            parse-query build-query get-query
+            parse-headers build-headers header-value build-http-request))
+
+  (test "net url encode and decode"
+    (assert (== (url-encode "a b/c?x=1&y=2") "a%20b%2Fc%3Fx%3D1%26y%3D2"))
+    (assert (== (url-encode "Az09-_.~") "Az09-_.~"))
+    (assert (== (url-encode "é") "%C3%A9"))
+    (assert (== (match (url-decode "a%20b%2Fc") ((Ok s) s) ((Err _) "ERR")) "a b/c"))
+    (assert (== (match (url-decode "a+b") ((Ok s) s) ((Err _) "ERR")) "a+b"))
+    (assert (is-err (url-decode "bad%2")))
+    (assert (is-err (url-decode "%GG")))
+    (assert (is-err (url-decode "%C3%A9"))))
+
+  (test "net parse url"
+    (let u (parse-url "https://example.com:8080/a/b?x=1#frag"))
+    (assert (== (get u scheme) "https"))
+    (assert (== (get u host) "example.com"))
+    (assert (== (get u port) 8080))
+    (assert (== (get u path) "/a/b"))
+    (assert (== (get u query) "x=1"))
+    (assert (== (get u fragment) "frag"))
+    (let v (parse-url "/just/path?q=ok"))
+    (assert (== (get v scheme) ""))
+    (assert (== (get v host) ""))
+    (assert (== (get v port) 0))
+    (assert (== (get v path) "/just/path"))
+    (assert (== (get v query) "q=ok"))
+    (assert (== (get v fragment) "")))
+
+  (test "net query parsing and building"
+    (let ps (parse-query "?a=1&b=hello+world&flag"))
+    (assert (== (len ps) 3))
+    (assert (== (get (at ps 0) key) "a"))
+    (assert (== (get (at ps 0) value) "1"))
+    (assert (== (get (at ps 1) key) "b"))
+    (assert (== (get (at ps 1) value) "hello world"))
+    (assert (== (get (at ps 2) key) "flag"))
+    (assert (== (get (at ps 2) value) ""))
+    (assert (== (build-query (list (QueryParam "a" "1") (QueryParam "b" "x y")))
+               "a=1&b=x%20y"))
+    (assert (== (build-query (list)) ""))
+    (assert (== (match (get-query "?a=1&b=2" "b") ((Some v) v) ((None) "ERR")) "2"))
+    (assert (is-none (get-query "?a=1" "z"))))
+
+  (test "net headers and http request building"
+    (let hs (parse-headers "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Test: yes\r\n"))
+    (assert (== (len hs) 2))
+    (assert (== (get (at hs 0) name) "Content-Type"))
+    (assert (== (get (at hs 0) value) "text/plain"))
+    (assert (== (get (at hs 1) name) "X-Test"))
+    (assert (== (get (at hs 1) value) "yes"))
+    (let built (build-headers hs))
+    (assert (== built "Content-Type: text/plain\r\nX-Test: yes\r\n"))
+    (assert (== (build-headers (list)) ""))
+    (assert (== (match (header-value hs "content-type") ((Some v) v) ((None) "ERR")) "text/plain"))
+    (assert (is-none (header-value hs "missing")))
+    (let raw (build-http-request "GET" "/x" hs "body"))
+    (assert (text-starts-with raw "GET /x HTTP/1.1\r\n"))
+    (assert (text-contains raw "Host: localhost\r\n"))
+    (assert (text-contains raw "Content-Type: text/plain\r\n"))
+    (assert (text-ends-with raw "\r\nbody"))))

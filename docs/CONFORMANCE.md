@@ -27,12 +27,12 @@ compile-fail expectation is not met.
 Current result:
 
 ```
-conformance: 16/16 files ok, 60 tests passed, 0 failed
-compile-fail: 11/11 cases passed
-TOTAL: 71 passed, 0 failed
+conformance: 35/35 files ok, 127 tests passed, 0 failed
+compile-fail: 13/13 cases passed
+TOTAL: 140 passed, 0 failed
 ```
 
-Additional checks: `./tests/sanitize.sh` (ASan + UBSan, leak detection disabled because leaks are safe) and `bash selfhost/build.sh` (self-hosted compiler stage2/stage3 fixed point, byte-identical C output).
+Additional checks: `./tests/sanitize.sh` (ASan + UBSan + leak detection), `./tests/run_native_tests.sh` (11 native semantic fixtures, all leak-checked including `LeakFree.crips`, `TextClosureLeak.crips`, `ConcurrencyNet.crips`, `SmartPointersNative.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`), `bash tests/direct_llvm_test.sh`, `bash tests/ub/run_ub_audit.sh`, `bash tests/fuzz/run_fuzz.sh`, `bash tests/fuzz/run_ffi_fuzz.sh`, `bash tests/learnability/run_learnability.sh`, `node tests/lsp_smoke.mjs`, `bash tests/registry_test.sh`, `bash tests/registry_http_test.sh`, `bash tests/registry_https_test.sh`, `bash tests/registry_auth_test.sh`, and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
 
 ## Positive coverage
 
@@ -52,8 +52,28 @@ Additional checks: `./tests/sanitize.sh` (ASan + UBSan, leak detection disabled 
 | `tests/conformance/Stdlib.crips` | 3 | `lib/Math.crips`, `lib/TextUtil.crips`, `lib/Json.crips` via `use` |
 | `tests/conformance/StdlibExtra.crips` | 6 | `Result`, `Csv`, `Path`, `Collections`, `Random`, `Http` sets |
 | `tests/conformance/ReaderTests.crips` | 3 | In-language reader: `tokenize`, `parse-all`, `render` (`lib/Reader.crips`) |
+| `tests/conformance/DropCopy.crips` | 7 | `Release` order/fields/choices/`put!`/moves, `Copy` blueprint use-after-take, `Copy` view params |
+| `tests/conformance/AnyGeneric.crips` | 3 | Dynamic dispatch of concrete + generic impls, edit-through-`any` writeback/frozen copy, first-class generic canes |
+| `tests/conformance/StdlibIter.crips` | 3 | `Iter` map/filter/fold/sum/zip/find/any/all/take/drop/flat-map |
+| `tests/conformance/StdlibJsonParse.crips` | 4 | `JsonParse` recursive parser/serializer/error handling |
+| `tests/conformance/StdlibUnicode.crips` | 3 | `Unicode` UTF-8/char helpers |
+| `tests/conformance/StdlibIo.crips` | 4 | `Io` line/file/Outcome helpers |
+| `tests/conformance/StdlibNet.crips` | 4 | `Net` URL/query/header helpers |
+| `tests/conformance/StdlibSql.crips` | 2 | `Sql` escaping/query builders |
+| `tests/conformance/StdlibCollectionsExtra.crips` | 3 | `CollectionsExtra` sort/dedup/set/map/deque helpers |
+| `tests/conformance/StdlibBitset.crips` | 2 | `Bitset` bit operations over list words |
+| `tests/conformance/StdlibEncoding.crips` | 3 | `Encoding` base64/hex/URL percent encode/decode |
+| `tests/conformance/StdlibGraph.crips` | 4 | `Graph` adjacency graph/BFS/DFS/topology helpers |
+| `tests/conformance/StdlibHash.crips` | 2 | `Hash` FNV/checksum hash-map helpers |
+| `tests/conformance/StdlibMatrix.crips` | 4 | `Matrix` add/multiply/transpose/determinant helpers |
+| `tests/conformance/StdlibQueue.crips` | 3 | `Queue` FIFO/deque/stack helpers |
+| `tests/conformance/ConcurrencyInterp.crips` | 4 | `Concurrency` mutex/rwlock/atomics/cancellation/channels in interpreter |
+| `tests/conformance/SmartPointersTests.crips` | 5 | `SmartPointers` Cell/RefCell/Rc/Arc/Weak/Arena primitives, weak upgrade/liveness, borrow/use-after-drop behavior |
+| `tests/conformance/AllocatorTests.crips` | 1 | `Allocator` contract with `BumpArena` implementation over arena primitives |
+| `tests/conformance/AsyncIOTests.crips` | 6 | `Async` file job starts/results, polling/await/error accessors, invalid handles, cancellation/timeouts, job release/stale-handle and slot reuse |
 
-Total: 58 tests across 15 test-bearing sets, plus the helper set `Helper.crips` (18 sets total).
+Total: 35 conformance files (127 tests) plus 13 compile-fail cases (140 checks).
+Negative cases now also cover `release_copy_conflict` and `copy_noncopy_field`.
 Examples are verified natively (and via interpreter where useful):
 
 ```sh
@@ -81,16 +101,49 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `task_non_transfer` | `cannot be moved into a spawned task because its type is not Transfer` |
 | `task_non_share` | `is not Share and cannot be viewed from a spawned task` |
 | `unsafe_requires_block` | `requires an unsafe block` |
+| `release_copy_conflict` | `implements Release and cannot also be Copy` |
+| `copy_noncopy_field` | `has a non-Copy field` |
+
+## Native semantic fixtures (`tests/run_native_tests.sh`)
+
+| File | Coverage |
+|---|---|
+| `tests/native/AnyGeneric.crips` | Generic + concrete dynamic dispatch, edit-through-`any` writeback, immutable copy, first-class generic canes |
+| `tests/native/DropRelease.crips` | `Release` order across scopes, fields, choices, `take`, returns, `put!` |
+| `tests/native/AutoJoin.crips` | Structured task scope auto-joins un-awaited tasks; `await` still returns result |
+| `tests/native/CopyValue.crips` | `Copy` blueprint value semantics across `take` and default view params |
+| `tests/native/LeakFree.crips` | List/List-of-List/Bytes/Box/record fields/Release under ASan with leak detection enabled |
+| `tests/native/TextClosureLeak.crips` | Text allocation cleanup, closures capturing Text/List, nested format/concat, source guard preservation |
+| `tests/native/ConcurrencyNet.crips` | Mutex/rwlock primitives, concurrent atomic increments, int/text channels, cancellation token, loopback TCP echo |
+| `tests/native/SmartPointersNative.crips` | Cell/RefCell/Rc/Arena native primitives and interpreter/native parity |
+| `tests/native/AllocatorNative.crips` | `Allocator` contract and `BumpArena` arena primitives in native builds |
+| `tests/native/WorkStealing.crips` | Nested stackful work-stealing spawn/await/join with worker help (checked with `CRIPS_WORKERS=1/2`) |
+| `tests/native/AsyncIOCompletes.crips` | Async text file read/write jobs, missing-file errors, concurrent file tasks, loopback async TCP echo, UDP loopback send/recv, DNS localhost/timeout, start/await timeout, cancellation, 1000-cycle job release/slot-reuse stress, 6 concurrent file/TCP jobs with dynamic I/O pool growth, and `CRIPS_WORKERS=1` helping (checked workers=1/2, `CRIPS_IO_WORKERS=1/2/6/8`, and leak-sanitized) |
 
 ## Known gaps / native caveats
 
 - Dynamic dispatch (`(any Contract)`) and pthread `spawn`/`await` work in the native backend for
-  concrete implementations; dynamic dispatch boxes a concrete value on coercion (view-style methods
-  work; edit-through-Any does not write back). Generic impls are not dynamically dispatched.
-- Structured task scope does not auto-join un-awaited tasks yet.
-- No automatic deterministic drop/`Release` freeing exists yet; memory leaks are safe per plan.
-  ASan/UBSan with leak detection disabled passes (`tests/sanitize.sh`).
+  concrete and generic implementations. Edit-through-`any` writes back to direct mutable places;
+  escaped handles clear their writeback origin and use copy semantics. Immutable origins receive a
+  defensive copy.
+- Structured task scopes auto-join un-awaited tasks at scope exit via cleanup; task handles share a
+  runtime core so copies/await/auto-join observe one task.
+- Deterministic `Release` lowering and List/Bytes/Box cleanup are emitted by the native backend and
+  mirrored by the interpreter for observable `Release` effects. An allocation registry reclaims
+  remaining Text/temporary allocations and closure environments (with capture destructors) at
+  runtime cleanup; all native fixtures and examples pass ASan/UBSan with leak detection enabled.
+- `lib/Concurrency.crips` wraps runtime mutex/rwlock/atomic/cancellation/channel/TCP primitives via
+  `unsafe` FFI; `lib/SmartPointers.crips` wraps Cell/RefCell/Rc/Arc/Arena runtime primitives;
+  `lib/Allocator.crips` adds the `Allocator` contract and `BumpArena`; `lib/Async.crips` adds
+  async file/TCP job handles over a lazy I/O helper pool with worker-await helping. Tasks run on a
+  stackful work-stealing worker pool; `tests/native/ConcurrencyNet.crips`, `WorkStealing.crips` and
+  `AsyncIOCompletes.crips` verify threads, atomics, channels, loopback TCP/UDP, nested spawn/await/join,
+  async file/TCP/UDP/DNS completions, generation-tagged release/slot reuse, cancellation/timeouts,
+  dynamic pool growth and worker help. The interpreter emulates async file jobs with deterministic
+  cancellation/timeout/release behavior and rejects async UDP/DNS/TCP as native-only.
+- `Copy` blueprints require all fields Copy and cannot also implement `Release`; `Release` must be
+  infallible `((self (edit Self))) -> ()`.
 - FFI externs use asm-aliased declarations so symbols like `abs` do not clash with libc headers;
   callers must still choose ABI-compatible types (e.g., `I32` for libc `abs`).
-- Native backend emits C11 + clang/LLVM rather than textual LLVM IR; full compiler is Rust, reader
-  bootstrap is in crips (`lib/Reader.crips`).
+- Native backend emits C11 + clang/LLVM rather than textual LLVM IR; full-feature compiler is Rust,
+  with advanced self-hosting still expanding beyond the core bootstrap compiler (`selfhost/`).

@@ -1,0 +1,4 @@
+(set BadName
+  (export main)
+  (cane main () -> ()
+    (println missing-variable)))

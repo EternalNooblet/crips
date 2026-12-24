@@ -1,0 +1,76 @@
+(set ClosureViewDemo
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint Holder
+    (f (Cane () -> Point)))
+
+  (blueprint ClosureHolder
+    (f (Cane ((view Point)) -> Point)))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane mutate ((p (edit Point))) -> Int
+    (do
+      (put! p x (+ (get p x) 10))
+      (get p x)))
+
+  (cane capture-param ((pt (view Point))) -> (view Point)
+    (let f (cane () -> (view Point) pt))
+    (f))
+
+  (cane capture-alias ((p (view Point))) -> (view Point)
+    (let v (view-of p))
+    (let f (cane () -> (view Point) v))
+    (f))
+
+  (cane own-param ((p (view Point))) -> (view Point)
+    (let f (cane ((x (view Point))) -> (view Point) x))
+    (f p))
+
+  (cane record-param ((p (view Point))) -> (view Point)
+    (let h (ClosureHolder (cane ((x (view Point))) -> (view Point) x)))
+    (let f (get h f))
+    (f p))
+
+  (cane through-holder ((h (view ClosureHolder)) (p (view Point))) -> (view Point)
+    (let f (get h f))
+    (f p))
+
+  (cane list-param ((p (view Point))) -> (view Point)
+    (let fs (list (cane ((x (view Point))) -> (view Point) x)))
+    (let f (at fs 0))
+    (f p))
+
+  (cane nll-after-last-use ((c Bool)) -> Int
+    (var p (Point 1 2))
+    (let v (view-of p))
+    (let f (cane () -> (view Point) v))
+    (let before (get (f) x))
+    (let after (mutate p))
+    (+ before after))
+
+  (cane stored-closure-nll ((c Bool)) -> Int
+    (var p (Point 3 4))
+    (let v (view-of p))
+    (let h (Holder (cane () -> (view Point) v)))
+    (let f (get h f))
+    (let before (get (f) x))
+    (let after (mutate p))
+    (+ before after))
+
+  (cane main () -> ()
+    (let p (Point 5 6))
+    (println (format "capture=~a" (get (capture-param p) x)))
+    (println (format "alias=~a" (get (capture-alias p) x)))
+    (println (format "own=~a" (get (own-param p) x)))
+    (println (format "record=~a" (get (record-param p) x)))
+    (let ch (ClosureHolder (cane ((x (view Point))) -> (view Point) x)))
+    (println (format "holder=~a" (get (through-holder ch p) x)))
+    (println (format "list=~a" (get (list-param p) x)))
+    (println (format "nll=~a,~a" (nll-after-last-use true) (nll-after-last-use false)))
+    (println (format "stored=~a,~a" (stored-closure-nll true) (stored-closure-nll false)))))

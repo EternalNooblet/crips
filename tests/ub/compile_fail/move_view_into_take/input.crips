@@ -1,0 +1,10 @@
+(set UbCfMoveView
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane consume ((p (take Point))) -> Int
+    (get p x))
+
+  (cane bad ((p (view Point))) -> Int
+    (consume p)))

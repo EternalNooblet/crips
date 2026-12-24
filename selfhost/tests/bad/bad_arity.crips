@@ -1,0 +1,5 @@
+(set BadArity
+  (export main)
+  (cane one ((x Int)) -> Int x)
+  (cane main () -> ()
+    (println (int->text (one 1 2)))))

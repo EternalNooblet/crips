@@ -1,0 +1,126 @@
+(set SmartPointers
+  (export CellInt RefCellInt RcInt ArcInt WeakInt ArenaInt
+          cell-new cell-get cell-set!
+          refcell-new refcell-get refcell-set!
+          refcell-borrow-read! refcell-borrow-write!
+          refcell-release-read! refcell-release-write!
+          rc-new rc-clone rc-get rc-strong-count rc-drop!
+          arc-new arc-clone arc-get arc-strong-count arc-drop!
+          weak-downgrade-rc weak-downgrade-arc weak-upgrade-rc weak-upgrade-arc
+          weak-upgrade-int weak-count weak-live? weak-drop!
+          arena-new arena-push! arena-get arena-set! arena-len arena-clear!)
+
+  (blueprint CellInt (handle Int))
+  (blueprint RefCellInt (handle Int))
+  (blueprint RcInt (handle Int))
+  (blueprint ArcInt (handle Int))
+  (blueprint WeakInt (handle Int))
+  (blueprint ArenaInt (handle Int))
+
+  (implement Copy CellInt)
+  (implement Copy RefCellInt)
+  (implement Copy RcInt)
+  (implement Copy ArcInt)
+  (implement Copy WeakInt)
+  (implement Copy ArenaInt)
+
+  (extern "c" crips_cell_new ((v Int)) -> Int)
+  (extern "c" crips_cell_get ((h Int)) -> Int)
+  (extern "c" crips_cell_set ((h Int) (v Int)) -> Bool)
+  (extern "c" crips_refcell_new ((v Int)) -> Int)
+  (extern "c" crips_refcell_get ((h Int)) -> Int)
+  (extern "c" crips_refcell_set ((h Int) (v Int)) -> Bool)
+  (extern "c" crips_refcell_borrow_read ((h Int)) -> Bool)
+  (extern "c" crips_refcell_borrow_write ((h Int)) -> Bool)
+  (extern "c" crips_refcell_release_read ((h Int)) -> Bool)
+  (extern "c" crips_refcell_release_write ((h Int)) -> Bool)
+  (extern "c" crips_shared_i64_new ((v Int)) -> Int)
+  (extern "c" crips_shared_i64_clone ((h Int)) -> Int)
+  (extern "c" crips_shared_i64_get ((h Int)) -> Int)
+  (extern "c" crips_shared_i64_strong ((h Int)) -> Int)
+  (extern "c" crips_shared_i64_drop ((h Int)) -> Bool)
+  (extern "c" crips_shared_i64_downgrade ((h Int)) -> Int)
+  (extern "c" crips_shared_i64_upgrade ((h Int)) -> Int)
+  (extern "c" crips_shared_i64_weak_count ((h Int)) -> Int)
+  (extern "c" crips_shared_i64_weak_drop ((h Int)) -> Bool)
+  (extern "c" crips_arena_new () -> Int)
+  (extern "c" crips_arena_push ((h Int) (v Int)) -> Int)
+  (extern "c" crips_arena_get ((h Int) (idx Int)) -> Int)
+  (extern "c" crips_arena_set ((h Int) (idx Int) (v Int)) -> Bool)
+  (extern "c" crips_arena_len ((h Int)) -> Int)
+  (extern "c" crips_arena_clear ((h Int)) -> Bool)
+
+  (cane cell-new ((v Int)) -> CellInt
+    (CellInt (unsafe (crips_cell_new v))))
+  (cane cell-get ((c (view CellInt))) -> Int
+    (unsafe (crips_cell_get (get c handle))))
+  (cane cell-set! ((c (view CellInt)) (v Int)) -> Bool
+    (unsafe (crips_cell_set (get c handle) v)))
+
+  (cane refcell-new ((v Int)) -> RefCellInt
+    (RefCellInt (unsafe (crips_refcell_new v))))
+  (cane refcell-get ((c (view RefCellInt))) -> Int
+    (unsafe (crips_refcell_get (get c handle))))
+  (cane refcell-set! ((c (view RefCellInt)) (v Int)) -> Bool
+    (unsafe (crips_refcell_set (get c handle) v)))
+  (cane refcell-borrow-read! ((c (view RefCellInt))) -> Bool
+    (unsafe (crips_refcell_borrow_read (get c handle))))
+  (cane refcell-borrow-write! ((c (view RefCellInt))) -> Bool
+    (unsafe (crips_refcell_borrow_write (get c handle))))
+  (cane refcell-release-read! ((c (view RefCellInt))) -> Bool
+    (unsafe (crips_refcell_release_read (get c handle))))
+  (cane refcell-release-write! ((c (view RefCellInt))) -> Bool
+    (unsafe (crips_refcell_release_write (get c handle))))
+
+  (cane rc-new ((v Int)) -> RcInt
+    (RcInt (unsafe (crips_shared_i64_new v))))
+  (cane rc-clone ((r (view RcInt))) -> RcInt
+    (RcInt (unsafe (crips_shared_i64_clone (get r handle)))))
+  (cane rc-get ((r (view RcInt))) -> Int
+    (unsafe (crips_shared_i64_get (get r handle))))
+  (cane rc-strong-count ((r (view RcInt))) -> Int
+    (unsafe (crips_shared_i64_strong (get r handle))))
+  (cane rc-drop! ((r (view RcInt))) -> Bool
+    (unsafe (crips_shared_i64_drop (get r handle))))
+
+  (cane arc-new ((v Int)) -> ArcInt
+    (ArcInt (unsafe (crips_shared_i64_new v))))
+  (cane arc-clone ((a (view ArcInt))) -> ArcInt
+    (ArcInt (unsafe (crips_shared_i64_clone (get a handle)))))
+  (cane arc-get ((a (view ArcInt))) -> Int
+    (unsafe (crips_shared_i64_get (get a handle))))
+  (cane arc-strong-count ((a (view ArcInt))) -> Int
+    (unsafe (crips_shared_i64_strong (get a handle))))
+  (cane arc-drop! ((a (view ArcInt))) -> Bool
+    (unsafe (crips_shared_i64_drop (get a handle))))
+
+  (cane weak-downgrade-rc ((r (view RcInt))) -> WeakInt
+    (WeakInt (unsafe (crips_shared_i64_downgrade (get r handle)))))
+  (cane weak-downgrade-arc ((a (view ArcInt))) -> WeakInt
+    (WeakInt (unsafe (crips_shared_i64_downgrade (get a handle)))))
+  (cane weak-upgrade-rc ((w (view WeakInt))) -> RcInt
+    (RcInt (unsafe (crips_shared_i64_upgrade (get w handle)))))
+  (cane weak-upgrade-arc ((w (view WeakInt))) -> ArcInt
+    (ArcInt (unsafe (crips_shared_i64_upgrade (get w handle)))))
+  (cane weak-upgrade-int ((w (view WeakInt))) -> Int
+    (unsafe (crips_shared_i64_upgrade (get w handle))))
+  (cane weak-count ((w (view WeakInt))) -> Int
+    (unsafe (crips_shared_i64_weak_count (get w handle))))
+  (cane weak-live? ((w (view WeakInt))) -> Bool
+    (and (> (unsafe (crips_shared_i64_strong (get w handle))) 0)
+         (> (weak-count w) 0)))
+  (cane weak-drop! ((w (view WeakInt))) -> Bool
+    (unsafe (crips_shared_i64_weak_drop (get w handle))))
+
+  (cane arena-new () -> ArenaInt
+    (ArenaInt (unsafe (crips_arena_new))))
+  (cane arena-push! ((a (view ArenaInt)) (v Int)) -> Int
+    (unsafe (crips_arena_push (get a handle) v)))
+  (cane arena-get ((a (view ArenaInt)) (idx Int)) -> Int
+    (unsafe (crips_arena_get (get a handle) idx)))
+  (cane arena-set! ((a (view ArenaInt)) (idx Int) (v Int)) -> Bool
+    (unsafe (crips_arena_set (get a handle) idx v)))
+  (cane arena-len ((a (view ArenaInt))) -> Int
+    (unsafe (crips_arena_len (get a handle))))
+  (cane arena-clear! ((a (view ArenaInt))) -> Bool
+    (unsafe (crips_arena_clear (get a handle)))))

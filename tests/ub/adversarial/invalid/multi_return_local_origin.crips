@@ -1,0 +1,11 @@
+(set AdvInvalidMultiOrigin
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane pick-bad ((a (view Point)) (flag Bool)) -> (view Point)
+    (if flag
+        a
+        (do
+          (let local (Point 9 9))
+          (return local)))))

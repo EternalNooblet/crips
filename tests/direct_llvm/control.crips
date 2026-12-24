@@ -1,0 +1,31 @@
+(set DirectLLVMControl
+  (export main)
+
+  (cane sign ((x Int)) -> Int
+    (if (< x 0) -1 (if (== x 0) 0 1)))
+
+  (cane abs2 ((x Int)) -> Int
+    (if (< x 0) (- 0 x) x))
+
+  (cane countdown ((n Int)) -> Int
+    (var i n)
+    (var c 0)
+    (loop
+      (if (<= i 0)
+          (break c)
+          ())
+      (put! c (+ c 1))
+      (put! i (- i 1))))
+
+  (cane main () -> ()
+    (assert (== (sign -5) -1))
+    (assert (== (sign 0) 0))
+    (assert (== (sign 9) 1))
+    (assert (== (abs2 -7) 7))
+    (assert (== (abs -7) 7))
+    (assert (== (min 4 9) 4))
+    (assert (== (max 4 9) 9))
+    (assert (and true (not false)))
+    (assert (or false (== (countdown 5) 5)))
+    (println (int->text (countdown 5)))
+    (println "control-ok")))

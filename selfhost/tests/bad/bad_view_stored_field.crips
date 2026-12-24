@@ -1,0 +1,24 @@
+(set BadViewStoredField
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint Box
+    (p Point))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane mutate ((p (edit Point))) -> Int
+    (do
+      (put! p x 99)
+      (get p x)))
+
+  (cane main () -> ()
+    (var p (Point 1 2))
+    (let b (Box (view-of p)))
+    (let v (get b p))
+    (mutate p)
+    (println (format "v=~a" (get v x)))))

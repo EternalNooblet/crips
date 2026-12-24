@@ -1,0 +1,334 @@
+(set Async
+  (use Concurrency (TcpListener TcpStream))
+
+  (export AsyncJob UdpSocket
+          read-text-start write-text-start
+          read-text-start-timeout write-text-start-timeout
+          tcp-connect-start tcp-accept-start tcp-send-start tcp-recv-start
+          tcp-connect-start-timeout tcp-accept-start-timeout
+          tcp-send-start-timeout tcp-recv-start-timeout
+          job-status job-done? job-try-await job-await job-await-timeout
+          job-cancel! job-cancel job-release! job-release job-error
+          job-result-text job-result-stream
+          read-text-async write-text-async
+          read-text-async-timeout write-text-async-timeout
+          tcp-connect-async tcp-accept-async tcp-send-async tcp-recv-async
+          tcp-connect-async-timeout tcp-accept-async-timeout
+          tcp-send-async-timeout tcp-recv-async-timeout
+          udp-bind udp-local-port udp-local-addr udp-close!
+          udp-send-start udp-send-start-timeout
+          udp-recv-start udp-recv-start-timeout
+          udp-send-async udp-send-async-timeout
+          udp-recv-async udp-recv-async-timeout
+          dns-resolve-start dns-resolve-start-timeout
+          dns-resolve dns-resolve-timeout)
+
+  (blueprint AsyncJob (handle Int))
+  (implement Copy AsyncJob)
+  (blueprint UdpSocket (handle Int))
+  (implement Copy UdpSocket)
+
+  (extern "c" crips_async_read_file ((path Text)) -> Int)
+  (extern "c" crips_async_write_file ((path Text) (content Text)) -> Int)
+  (extern "c" crips_async_read_file_timeout ((path Text) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_write_file_timeout ((path Text) (content Text) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_tcp_connect ((host Text) (port Int)) -> Int)
+  (extern "c" crips_async_tcp_accept ((listener Int)) -> Int)
+  (extern "c" crips_async_tcp_send ((stream Int) (data Text)) -> Int)
+  (extern "c" crips_async_tcp_recv ((stream Int) (max-bytes Int)) -> Int)
+  (extern "c" crips_async_tcp_connect_timeout ((host Text) (port Int) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_tcp_accept_timeout ((listener Int) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_tcp_send_timeout ((stream Int) (data Text) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_tcp_recv_timeout ((stream Int) (max-bytes Int) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_await ((handle Int)) -> Int)
+  (extern "c" crips_async_await_timeout ((handle Int) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_try_await ((handle Int)) -> Int)
+  (extern "c" crips_async_status ((handle Int)) -> Int)
+  (extern "c" crips_async_is_done ((handle Int)) -> Bool)
+  (extern "c" crips_async_cancel ((handle Int)) -> Bool)
+  (extern "c" crips_async_error ((handle Int)) -> Text)
+  (extern "c" crips_async_result_text ((handle Int)) -> Text)
+  (extern "c" crips_async_take_fd ((handle Int)) -> Int)
+  (extern "c" crips_async_release ((handle Int)) -> Bool)
+  (extern "c" crips_async_udp_bind ((port Int)) -> Int)
+  (extern "c" crips_async_udp_local_port ((handle Int)) -> Int)
+  (extern "c" crips_async_udp_local_addr ((handle Int)) -> Text)
+  (extern "c" crips_async_udp_close ((handle Int)) -> Bool)
+  (extern "c" crips_async_udp_send_to ((handle Int) (host Text) (port Int) (data Text)) -> Int)
+  (extern "c" crips_async_udp_send_to_timeout ((handle Int) (host Text) (port Int) (data Text) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_udp_recv_from ((handle Int) (max-bytes Int)) -> Int)
+  (extern "c" crips_async_udp_recv_from_timeout ((handle Int) (max-bytes Int) (timeout-ms Int)) -> Int)
+  (extern "c" crips_async_dns_resolve ((host Text)) -> Int)
+  (extern "c" crips_async_dns_resolve_timeout ((host Text) (timeout-ms Int)) -> Int)
+
+  (cane read-text-start ((path (view Text))) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_read_file path))))
+
+  (cane write-text-start ((path (view Text)) (content (view Text))) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_write_file path content))))
+
+  (cane tcp-connect-start ((host (view Text)) (port Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_connect host port))))
+
+  (cane tcp-accept-start ((l (view TcpListener))) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_accept (get l handle)))))
+
+  (cane tcp-send-start ((s (view TcpStream)) (data (view Text))) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_send (get s handle) data))))
+
+  (cane tcp-recv-start ((s (view TcpStream)) (max-bytes Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_recv (get s handle) max-bytes))))
+
+  (cane read-text-start-timeout ((path (view Text)) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_read_file_timeout path timeout-ms))))
+
+  (cane write-text-start-timeout ((path (view Text)) (content (view Text)) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_write_file_timeout path content timeout-ms))))
+
+  (cane tcp-connect-start-timeout ((host (view Text)) (port Int) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_connect_timeout host port timeout-ms))))
+
+  (cane tcp-accept-start-timeout ((l (view TcpListener)) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_accept_timeout (get l handle) timeout-ms))))
+
+  (cane tcp-send-start-timeout ((s (view TcpStream)) (data (view Text)) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_send_timeout (get s handle) data timeout-ms))))
+
+  (cane tcp-recv-start-timeout ((s (view TcpStream)) (max-bytes Int) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_tcp_recv_timeout (get s handle) max-bytes timeout-ms))))
+
+  (cane job-status ((j (view AsyncJob))) -> Int
+    (unsafe (crips_async_status (get j handle))))
+
+  (cane job-done? ((j (view AsyncJob))) -> Bool
+    (unsafe (crips_async_is_done (get j handle))))
+
+  (cane job-error ((j (view AsyncJob))) -> Text
+    (unsafe (crips_async_error (get j handle))))
+
+  (cane job-await ((j (view AsyncJob))) -> (Outcome () Problem)
+    (let rc (unsafe (crips_async_await (get j handle))))
+    (if (== rc 0)
+        (Ok ())
+        (if (== rc -1)
+            (Err (problem "invalid async job handle"))
+            (Err (problem (unsafe (crips_async_error (get j handle))))))))
+
+  (cane job-await-timeout ((j (view AsyncJob)) (timeout-ms Int)) -> (Outcome () Problem)
+    (let rc (unsafe (crips_async_await_timeout (get j handle) timeout-ms)))
+    (if (== rc 0)
+        (Ok ())
+        (if (== rc -1)
+            (Err (problem "invalid async job handle"))
+            (Err (problem (unsafe (crips_async_error (get j handle))))))))
+
+  (cane job-cancel! ((j (view AsyncJob))) -> Bool
+    (unsafe (crips_async_cancel (get j handle))))
+
+  (cane job-cancel ((j (view AsyncJob))) -> Bool
+    (job-cancel! j))
+
+  (cane job-release! ((j (view AsyncJob))) -> Bool
+    (unsafe (crips_async_release (get j handle))))
+
+  (cane job-release ((j (view AsyncJob))) -> Bool
+    (job-release! j))
+
+  (cane job-try-await ((j (view AsyncJob))) -> (Outcome Bool Problem)
+    (let rc (unsafe (crips_async_try_await (get j handle))))
+    (if (== rc 0)
+        (Ok false)
+        (if (== rc 1)
+            (Ok true)
+            (if (== rc -1)
+                (Err (problem "invalid async job handle"))
+                (Err (problem (unsafe (crips_async_error (get j handle)))))))))
+
+  (cane job-result-text ((j (view AsyncJob))) -> (Outcome Text Problem)
+    (let st (unsafe (crips_async_status (get j handle))))
+    (if (== st 1)
+        (Ok (unsafe (crips_async_result_text (get j handle))))
+        (if (== st 0)
+            (Err (problem "async job is still pending"))
+            (if (== st -1)
+                (Err (problem "invalid async job handle"))
+                (Err (problem (unsafe (crips_async_error (get j handle)))))))))
+
+  (cane job-result-stream ((j (view AsyncJob))) -> (Outcome TcpStream Problem)
+    (let st (unsafe (crips_async_status (get j handle))))
+    (if (== st 1)
+        (do
+          (let fd (unsafe (crips_async_take_fd (get j handle))))
+          (if (>= fd 0)
+              (Ok (TcpStream fd))
+              (Err (problem "async job did not produce a TCP stream"))))
+        (if (== st 0)
+            (Err (problem "async job is still pending"))
+            (if (== st -1)
+                (Err (problem "invalid async job handle"))
+                (Err (problem (unsafe (crips_async_error (get j handle)))))))))
+
+  (cane read-text-async ((path (view Text))) -> (Outcome Text Problem)
+    (let j (read-text-start path))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane write-text-async ((path (view Text)) (content (view Text))) -> (Outcome () Problem)
+    (let j (write-text-start path content))
+    (let out (job-await j))
+    (job-release! j)
+    out)
+
+  (cane tcp-connect-async ((host (view Text)) (port Int)) -> (Outcome TcpStream Problem)
+    (let j (tcp-connect-start host port))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-stream j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane tcp-accept-async ((l (view TcpListener))) -> (Outcome TcpStream Problem)
+    (let j (tcp-accept-start l))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-stream j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane tcp-send-async ((s (view TcpStream)) (data (view Text))) -> (Outcome () Problem)
+    (let j (tcp-send-start s data))
+    (let out (job-await j))
+    (job-release! j)
+    out)
+
+  (cane tcp-recv-async ((s (view TcpStream)) (max-bytes Int)) -> (Outcome Text Problem)
+    (let j (tcp-recv-start s max-bytes))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane read-text-async-timeout ((path (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
+    (let j (read-text-start-timeout path timeout-ms))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane write-text-async-timeout ((path (view Text)) (content (view Text)) (timeout-ms Int)) -> (Outcome () Problem)
+    (let j (write-text-start-timeout path content timeout-ms))
+    (let out (job-await j))
+    (job-release! j)
+    out)
+
+  (cane tcp-connect-async-timeout ((host (view Text)) (port Int) (timeout-ms Int)) -> (Outcome TcpStream Problem)
+    (let j (tcp-connect-start-timeout host port timeout-ms))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-stream j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane tcp-accept-async-timeout ((l (view TcpListener)) (timeout-ms Int)) -> (Outcome TcpStream Problem)
+    (let j (tcp-accept-start-timeout l timeout-ms))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-stream j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane tcp-send-async-timeout ((s (view TcpStream)) (data (view Text)) (timeout-ms Int)) -> (Outcome () Problem)
+    (let j (tcp-send-start-timeout s data timeout-ms))
+    (let out (job-await j))
+    (job-release! j)
+    out)
+
+  (cane tcp-recv-async-timeout ((s (view TcpStream)) (max-bytes Int) (timeout-ms Int)) -> (Outcome Text Problem)
+    (let j (tcp-recv-start-timeout s max-bytes timeout-ms))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane udp-bind ((port Int)) -> (Outcome UdpSocket Problem)
+    (let fd (unsafe (crips_async_udp_bind port)))
+    (if (>= fd 0)
+        (Ok (UdpSocket fd))
+        (Err (problem "cannot bind UDP socket"))))
+
+  (cane udp-local-port ((s (view UdpSocket))) -> Int
+    (unsafe (crips_async_udp_local_port (get s handle))))
+
+  (cane udp-local-addr ((s (view UdpSocket))) -> Text
+    (unsafe (crips_async_udp_local_addr (get s handle))))
+
+  (cane udp-close! ((s (view UdpSocket))) -> Bool
+    (unsafe (crips_async_udp_close (get s handle))))
+
+  (cane udp-send-start ((s (view UdpSocket)) (host (view Text)) (port Int) (data (view Text))) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_udp_send_to (get s handle) host port data))))
+
+  (cane udp-send-start-timeout ((s (view UdpSocket)) (host (view Text)) (port Int) (data (view Text)) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_udp_send_to_timeout (get s handle) host port data timeout-ms))))
+
+  (cane udp-recv-start ((s (view UdpSocket)) (max-bytes Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_udp_recv_from (get s handle) max-bytes))))
+
+  (cane udp-recv-start-timeout ((s (view UdpSocket)) (max-bytes Int) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_udp_recv_from_timeout (get s handle) max-bytes timeout-ms))))
+
+  (cane udp-send-async ((s (view UdpSocket)) (host (view Text)) (port Int) (data (view Text))) -> (Outcome () Problem)
+    (let j (udp-send-start s host port data))
+    (let out (job-await j))
+    (job-release! j)
+    out)
+
+  (cane udp-send-async-timeout ((s (view UdpSocket)) (host (view Text)) (port Int) (data (view Text)) (timeout-ms Int)) -> (Outcome () Problem)
+    (let j (udp-send-start-timeout s host port data timeout-ms))
+    (let out (job-await j))
+    (job-release! j)
+    out)
+
+  (cane udp-recv-async ((s (view UdpSocket)) (max-bytes Int)) -> (Outcome Text Problem)
+    (let j (udp-recv-start s max-bytes))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane udp-recv-async-timeout ((s (view UdpSocket)) (max-bytes Int) (timeout-ms Int)) -> (Outcome Text Problem)
+    (let j (udp-recv-start-timeout s max-bytes timeout-ms))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane dns-resolve-start ((host (view Text))) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_dns_resolve host))))
+
+  (cane dns-resolve-start-timeout ((host (view Text)) (timeout-ms Int)) -> AsyncJob
+    (AsyncJob (unsafe (crips_async_dns_resolve_timeout host timeout-ms))))
+
+  (cane dns-resolve ((host (view Text))) -> (Outcome Text Problem)
+    (let j (dns-resolve-start host))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out)
+
+  (cane dns-resolve-timeout ((host (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
+    (let j (dns-resolve-start-timeout host timeout-ms))
+    (let out (match (job-await j)
+      ((Ok _) (job-result-text j))
+      ((Err e) (Err e))))
+    (job-release! j)
+    out))

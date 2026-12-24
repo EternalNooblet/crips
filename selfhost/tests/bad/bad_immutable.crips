@@ -1,0 +1,5 @@
+(set BadImmutable
+  (export main)
+  (cane main () -> ()
+    (let x 1)
+    (put! x 2)))

@@ -1,0 +1,54 @@
+(set MutableClosuresDemo
+  (export main)
+
+  (cane make-counter ((start Int)) -> (Cane () -> Int)
+    (do
+      (var n start)
+      (cane () -> Int
+        (do
+          (put! n (+ n 1))
+          n))))
+
+  (cane call-getter ((f (view (Cane () -> Int)))) -> Int
+    (f))
+
+  (cane main () -> ()
+    (var count 0)
+    (let next (cane () -> Int
+      (do
+        (put! count (+ count 1))
+        count)))
+    (println (format "next=~a,~a" (next) (next)))
+    (println (format "outer=~a" count))
+    (let inc (cane () -> Int
+      (do
+        (put! count (+ count 1))
+        count)))
+    (let peek (cane () -> Int count))
+    (println (format "shared=~a,~a,~a" (inc) (peek) count))
+    (let c1 (make-counter 10))
+    (let c2 (make-counter 100))
+    (println (format "returned=~a,~a,~a" (c1) (c1) (c2)))
+    (println (format "pass=~a" (call-getter c2)))
+    (let fs (list c1 c2))
+    (let f0 (at fs 0))
+    (let f1 (at fs 1))
+    (println (format "list=~a,~a" (f0) (f1)))
+    (let t (spawn (cane () -> Int (f1))))
+    (println (format "task=~a" (await t)))
+    (var tcount 5)
+    (let tt (spawn (cane () -> Int
+      (do
+        (put! tcount (+ tcount 1))
+        tcount))))
+    (println (format "taskmut=~a" (await tt)))
+    (println (format "taskouter=~a" tcount))
+    (var shared 10)
+    (let outer (cane () -> Int
+      (do
+        (let inner (cane () -> Int
+          (do
+            (put! shared (+ shared 1))
+            shared)))
+        (inner))))
+    (println (format "nested=~a,~a" (outer) shared))))

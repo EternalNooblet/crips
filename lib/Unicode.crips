@@ -1,0 +1,89 @@
+(set Unicode
+  (export char-count reverse-text codepoints codepoint-at codepoint-text
+          ascii-upper ascii-lower is-ascii-text is-ascii-code
+          is-digit-code is-alpha-code is-upper-code is-lower-code is-space-code)
+
+  ; ASCII scalar values 0..127 indexed by codepoint.
+  (cane ascii-table () -> Text
+    "\u{0}\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}\u{8}\u{9}\u{a}\u{b}\u{c}\u{d}\u{e}\u{f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f} !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u{7f}")
+
+  (cane char-count ((s (view Text))) -> Int
+    (text-len s))
+
+  (cane reverse-text ((s (view Text))) -> Text
+    (var out "")
+    (var i (- (text-len s) 1))
+    (while (>= i 0)
+      (put! out (text-concat out (text-slice s i (+ i 1))))
+      (put! i (- i 1)))
+    out)
+
+  (cane codepoints ((s (view Text))) -> (List Int)
+    (var out (list))
+    (var i 0)
+    (let n (text-len s))
+    (while (< i n)
+      (push! out (char-code (at s i)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane codepoint-at ((s (view Text)) (i Int)) -> (Outcome Int Problem)
+    (if (or (< i 0) (>= i (text-len s)))
+        (Err (problem "codepoint index out of range"))
+        (Ok (char-code (at s i)))))
+
+  (cane codepoint-text ((n Int)) -> (Outcome Text Problem)
+    (if (or (< n 0) (>= n 128))
+        (Err (problem "codepoint outside ASCII range" n))
+        (Ok (text-slice (ascii-table) n (+ n 1)))))
+
+  (cane ascii-upper ((s (view Text))) -> Text
+    (var out "")
+    (var i 0)
+    (let n (text-len s))
+    (while (< i n)
+      (let code (char-code (at s i)))
+      (if (and (>= code 97) (<= code 122))
+          (put! out (text-concat out (text-slice (ascii-table) (- code 32) (- code 31))))
+          (put! out (text-concat out (text-slice s i (+ i 1)))))
+      (put! i (+ i 1)))
+    out)
+
+  (cane ascii-lower ((s (view Text))) -> Text
+    (var out "")
+    (var i 0)
+    (let n (text-len s))
+    (while (< i n)
+      (let code (char-code (at s i)))
+      (if (and (>= code 65) (<= code 90))
+          (put! out (text-concat out (text-slice (ascii-table) (+ code 32) (+ code 33))))
+          (put! out (text-concat out (text-slice s i (+ i 1)))))
+      (put! i (+ i 1)))
+    out)
+
+  (cane is-ascii-text ((s (view Text))) -> Bool
+    (var ok true)
+    (var i 0)
+    (let n (text-len s))
+    (while (and (< i n) ok)
+      (if (>= (char-code (at s i)) 128) (put! ok false) ())
+      (put! i (+ i 1)))
+    ok)
+
+  (cane is-ascii-code ((n Int)) -> Bool
+    (and (>= n 0) (<= n 127)))
+
+  (cane is-digit-code ((n Int)) -> Bool
+    (and (>= n 48) (<= n 57)))
+
+  (cane is-upper-code ((n Int)) -> Bool
+    (and (>= n 65) (<= n 90)))
+
+  (cane is-lower-code ((n Int)) -> Bool
+    (and (>= n 97) (<= n 122)))
+
+  (cane is-alpha-code ((n Int)) -> Bool
+    (or (is-upper-code n) (is-lower-code n)))
+
+  (cane is-space-code ((n Int)) -> Bool
+    (or (== n 32) (and (>= n 9) (<= n 13)))))

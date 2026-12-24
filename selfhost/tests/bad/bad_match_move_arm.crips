@@ -1,0 +1,15 @@
+(set BadMatchMoveArm
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> ()
+    (var t (Token 1))
+    (match true
+      (true (consume t))
+      (false (get t id)))
+    (println (format "id=~a" (get t id)))))

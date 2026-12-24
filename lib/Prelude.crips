@@ -1,5 +1,10 @@
 (set Prelude
-  (export Outcome Problem Maybe Ordering is-ok is-err is-some is-none)
+  (export Outcome Problem Maybe Ordering Release Copy is-ok is-err is-some is-none)
+
+  (contract Release
+    (cane release ((self (edit Self))) -> ()))
+
+  (contract Copy)
 
   (blueprint Problem
     (code Text)

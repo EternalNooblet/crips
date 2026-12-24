@@ -1,0 +1,17 @@
+(set BadViewAliasReturn
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (cane view-of ((p (view Point))) -> (view Point)
+    p)
+
+  (cane make-view () -> (view Point)
+    (let p (Point 1 2))
+    (let v (view-of p))
+    v)
+
+  (cane main () -> ()
+    (println "bad")))

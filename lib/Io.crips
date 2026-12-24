@@ -1,0 +1,66 @@
+(set Io
+  (export read-text write-text read-text-panic write-text-panic
+          split-lines join-lines read-lines write-lines
+          arguments run-command)
+
+  (cane read-text ((path (view Text))) -> (Outcome Text Problem)
+    (match (read-file path)
+      ((Ok content) (Ok content))
+      ((Err err) (Err (with-context err "read-text")))))
+
+  (cane write-text ((path (view Text)) (content (view Text))) -> (Outcome () Problem)
+    (match (write-file path content)
+      ((Ok _) (Ok ()))
+      ((Err err) (Err (with-context err "write-text")))))
+
+  (cane read-text-panic ((path (view Text))) -> Text
+    (read-text! path))
+
+  (cane write-text-panic ((path (view Text)) (content (view Text))) -> Bool
+    (write-text! path content))
+
+  (cane split-lines ((src (view Text))) -> (List Text)
+    (if (empty? src)
+        (list)
+        (do
+          (let raw (text-split src "\n"))
+          (var out (list))
+          (var i 0)
+          (while (< i (len raw))
+            (var line (at raw i))
+            (if (and (not (empty? line)) (text-ends-with line "\r"))
+                (put! line (text-slice line 0 (- (text-len line) 1)))
+                ())
+            (if (and (== i (- (len raw) 1)) (empty? line))
+                ()
+                (push! out line))
+            (put! i (+ i 1)))
+          out)))
+
+  (cane join-lines ((lines (view (List Text)))) -> Text
+    (var out "")
+    (var i 0)
+    (while (< i (len lines))
+      (if (> i 0)
+          (put! out (text-concat out "\n"))
+          ())
+      (put! out (text-concat out (at lines i)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane read-lines ((path (view Text))) -> (Outcome (List Text) Problem)
+    (match (read-file path)
+      ((Ok content) (Ok (split-lines content)))
+      ((Err err) (Err (with-context err "read-lines")))))
+
+  (cane write-lines ((path (view Text)) (lines (view (List Text)))) -> (Outcome () Problem)
+    (let content (join-lines lines))
+    (match (write-file path content)
+      ((Ok _) (Ok ()))
+      ((Err err) (Err (with-context err "write-lines")))))
+
+  (cane arguments () -> (List Text)
+    (args))
+
+  (cane run-command ((cmd (view Text))) -> Int
+    (system cmd)))

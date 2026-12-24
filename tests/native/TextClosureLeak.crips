@@ -1,0 +1,31 @@
+(set NativeClosureTextLeak
+  (export main)
+
+  (blueprint Thing
+    (name Text)
+    (tags (List Text)))
+
+  (cane make-adder ((base Int)) -> (Cane (Int) -> Int)
+    (cane ((x Int)) -> Int (+ x base)))
+
+  (cane make-labeler ((prefix (take Text))) -> (Cane (Text) -> Text)
+    (cane ((s Text)) -> Text (text-concat prefix s)))
+
+  (cane main () -> ()
+    (let parts (text-split "alpha,beta,gamma" ","))
+    (let joined (text-concat "[" (text-concat (at parts 1) "]")))
+    (println joined)
+    (println (text-slice joined 1 5))
+    (let thing (Thing "widget" (list "a" "b" "c")))
+    (println (get thing name))
+    (for tag (get thing tags)
+      (println tag))
+    (let add10 (make-adder 10))
+    (println (int->text (add10 32)))
+    (let label (make-labeler "pre:"))
+    (println (label "fix"))
+    (let nums (list 1 2 3 4))
+    (let count (cane () -> Int (len nums)))
+    (println (int->text (count)))
+    (let buf (bytes-filled 8 7))
+    (println (int->text (len buf)))))

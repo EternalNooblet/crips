@@ -1,0 +1,17 @@
+(set CopyOwnershipDemo
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (implement Copy Point)
+
+  (cane consume ((p (take Point))) -> Int
+    (+ (get p x) (get p y)))
+
+  (cane main () -> ()
+    (let p (Point 3 4))
+    (let a (consume p))
+    (let b (consume p))
+    (println (format "copy=~a,~a,~a" a b (get p x)))))

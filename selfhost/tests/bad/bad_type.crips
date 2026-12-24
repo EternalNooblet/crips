@@ -1,0 +1,4 @@
+(set BadType
+  (export main)
+  (cane main () -> ()
+    (let x Int "oops")))

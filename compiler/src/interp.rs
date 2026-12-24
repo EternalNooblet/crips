@@ -5,7 +5,7 @@ use crate::ast::*;
 use crate::check::*;
 use crate::ty::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 pub type Cell = Rc<RefCell<Value>>;
@@ -85,6 +85,26 @@ enum Trap {
 
 type R<T> = Result<T, Trap>;
 
+struct DropEntry {
+    cell: Cell,
+    ty: Ty,
+    dead: bool,
+}
+
+struct AsyncJobState {
+    op: Option<AsyncFileOp>,
+    expired: bool,
+    done: bool,
+    ok: bool,
+    result_text: String,
+    error: String,
+}
+
+enum AsyncFileOp {
+    Read(String),
+    Write(String, String),
+}
+
 pub struct Interp<'a> {
     pub prog: &'a ProgramInfo,
     pub run_args: Vec<String>,
@@ -93,6 +113,18 @@ pub struct Interp<'a> {
     statics: HashMap<String, Value>,
     depth: usize,
     ret_stack: Vec<Ty>,
+    drop_frames: Vec<Vec<DropEntry>>,
+    next_runtime_handle: i64,
+    atomics: HashMap<i64, i64>,
+    cancellations: HashMap<i64, bool>,
+    chan_ints: HashMap<i64, VecDeque<i64>>,
+    chan_texts: HashMap<i64, VecDeque<String>>,
+    async_jobs: HashMap<i64, AsyncJobState>,
+    smart_cells: HashMap<i64, i64>,
+    smart_refcells: HashMap<i64, (i64, i32, i32)>,
+    smart_shared: HashMap<i64, (i64, i64)>,
+    smart_shared_weak: HashMap<i64, i64>,
+    smart_arenas: HashMap<i64, Vec<i64>>,
     pub steps: u64,
     pub max_steps: u64,
     pub step_limit: bool,
@@ -191,6 +223,16 @@ pub fn display_value(v: &Value) -> String {
     }
 }
 
+fn value_identity(v: &Value) -> Option<usize> {
+    match v {
+        Value::Record { fields, .. } => Some(Rc::as_ptr(fields) as usize),
+        Value::Choice { fields, .. } => Some(Rc::as_ptr(fields) as usize),
+        Value::List(items) => Some(Rc::as_ptr(items) as usize),
+        Value::Boxed(inner) => Some(Rc::as_ptr(inner) as usize),
+        _ => None,
+    }
+}
+
 fn deep_clone(v: &Value) -> Value {
     match v {
         Value::Text(_) | Value::Bytes(_) | Value::Unit | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Char(_) | Value::Range(_, _) => v.clone(),
@@ -272,6 +314,18 @@ impl<'a> Interp<'a> {
             statics: HashMap::new(),
             depth: 0,
             ret_stack: Vec::new(),
+            drop_frames: Vec::new(),
+            next_runtime_handle: 1,
+            atomics: HashMap::new(),
+            cancellations: HashMap::new(),
+            chan_ints: HashMap::new(),
+            chan_texts: HashMap::new(),
+            async_jobs: HashMap::new(),
+            smart_cells: HashMap::new(),
+            smart_refcells: HashMap::new(),
+            smart_shared: HashMap::new(),
+            smart_shared_weak: HashMap::new(),
+            smart_arenas: HashMap::new(),
             steps: 0,
             max_steps: u64::MAX,
             step_limit: false,
@@ -284,6 +338,241 @@ impl<'a> Interp<'a> {
             return Err(Trap::Panic("evaluation exceeded step limit".into()));
         }
         Ok(())
+    }
+
+    fn release_impl_exists(&self, ty: &Ty) -> bool {
+        for imp in &self.prog.impls {
+            if imp.contract != "Release" || !imp.methods.contains_key("release") {
+                continue;
+            }
+            let mut map = HashMap::new();
+            if crate::check::match_impl_ty(&imp.ty, ty, &mut map) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ty_needs_release(&self, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.ty_needs_release_rec(ty, &mut seen)
+    }
+
+    fn ty_needs_release_rec(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        let real = self.prog.resolve_ty(ty);
+        let key = format!("{:?}", real);
+        if !seen.insert(key) {
+            return false;
+        }
+        match &real {
+            Ty::Bytes => false,
+            Ty::Named(canon, args) if canon == "Prelude.Box" || canon == "Prelude.List" => {
+                args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
+            }
+            Ty::Named(canon, _) if canon == "Prelude.Array" => false,
+            Ty::Named(canon, args) => {
+                if self.release_impl_exists(&real) {
+                    return true;
+                }
+                let bp = match self.prog.blueprints.get(canon) {
+                    Some(b) => b.clone(),
+                    None => return false,
+                };
+                let mut map = HashMap::new();
+                for (i, tp) in bp.type_params.iter().enumerate() {
+                    map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                }
+                match &bp.kind {
+                    BlueprintKindInfo::Record(fs) => fs
+                        .iter()
+                        .any(|f| self.ty_needs_release_rec(&subst_ty(&f.ty, &map), seen)),
+                    BlueprintKindInfo::Choice(cs) => cs.iter().any(|c| {
+                        c.fields.iter().any(|f| self.ty_needs_release_rec(&subst_ty(&f.ty, &map), seen))
+                    }),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn ty_is_copy(&self, ty: &Ty) -> bool {
+        let t = self.prog.resolve_ty(ty);
+        match &t {
+            Ty::Named(c, _) => self.prog.blueprints.get(c).map(|b| b.is_copy).unwrap_or(false),
+            _ => t.deref().is_copy(),
+        }
+    }
+
+    fn mark_moved_expr(&mut self, e: &Expr, env: &Env) {
+        let vt = self.prog.resolve_ty(&self.prog.expr_type(e.id));
+        if self.ty_is_copy(&vt) || !self.ty_needs_release(&vt) {
+            return;
+        }
+        let name = match &e.kind {
+            ExprKind::Var(n) => n.clone(),
+            _ => return,
+        };
+        let cell = match env.lookup(&name) {
+            Some(c) => c,
+            None => return,
+        };
+        for frame in self.drop_frames.iter_mut().rev() {
+            for ent in frame.iter_mut() {
+                if Rc::ptr_eq(&ent.cell, &cell) {
+                    ent.dead = true;
+                }
+            }
+        }
+    }
+
+    fn push_drop_entry(&mut self, cell: &Cell, ty: &Ty) {
+        if !self.ty_needs_release(ty) {
+            return;
+        }
+        if let Some(frame) = self.drop_frames.last_mut() {
+            frame.push(DropEntry { cell: cell.clone(), ty: self.prog.resolve_ty(ty), dead: false });
+        }
+    }
+
+    fn run_drop_frame(&mut self, entries: Vec<DropEntry>) -> R<()> {
+        let mut seen = HashSet::new();
+        for ent in entries.into_iter().rev() {
+            if ent.dead {
+                continue;
+            }
+            let val = ent.cell.borrow().clone();
+            self.release_value(&val, &ent.ty, Some(ent.cell.clone()), &mut seen)?;
+        }
+        Ok(())
+    }
+
+    fn release_value(&mut self, val: &Value, ty: &Ty, cell: Option<Cell>, seen: &mut HashSet<usize>) -> R<()> {
+        if let Some(id) = value_identity(val) {
+            if !seen.insert(id) {
+                return Ok(());
+            }
+        }
+        let real = self.prog.resolve_ty(ty);
+        if self.release_impl_exists(&real) {
+            return self
+                .call_impl_method("Release", "release", vec![(val.clone(), cell)], false)
+                .map(|_| ());
+        }
+        let (canon, args) = match &real {
+            Ty::Named(c, a) => (c.clone(), a.clone()),
+            _ => return Ok(()),
+        };
+        if canon == "Prelude.List" {
+            if let Value::List(items) = val {
+                let elem_ty = args.first().cloned().unwrap_or(Ty::Error);
+                if self.ty_needs_release(&elem_ty) {
+                    let vs = items.borrow().clone();
+                    for v in vs {
+                        self.release_value(&v, &elem_ty, None, seen)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if canon == "Prelude.Box" {
+            if let Value::Boxed(inner) = val {
+                let elem_ty = args.first().cloned().unwrap_or(Ty::Error);
+                if self.ty_needs_release(&elem_ty) {
+                    let v = inner.borrow().clone();
+                    self.release_value(&v, &elem_ty, None, seen)?;
+                }
+            }
+            return Ok(());
+        }
+        let bp = match self.prog.blueprints.get(&canon).cloned() {
+            Some(b) => b,
+            None => return Ok(()),
+        };
+        let mut map = HashMap::new();
+        for (i, tp) in bp.type_params.iter().enumerate() {
+            map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+        }
+        match (val, &bp.kind) {
+            (
+                Value::Record { fields, .. },
+                BlueprintKindInfo::Record(defs),
+            ) => {
+                let fs = fields.borrow().clone();
+                let to_release: Vec<(Value, Ty)> = defs
+                    .iter()
+                    .filter_map(|f| {
+                        let fty = subst_ty(&f.ty, &map);
+                        if self.ty_needs_release(&fty) {
+                            fs.iter().find(|(n, _)| n == &f.name).map(|(_, v)| (v.clone(), fty))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for (v, ft) in to_release {
+                    self.release_value(&v, &ft, None, seen)?;
+                }
+            }
+            (
+                Value::Choice { case, fields, .. },
+                BlueprintKindInfo::Choice(cases),
+            ) => {
+                let c = match cases.iter().find(|c| &c.name == case) {
+                    Some(c) => c.clone(),
+                    None => return Ok(()),
+                };
+                let fs = fields.as_ref().clone();
+                let to_release: Vec<(Value, Ty)> = c
+                    .fields
+                    .iter()
+                    .filter_map(|f| {
+                        let fty = subst_ty(&f.ty, &map);
+                        if self.ty_needs_release(&fty) {
+                            fs.iter().find(|(n, _)| n == &f.name).map(|(_, v)| (v.clone(), fty))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for (v, ft) in to_release {
+                    self.release_value(&v, &ft, None, seen)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn release_old_value(&mut self, old: &Value) {
+        if let Some(ty) = self.value_ty_of(old) {
+            let mut seen = HashSet::new();
+            let _ = self.release_value(old, &ty, None, &mut seen);
+        }
+    }
+
+    fn value_ty_of(&self, v: &Value) -> Option<Ty> {
+        match v {
+            Value::Record { canon, .. } | Value::Choice { canon, .. } => {
+                let n = self.prog.blueprints.get(canon).map(|b| b.type_params.len()).unwrap_or(0);
+                Some(Ty::Named(canon.clone(), vec![Ty::Unit; n]))
+            }
+            Value::List(_) => Some(Ty::Named("Prelude.List".into(), vec![Ty::Unit])),
+            Value::Boxed(_) => Some(Ty::Named("Prelude.Box".into(), vec![Ty::Unit])),
+            _ => None,
+        }
+    }
+
+    fn finish_drop_frame(&mut self, res: R<Value>) -> R<Value> {
+        let entries = self.drop_frames.pop().unwrap_or_default();
+        if matches!(res, Err(Trap::Panic(_))) {
+            return res;
+        }
+        let cleanup = self.run_drop_frame(entries);
+        match (res, cleanup) {
+            (Ok(v), Ok(())) => Ok(v),
+            (Ok(_), Err(e)) => Err(e),
+            (Err(e), _) => Err(e),
+        }
     }
 
     pub fn run_main(&mut self) -> Result<i32, String> {
@@ -366,10 +655,7 @@ impl<'a> Interp<'a> {
             None => return Err(Trap::Panic(format!("unknown cane {}", canon))),
         };
         if info.is_extern {
-            return Err(Trap::Panic(format!(
-                "extern cane '{}' can only be called in a native build (use `crips build`)",
-                info.short
-            )));
+            return self.call_runtime_extern(&info.short, argvals);
         }
         self.depth += 1;
         if self.depth > 20000 {
@@ -377,6 +663,7 @@ impl<'a> Interp<'a> {
             return Err(Trap::Panic("call depth exceeded (possible infinite recursion)".into()));
         }
         let frame = Env::root();
+        self.drop_frames.push(Vec::new());
         // Bind params by signature names and modes. For edit params share the caller's cell.
         for (i, p) in info.sig.params.iter().enumerate() {
             let mut val = argvals.get(i).map(|(v, _)| v.clone()).unwrap_or(Value::Unit);
@@ -405,16 +692,587 @@ impl<'a> Interp<'a> {
             frame.declare(&p.name, val.clone());
             let _ = &mut val;
         }
+        if !info.is_extern {
+            for p in &info.sig.params {
+                if p.mode == Mode::Take {
+                    if let Some(cell) = frame.lookup(&p.name) {
+                        let ty = self.prog.resolve_ty(&p.ty);
+                        self.push_drop_entry(&cell, &ty);
+                    }
+                }
+            }
+        }
         let _ = caller_env;
         self.ret_stack.push(self.prog.resolve_ty(&info.sig.ret));
         let res = self.eval_body(&info.def.body, &frame);
         self.ret_stack.pop();
+        let res = self.finish_drop_frame(res);
         self.depth -= 1;
         match res {
             Ok(v) => Ok(v),
             Err(Trap::Return(v)) => Ok(v),
             Err(Trap::Break(_)) | Err(Trap::Continue) => Err(Trap::Panic("break/continue escaped a cane".into())),
             Err(e) => Err(e),
+        }
+    }
+
+    fn call_runtime_extern(&mut self, name: &str, argvals: Vec<(Value, Option<Cell>)>) -> R<Value> {
+        let arg = |i: usize| -> Value { argvals.get(i).map(|(v, _)| v.clone()).unwrap_or(Value::Unit) };
+        let int_arg = |i: usize| -> R<i64> {
+            match arg(i) {
+                Value::Int(v) => Ok(v),
+                other => Err(Trap::Panic(format!("{} expects Int, got {}", name, display_value(&other)))),
+            }
+        };
+
+        let async_job_apply_expired = |jobs: &mut HashMap<i64, AsyncJobState>, handle: i64| {
+            if let Some(job) = jobs.get_mut(&handle) {
+                if !job.done && job.expired {
+                    job.done = true;
+                    job.ok = false;
+                    job.error = "async operation timed out".to_string();
+                    job.result_text.clear();
+                    job.op = None;
+                }
+            }
+        };
+        let async_job_fail = |jobs: &mut HashMap<i64, AsyncJobState>, handle: i64, msg: &str| -> bool {
+            if let Some(job) = jobs.get_mut(&handle) {
+                if !job.done && !job.expired {
+                    job.done = true;
+                    job.ok = false;
+                    job.error = msg.to_string();
+                    job.result_text.clear();
+                    job.op = None;
+                    return true;
+                }
+            }
+            false
+        };
+        let async_job_run = |jobs: &mut HashMap<i64, AsyncJobState>, handle: i64, apply_expired: &dyn Fn(&mut HashMap<i64, AsyncJobState>, i64)| {
+            apply_expired(jobs, handle);
+            let job = match jobs.get_mut(&handle) {
+                Some(j) => j,
+                None => return,
+            };
+            if job.done {
+                return;
+            }
+            match job.op.take() {
+                Some(AsyncFileOp::Read(path)) => match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        job.done = true;
+                        job.ok = true;
+                        job.result_text = String::from_utf8_lossy(&bytes).into_owned();
+                        job.error.clear();
+                    }
+                    Err(e) => {
+                        job.done = true;
+                        job.ok = false;
+                        job.result_text.clear();
+                        job.error = format!("cannot read file: {}", e);
+                    }
+                },
+                Some(AsyncFileOp::Write(path, content)) => match std::fs::write(&path, content.as_bytes()) {
+                    Ok(()) => {
+                        job.done = true;
+                        job.ok = true;
+                        job.result_text.clear();
+                        job.error.clear();
+                    }
+                    Err(e) => {
+                        job.done = true;
+                        job.ok = false;
+                        job.result_text.clear();
+                        job.error = format!("cannot write file: {}", e);
+                    }
+                },
+                None => {
+                    job.done = true;
+                    job.ok = false;
+                    job.result_text.clear();
+                    job.error = "async operation failed".to_string();
+                }
+            }
+        };
+        match name {
+            "crips_mutex_new" | "crips_rwlock_new" | "crips_cancel_new"
+            | "crips_chan_int_new" | "crips_chan_text_new" => {
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                if name == "crips_cancel_new" {
+                    self.cancellations.insert(h, false);
+                } else if name == "crips_chan_int_new" {
+                    self.chan_ints.insert(h, VecDeque::new());
+                } else if name == "crips_chan_text_new" {
+                    self.chan_texts.insert(h, VecDeque::new());
+                }
+                Ok(Value::Int(h))
+            }
+            "crips_mutex_lock" | "crips_mutex_unlock" | "crips_rwlock_read_lock"
+            | "crips_rwlock_read_unlock" | "crips_rwlock_write_lock"
+            | "crips_rwlock_write_unlock" => Ok(Value::Bool(true)),
+            "crips_atomic_new" => {
+                let v = int_arg(0)?;
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.atomics.insert(h, v);
+                Ok(Value::Int(h))
+            }
+            "crips_atomic_load" => {
+                let h = int_arg(0)?;
+                Ok(Value::Int(*self.atomics.get(&h).unwrap_or(&0)))
+            }
+            "crips_atomic_store" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                self.atomics.insert(h, v);
+                Ok(Value::Bool(true))
+            }
+            "crips_atomic_add" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                let slot = self.atomics.entry(h).or_insert(0);
+                *slot += v;
+                Ok(Value::Int(*slot))
+            }
+            "crips_atomic_cas" => {
+                let h = int_arg(0)?;
+                let expected = int_arg(1)?;
+                let desired = int_arg(2)?;
+                let slot = self.atomics.entry(h).or_insert(0);
+                if *slot == expected {
+                    *slot = desired;
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+            "crips_cancel_request" => {
+                let h = int_arg(0)?;
+                self.cancellations.insert(h, true);
+                Ok(Value::Bool(true))
+            }
+            "crips_cancel_is_cancelled" => {
+                let h = int_arg(0)?;
+                Ok(Value::Bool(*self.cancellations.get(&h).unwrap_or(&false)))
+            }
+            "crips_chan_int_send" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                self.chan_ints.entry(h).or_default().push_back(v);
+                Ok(Value::Bool(true))
+            }
+            "crips_chan_int_recv" => {
+                let h = int_arg(0)?;
+                match self.chan_ints.get_mut(&h).and_then(|q| q.pop_front()) {
+                    Some(v) => Ok(Value::Int(v)),
+                    None => Err(Trap::Panic("channel receive would block in eager interpreter".into())),
+                }
+            }
+            "crips_chan_text_send" => {
+                let h = int_arg(0)?;
+                let text = match arg(1) {
+                    Value::Text(s) => (*s).clone(),
+                    other => return Err(Trap::Panic(format!("channel send expects Text, got {}", display_value(&other)))),
+                };
+                self.chan_texts.entry(h).or_default().push_back(text);
+                Ok(Value::Bool(true))
+            }
+            "crips_chan_text_recv" => {
+                let h = int_arg(0)?;
+                match self.chan_texts.get_mut(&h).and_then(|q| q.pop_front()) {
+                    Some(s) => Ok(Value::Text(Rc::new(s))),
+                    None => Err(Trap::Panic("channel receive would block in eager interpreter".into())),
+                }
+            }
+            "crips_tcp_listen" | "crips_tcp_accept" | "crips_tcp_connect"
+            | "crips_tcp_local_port" | "crips_tcp_send" | "crips_tcp_recv"
+            | "crips_tcp_close" => Err(Trap::Panic(format!(
+                "{} requires a native build (use `crips build`)",
+                name
+            ))),
+            "crips_async_read_file" | "crips_async_read_file_timeout" => {
+                let path = self.as_text(&arg(0))?;
+                let expired = if name == "crips_async_read_file_timeout" {
+                    int_arg(1)? <= 0
+                } else {
+                    false
+                };
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.async_jobs.insert(
+                    h,
+                    AsyncJobState {
+                        op: Some(AsyncFileOp::Read((*path).clone())),
+                        expired,
+                        done: false,
+                        ok: false,
+                        result_text: String::new(),
+                        error: String::new(),
+                    },
+                );
+                Ok(Value::Int(h))
+            }
+            "crips_async_write_file" | "crips_async_write_file_timeout" => {
+                let path = self.as_text(&arg(0))?;
+                let content = self.as_text(&arg(1))?;
+                let expired = if name == "crips_async_write_file_timeout" {
+                    int_arg(2)? <= 0
+                } else {
+                    false
+                };
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.async_jobs.insert(
+                    h,
+                    AsyncJobState {
+                        op: Some(AsyncFileOp::Write((*path).clone(), (*content).clone())),
+                        expired,
+                        done: false,
+                        ok: false,
+                        result_text: String::new(),
+                        error: String::new(),
+                    },
+                );
+                Ok(Value::Int(h))
+            }
+            "crips_async_tcp_connect" | "crips_async_tcp_accept"
+            | "crips_async_tcp_send" | "crips_async_tcp_recv"
+            | "crips_async_tcp_connect_timeout" | "crips_async_tcp_accept_timeout"
+            | "crips_async_tcp_send_timeout" | "crips_async_tcp_recv_timeout"
+            | "crips_async_udp_bind" | "crips_async_udp_local_port"
+            | "crips_async_udp_local_addr" | "crips_async_udp_close"
+            | "crips_async_udp_send_to" | "crips_async_udp_send_to_timeout"
+            | "crips_async_udp_recv_from" | "crips_async_udp_recv_from_timeout"
+            | "crips_async_dns_resolve" | "crips_async_dns_resolve_timeout" => Err(Trap::Panic(format!(
+                "{} requires a native build (use `crips build`)",
+                name
+            ))),
+            "crips_async_status" => {
+                let h = int_arg(0)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let st = match self.async_jobs.get(&h) {
+                    None => -1,
+                    Some(j) if !j.done => 0,
+                    Some(j) if j.ok => 1,
+                    Some(_) => 2,
+                };
+                Ok(Value::Int(st))
+            }
+            "crips_async_try_await" => {
+                let h = int_arg(0)?;
+                async_job_run(&mut self.async_jobs, h, &async_job_apply_expired);
+                let st = match self.async_jobs.get(&h) {
+                    None => -1,
+                    Some(j) if !j.done => 0,
+                    Some(j) if j.ok => 1,
+                    Some(_) => 2,
+                };
+                Ok(Value::Int(st))
+            }
+            "crips_async_is_done" => {
+                let h = int_arg(0)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let done = self.async_jobs.get(&h).map(|j| j.done).unwrap_or(false);
+                Ok(Value::Bool(done))
+            }
+            "crips_async_await" => {
+                let h = int_arg(0)?;
+                async_job_run(&mut self.async_jobs, h, &async_job_apply_expired);
+                let rc = match self.async_jobs.get(&h) {
+                    None => -1,
+                    Some(j) if j.done => {
+                        if j.ok { 0 } else { 1 }
+                    }
+                    Some(_) => 0,
+                };
+                Ok(Value::Int(rc))
+            }
+            "crips_async_await_timeout" => {
+                let h = int_arg(0)?;
+                let timeout_ms = int_arg(1)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let done = self.async_jobs.get(&h).map(|j| j.done).unwrap_or(false);
+                let exists = self.async_jobs.contains_key(&h);
+                if exists && !done {
+                    if timeout_ms <= 0 {
+                        let _ = async_job_fail(&mut self.async_jobs, h, "async operation timed out");
+                    } else {
+                        async_job_run(&mut self.async_jobs, h, &async_job_apply_expired);
+                    }
+                }
+                let rc = match self.async_jobs.get(&h) {
+                    None => -1,
+                    Some(j) if j.done => {
+                        if j.ok { 0 } else { 1 }
+                    }
+                    Some(_) => 0,
+                };
+                Ok(Value::Int(rc))
+            }
+            "crips_async_cancel" => {
+                let h = int_arg(0)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let cancelled = async_job_fail(&mut self.async_jobs, h, "async operation cancelled");
+                Ok(Value::Bool(cancelled))
+            }
+            "crips_async_error" => {
+                let h = int_arg(0)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let msg = match self.async_jobs.get(&h) {
+                    None => "invalid async job handle".to_string(),
+                    Some(j) if j.done && !j.ok => j.error.clone(),
+                    _ => String::new(),
+                };
+                Ok(Value::Text(Rc::new(msg)))
+            }
+            "crips_async_result_text" => {
+                let h = int_arg(0)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let text = match self.async_jobs.get(&h) {
+                    Some(j) if j.done && j.ok => j.result_text.clone(),
+                    _ => String::new(),
+                };
+                Ok(Value::Text(Rc::new(text)))
+            }
+            "crips_async_take_fd" => {
+                let h = int_arg(0)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let _ = self.async_jobs.get(&h);
+                Ok(Value::Int(-1))
+            }
+            "crips_async_release" => {
+                let h = int_arg(0)?;
+                async_job_apply_expired(&mut self.async_jobs, h);
+                let removable = self.async_jobs.get(&h).map(|j| j.done).unwrap_or(false);
+                if removable {
+                    self.async_jobs.remove(&h);
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+            "crips_cell_new" => {
+                let v = int_arg(0)?;
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.smart_cells.insert(h, v);
+                Ok(Value::Int(h))
+            }
+            "crips_cell_get" => {
+                let h = int_arg(0)?;
+                Ok(Value::Int(*self.smart_cells.get(&h).unwrap_or(&0)))
+            }
+            "crips_cell_set" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                self.smart_cells.insert(h, v);
+                Ok(Value::Bool(true))
+            }
+            "crips_refcell_new" => {
+                let v = int_arg(0)?;
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.smart_refcells.insert(h, (v, 0, 0));
+                Ok(Value::Int(h))
+            }
+            "crips_refcell_get" => {
+                let h = int_arg(0)?;
+                Ok(Value::Int(self.smart_refcells.get(&h).map(|x| x.0).unwrap_or(0)))
+            }
+            "crips_refcell_set" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                let slot = self.smart_refcells.entry(h).or_insert((0, 0, 0));
+                if slot.1 != 0 || slot.2 != 0 {
+                    Ok(Value::Bool(false))
+                } else {
+                    slot.0 = v;
+                    Ok(Value::Bool(true))
+                }
+            }
+            "crips_refcell_borrow_read" => {
+                let h = int_arg(0)?;
+                let slot = self.smart_refcells.entry(h).or_insert((0, 0, 0));
+                if slot.2 != 0 {
+                    Ok(Value::Bool(false))
+                } else {
+                    slot.1 += 1;
+                    Ok(Value::Bool(true))
+                }
+            }
+            "crips_refcell_borrow_write" => {
+                let h = int_arg(0)?;
+                let slot = self.smart_refcells.entry(h).or_insert((0, 0, 0));
+                if slot.1 != 0 || slot.2 != 0 {
+                    Ok(Value::Bool(false))
+                } else {
+                    slot.2 = 1;
+                    Ok(Value::Bool(true))
+                }
+            }
+            "crips_refcell_release_read" => {
+                let h = int_arg(0)?;
+                let slot = self.smart_refcells.entry(h).or_insert((0, 0, 0));
+                if slot.1 <= 0 {
+                    Ok(Value::Bool(false))
+                } else {
+                    slot.1 -= 1;
+                    Ok(Value::Bool(true))
+                }
+            }
+            "crips_refcell_release_write" => {
+                let h = int_arg(0)?;
+                let slot = self.smart_refcells.entry(h).or_insert((0, 0, 0));
+                if slot.2 == 0 {
+                    Ok(Value::Bool(false))
+                } else {
+                    slot.2 = 0;
+                    Ok(Value::Bool(true))
+                }
+            }
+            "crips_shared_i64_new" => {
+                let v = int_arg(0)?;
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.smart_shared.insert(h, (1, v));
+                Ok(Value::Int(h))
+            }
+            "crips_shared_i64_clone" => {
+                let h = int_arg(0)?;
+                match self.smart_shared.get_mut(&h) {
+                    Some(slot) if slot.0 > 0 => {
+                        slot.0 += 1;
+                        Ok(Value::Int(h))
+                    }
+                    _ => Err(Trap::Panic("use of dropped shared pointer".into())),
+                }
+            }
+            "crips_shared_i64_get" => {
+                let h = int_arg(0)?;
+                match self.smart_shared.get(&h) {
+                    Some((n, v)) if *n > 0 => Ok(Value::Int(*v)),
+                    _ => Err(Trap::Panic("use of dropped shared pointer".into())),
+                }
+            }
+            "crips_shared_i64_strong" => {
+                let h = int_arg(0)?;
+                Ok(Value::Int(self.smart_shared.get(&h).map(|x| x.0).unwrap_or(0)))
+            }
+            "crips_shared_i64_drop" => {
+                let h = int_arg(0)?;
+                match self.smart_shared.get_mut(&h) {
+                    Some(slot) if slot.0 > 0 => {
+                        slot.0 -= 1;
+                        Ok(Value::Bool(slot.0 == 0))
+                    }
+                    _ => Err(Trap::Panic("double drop of shared pointer".into())),
+                }
+            }
+            "crips_shared_i64_downgrade" => {
+                let h = int_arg(0)?;
+                match self.smart_shared.get(&h) {
+                    Some((n, _)) if *n > 0 => {
+                        let w = self.smart_shared_weak.entry(h).or_insert(0);
+                        *w += 1;
+                        Ok(Value::Int(h))
+                    }
+                    _ => Err(Trap::Panic("downgrade of dropped shared pointer".into())),
+                }
+            }
+            "crips_shared_i64_upgrade" => {
+                let h = int_arg(0)?;
+                if h == 0 {
+                    return Ok(Value::Int(0));
+                }
+                let has_weak = self.smart_shared_weak.get(&h).copied().unwrap_or(0) > 0;
+                if !has_weak {
+                    return Ok(Value::Int(0));
+                }
+                match self.smart_shared.get_mut(&h) {
+                    Some(slot) if slot.0 > 0 => {
+                        slot.0 += 1;
+                        Ok(Value::Int(h))
+                    }
+                    _ => Ok(Value::Int(0)),
+                }
+            }
+            "crips_shared_i64_weak_count" => {
+                let h = int_arg(0)?;
+                Ok(Value::Int(if h == 0 { 0 } else { self.smart_shared_weak.get(&h).copied().unwrap_or(0) }))
+            }
+            "crips_shared_i64_weak_drop" => {
+                let h = int_arg(0)?;
+                if h == 0 {
+                    return Ok(Value::Bool(false));
+                }
+                let w = self.smart_shared_weak.entry(h).or_insert(0);
+                if *w <= 0 {
+                    return Ok(Value::Bool(false));
+                }
+                *w -= 1;
+                let zero = *w == 0;
+                let strong_dead = self.smart_shared.get(&h).map(|x| x.0 <= 0).unwrap_or(true);
+                Ok(Value::Bool(zero && strong_dead))
+            }
+            "crips_arena_new" => {
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.smart_arenas.insert(h, Vec::new());
+                Ok(Value::Int(h))
+            }
+            "crips_arena_push" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                let a = self.smart_arenas.entry(h).or_default();
+                a.push(v);
+                Ok(Value::Int((a.len() - 1) as i64))
+            }
+            "crips_arena_get" => {
+                let h = int_arg(0)?;
+                let idx = int_arg(1)?;
+                match self.smart_arenas.get(&h).and_then(|a| {
+                    if idx >= 0 {
+                        a.get(idx as usize).copied()
+                    } else {
+                        None
+                    }
+                }) {
+                    Some(v) => Ok(Value::Int(v)),
+                    None => Err(Trap::Panic("arena index out of bounds".into())),
+                }
+            }
+            "crips_arena_set" => {
+                let h = int_arg(0)?;
+                let idx = int_arg(1)?;
+                let v = int_arg(2)?;
+                if idx < 0 {
+                    return Ok(Value::Bool(false));
+                }
+                match self.smart_arenas.get_mut(&h).and_then(|a| a.get_mut(idx as usize)) {
+                    Some(slot) => {
+                        *slot = v;
+                        Ok(Value::Bool(true))
+                    }
+                    None => Ok(Value::Bool(false)),
+                }
+            }
+            "crips_arena_len" => {
+                let h = int_arg(0)?;
+                Ok(Value::Int(self.smart_arenas.get(&h).map(|a| a.len() as i64).unwrap_or(0)))
+            }
+            "crips_arena_clear" => {
+                let h = int_arg(0)?;
+                if let Some(a) = self.smart_arenas.get_mut(&h) {
+                    a.clear();
+                }
+                Ok(Value::Bool(true))
+            }
+            _ => Err(Trap::Panic(format!(
+                "extern cane '{}' can only be called in a native build (use `crips build`)",
+                name
+            ))),
         }
     }
 
@@ -431,6 +1289,7 @@ impl<'a> Interp<'a> {
             return Err(Trap::Panic("call depth exceeded".into()));
         }
         let frame = closure_env.child();
+        self.drop_frames.push(Vec::new());
         for (i, (name, mode)) in params.iter().enumerate() {
             if *mode == Mode::Edit {
                 if let Some(Some(cell)) = argvals.get(i).map(|(_, c)| c.clone()) {
@@ -439,7 +1298,17 @@ impl<'a> Interp<'a> {
                 }
             }
             let v = argvals.get(i).map(|(v, _)| v.clone()).unwrap_or(Value::Unit);
+            let vty = self.value_ty_of(&v);
             frame.declare(name, v);
+            if *mode == Mode::Take {
+                if let Some(cell) = frame.lookup(name) {
+                    // Closure parameter types are not stored here; conservatively
+                    // check the runtime value's canonical type for Release.
+                    if let Some(t) = vty {
+                        self.push_drop_entry(&cell, &t);
+                    }
+                }
+            }
         }
         let saved_ret_len = self.ret_stack.len();
         // Use the current return type stack (the closure body type was checked separately);
@@ -448,6 +1317,7 @@ impl<'a> Interp<'a> {
             self.ret_stack.push(Ty::Unit);
         }
         let res = self.eval_body(body, &frame);
+        let res = self.finish_drop_frame(res);
         self.ret_stack.truncate(saved_ret_len.max(1));
         self.depth -= 1;
         match res {
@@ -528,6 +1398,7 @@ impl<'a> Interp<'a> {
             return Err(Trap::Panic("call depth exceeded".into()));
         }
         let frame = Env::root();
+        self.drop_frames.push(Vec::new());
         for (i, p) in m.sig.params.iter().enumerate() {
             if i == 0 {
                 if let Some(cell) = &receiver_cell {
@@ -552,10 +1423,17 @@ impl<'a> Interp<'a> {
             } else {
                 frame.declare(&p.name, val);
             }
+            if p.mode == Mode::Take {
+                if let Some(cell_r) = frame.lookup(&p.name) {
+                    let ty = self.prog.resolve_ty(&p.ty);
+                    self.push_drop_entry(&cell_r, &ty);
+                }
+            }
         }
         self.ret_stack.push(self.prog.resolve_ty(&m.sig.ret));
         let res = self.eval_body(&m.def.body, &frame);
         self.ret_stack.pop();
+        let res = self.finish_drop_frame(res);
         self.depth -= 1;
         let _ = imp;
         match res {
@@ -569,6 +1447,9 @@ impl<'a> Interp<'a> {
         let mut out = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let mode = modes.get(i).copied().unwrap_or(Mode::View);
+            if mode == Mode::Take {
+                self.mark_moved_expr(a, env);
+            }
             if mode == Mode::Edit {
                 if let ExprKind::Var(name) = &a.kind {
                     if let Some(cell) = env.lookup(name) {
@@ -599,11 +1480,18 @@ impl<'a> Interp<'a> {
     // ------------------------------------------------------------------
 
     fn eval_body(&mut self, body: &[Expr], env: &Env) -> R<Value> {
-        let mut last = Value::Unit;
+        self.drop_frames.push(Vec::new());
+        let mut last = Ok(Value::Unit);
         for e in body {
-            last = self.eval_expr(e, env)?;
+            match self.eval_expr(e, env) {
+                Ok(v) => last = Ok(v),
+                Err(t) => {
+                    last = Err(t);
+                    break;
+                }
+            }
         }
-        Ok(last)
+        self.finish_drop_frame(last)
     }
 
     fn eval_expr(&mut self, e: &Expr, env: &Env) -> R<Value> {
@@ -632,9 +1520,40 @@ impl<'a> Interp<'a> {
                 }
             }
             ExprKind::Call(callee, args) => self.eval_call(e, callee, args, env),
-            ExprKind::Let { name, value, .. } => {
+            ExprKind::Let { name, ty, value, .. } => {
+                let declared_any = matches!(ty, Some(TypeExpr::Any(_, _)));
+                if !declared_any {
+                    self.mark_moved_expr(value, env);
+                }
                 let v = self.eval_expr(value, env)?;
+                let v = if declared_any {
+                    let mutable_origin = match &value.kind {
+                        ExprKind::Var(_) => matches!(
+                            self.prog.resolved.get(&value.id),
+                            Some(Resolve::Local { mutable: true, .. })
+                        ),
+                        _ => false,
+                    };
+                    if mutable_origin {
+                        v
+                    } else {
+                        deep_clone(&v)
+                    }
+                } else {
+                    v
+                };
+                let vt = self
+                    .prog
+                    .let_decl_ty
+                    .get(&e.id)
+                    .cloned()
+                    .unwrap_or_else(|| self.prog.expr_type(value.id));
                 env.declare(name, v);
+                if !declared_any {
+                    if let Some(cell) = env.lookup(name) {
+                        self.push_drop_entry(&cell, &vt);
+                    }
+                }
                 Ok(Value::Unit)
             }
             ExprKind::Put { object, field, value } => {
@@ -644,6 +1563,13 @@ impl<'a> Interp<'a> {
                     let cur = cell.borrow().clone();
                     match cur {
                         Value::Record { fields, .. } => {
+                            let old = {
+                                let fs = fields.borrow();
+                                fs.iter().find(|(n, _)| n == fname).map(|(_, v)| v.clone())
+                            };
+                            if let Some(o) = &old {
+                                self.release_old_value(o);
+                            }
                             let mut fs = fields.borrow_mut();
                             if let Some(slot) = fs.iter_mut().find(|(n, _)| n == fname) {
                                 slot.1 = v;
@@ -653,12 +1579,18 @@ impl<'a> Interp<'a> {
                             }
                         }
                         Value::Boxed(inner) => {
+                            let old = inner.borrow().clone();
+                            self.release_old_value(&old);
                             *inner.borrow_mut() = v;
                             Ok(Value::Unit)
                         }
                         _ => Err(Trap::Panic(format!("'{}' has no mutable field '{}'", object, fname))),
                     }
                 } else {
+                    let old = env.get(object);
+                    if let Some(o) = &old {
+                        self.release_old_value(o);
+                    }
                     if !env.set(object, v) {
                         return Err(Trap::Panic(format!("unbound {}", object)));
                     }
@@ -671,7 +1603,7 @@ impl<'a> Interp<'a> {
                     Value::Record { canon, fields } => {
                         let fs = fields.borrow();
                         if let Some((_, v)) = fs.iter().find(|(n, _)| n == field) {
-                            Ok(v.clone())
+                            Ok(deep_clone(v))
                         } else {
                             Err(Trap::Panic(format!("no field '{}' on {}", field, canon)))
                         }
@@ -680,7 +1612,7 @@ impl<'a> Interp<'a> {
                         if let Value::Record { fields, .. } = &**value {
                             let fs = fields.borrow();
                             if let Some((_, v)) = fs.iter().find(|(n, _)| n == field) {
-                                return Ok(v.clone());
+                                return Ok(deep_clone(v));
                             }
                         }
                         Err(Trap::Panic(format!("no field '{}'", field)))
@@ -781,8 +1713,18 @@ impl<'a> Interp<'a> {
             }
             ExprKind::Continue => Err(Trap::Continue),
             ExprKind::Return(v) => {
+                let ret_is_any = self
+                    .ret_stack
+                    .last()
+                    .map(|t| matches!(self.prog.resolve_ty(t), Ty::Any(_, _)))
+                    .unwrap_or(false);
                 let val = match v {
-                    Some(v) => self.eval_expr(v, env)?,
+                    Some(v) => {
+                        if !ret_is_any {
+                            self.mark_moved_expr(v, env);
+                        }
+                        self.eval_expr(v, env)?
+                    }
                     None => Value::Unit,
                 };
                 Err(Trap::Return(val))
@@ -873,6 +1815,29 @@ impl<'a> Interp<'a> {
                 }
                 return self.eval_expr(&args[1], env);
             }
+            match name.as_str() {
+                "list" => {
+                    for a in args {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "box" => {
+                    if let Some(a) = args.first() {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "push!" => {
+                    if let Some(a) = args.get(1) {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "set-at!" => {
+                    if let Some(a) = args.get(2) {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                _ => {}
+            }
             let mut vals = Vec::new();
             for a in args {
                 vals.push(self.eval_expr(a, env)?);
@@ -880,6 +1845,29 @@ impl<'a> Interp<'a> {
             return self.apply_builtin(name, vals, args);
         }
         if let Some(Resolve::Builtin(name)) = &call_res {
+            match name.as_str() {
+                "list" => {
+                    for a in args {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "box" => {
+                    if let Some(a) = args.first() {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "push!" => {
+                    if let Some(a) = args.get(1) {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "set-at!" => {
+                    if let Some(a) = args.get(2) {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                _ => {}
+            }
             let mut vals = Vec::new();
             for a in args {
                 vals.push(self.eval_expr(a, env)?);
@@ -897,6 +1885,9 @@ impl<'a> Interp<'a> {
             }
         }
         if let Some(Resolve::Constructor { blueprint, case, .. }) = callee_res {
+            for a in args {
+                self.mark_moved_expr(a, env);
+            }
             let mut vals = Vec::new();
             for a in args {
                 vals.push(self.eval_expr(a, env)?);
@@ -1486,7 +2477,7 @@ impl<'a> Interp<'a> {
                         if idx < 0 || idx as usize >= xs.len() {
                             return Err(Trap::Panic(format!("list index {} out of bounds (len {})", idx, xs.len())));
                         }
-                        Ok(xs[idx as usize].clone())
+                        Ok(deep_clone(&xs[idx as usize]))
                     }
                     Value::Text(s) => {
                         let chars: Vec<char> = s.chars().collect();

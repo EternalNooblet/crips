@@ -1,0 +1,66 @@
+(set UnreachableEarlyDemo
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane early-if ((b Bool)) -> Int
+    (var t (Token 7))
+    (if b
+        (do
+          (consume t)
+          (return 1))
+        ())
+    (get t id))
+
+  (cane early-else ((b Bool)) -> Int
+    (var t (Token 8))
+    (if b
+        (return 0)
+        (do
+          (let id (get t id))
+          (consume t)
+          id)))
+
+  (cane branch-panic ((b Bool)) -> Int
+    (var t (Token 3))
+    (if b
+        (do
+          (consume t)
+          (panic "stop"))
+        ())
+    (get t id))
+
+  (cane match-panic ((b Bool)) -> Int
+    (var t (Token 4))
+    (match b
+      (true (do (consume t) (panic "stop")))
+      (false (get t id))))
+
+  (cane early-do ((b Bool)) -> Int
+    (var t (Token 6))
+    (if b
+        (do (return 0))
+        (do
+          (let id (get t id))
+          (consume t)
+          id)))
+
+  (cane match-return ((b Bool)) -> Int
+    (var t (Token 5))
+    (match b
+      (true (do (consume t) (return 1)))
+      (false (do
+               (put! t (Token 2))
+               (return (get t id))))))
+
+  (cane main () -> ()
+    (println (format "early=~a,~a" (early-if true) (early-if false)))
+    (println (format "else=~a,~a" (early-else true) (early-else false)))
+    (println (format "do=~a,~a" (early-do true) (early-do false)))
+    (println (format "matchret=~a,~a" (match-return true) (match-return false)))
+    (println (format "branch=~a" (branch-panic false)))
+    (println (format "match=~a" (match-panic false)))))

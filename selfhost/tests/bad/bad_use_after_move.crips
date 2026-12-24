@@ -1,0 +1,13 @@
+(set BadUseAfterMove
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> ()
+    (let tok (Token 1))
+    (let a (consume tok))
+    (println (format "a=~a id=~a" a (get tok id)))))

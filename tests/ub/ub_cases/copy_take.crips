@@ -1,0 +1,17 @@
+;; ub-check: expect=ok output=8
+(set UbCopyTake
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (implement Copy Point)
+
+  (cane consume ((p (take Point))) -> Int
+    (get p x))
+
+  (cane main () -> ()
+    (let p (Point 4 5))
+    (let a (consume p))
+    (println (int->text (+ a (get p x))))))

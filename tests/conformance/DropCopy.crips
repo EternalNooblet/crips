@@ -1,0 +1,94 @@
+(set ConformanceDropCopy
+  (blueprint Resource
+    (name Text)
+    (id Int))
+
+  (implement Release Resource
+    (cane release ((self (edit Resource))) -> ()
+      (do
+        (write-text! ".crips-build/release_probe.txt" (int->text (get self id)))
+        ())))
+
+  (blueprint (Pair A B)
+    (first A)
+    (second B))
+
+  (blueprint Holder
+    (case One (r Resource))
+    (case Empty))
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (implement Copy Point)
+
+  (cane consume ((r (take Resource))) -> ()
+    (let n (get r id))
+    (assert (> n 0))
+    ())
+
+  (cane make-res ((id Int)) -> Resource
+    (Resource "made" id))
+
+  (cane moved-local ((id Int)) -> ()
+    (let r (make-res id))
+    (let a r)
+    (assert (== (get a id) id))
+    ())
+
+  (cane use-copy-point ((p (take Point))) -> Point
+    (Point (+ (get p x) 1) (+ (get p y) 1)))
+
+  (cane copy-view ((p Point)) -> Int
+    (+ (get p x) (get p y)))
+
+  (test "Release runs in reverse declaration order"
+    (do
+      (let first (Resource "first" 1))
+      (let second (Resource "second" 2))
+      ())
+    (assert (== (read-text! ".crips-build/release_probe.txt") "1")))
+
+  (test "take parameters transfer ownership once"
+    (do
+      (let r (Resource "transferred" 7))
+      (consume r)
+      ())
+    (assert (== (read-text! ".crips-build/release_probe.txt") "7")))
+
+  (test "returned locals release in caller"
+    (do
+      (let r (make-res 11))
+      (assert (== (get r id) 11))
+      ())
+    (assert (== (read-text! ".crips-build/release_probe.txt") "11")))
+
+  (test "let move does not release source binding"
+    (do
+      (moved-local 12)
+      ())
+    (assert (== (read-text! ".crips-build/release_probe.txt") "12")))
+
+  (test "put! releases the old value before replacement"
+    (do
+      (var r (make-res 20))
+      (put! r (Resource "replacement" 21))
+      ())
+    (assert (== (read-text! ".crips-build/release_probe.txt") "21")))
+
+  (test "aggregate and choice fields release in declaration order"
+    (do
+      (let p (Pair (Resource "left" 30) (Resource "right" 31)))
+      (let h (One (Resource "held" 32)))
+      ())
+    (assert (== (read-text! ".crips-build/release_probe.txt") "31")))
+
+  (test "Copy blueprint remains usable after take call"
+    (let p (Point 3 4))
+    (let q (use-copy-point p))
+    (assert (== (get p x) 3))
+    (assert (== (get p y) 4))
+    (assert (== (get q x) 4))
+    (assert (== (get q y) 5))
+    (assert (== (copy-view p) 7))))

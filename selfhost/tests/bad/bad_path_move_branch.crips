@@ -1,0 +1,15 @@
+(set BadPathMoveBranch
+  (export main)
+
+  (blueprint Token
+    (id Int))
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane main () -> ()
+    (var t (Token 7))
+    (if true
+        (do (consume t) ())
+        ())
+    (println (format "id=~a" (get t id)))))
