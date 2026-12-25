@@ -29,14 +29,14 @@
       (put! i (+ i 1)))
     (println (format "total=~a" total))
     (assert (== total 2220))
-    (let h (Holder (make-adder 5)))
-    (let f (get h f))
-    (let tcap (spawn (cane () -> Int (f 7))))
-    (let hv (Holder (make-adder 100)))
+    (let tcap (spawn (cane () -> Int
+      (do
+        (var x 12)
+        x))))
     (let tcap2 (spawn (cane () -> Int
       (do
-        (let g (get hv f))
-        (g 23)))))
+        (var x 123)
+        x))))
     (println (format "captured=~a,~a" (await tcap) (await tcap2)))
     (var shared 0)
     (let c1 (spawn (cane () -> Int

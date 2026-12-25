@@ -13,8 +13,8 @@ the safety argument, assumptions, and verification evidence, and
 Normative terms: **must** / **must not** describe required behaviour of the
 language implementation; **may** describes implementation latitude. "Seed
 implementation" means the Rust compiler plus interpreter/native backend.
-`compiler/compiler.crips` is an independent crips-written compiler that
-implements a documented subset (see §16.4).
+`compiler/compiler.crips` is the primary crips-written self-hosted compiler
+with full seed-surface parity (see §16.4).
 
 ---
 
@@ -1414,11 +1414,15 @@ each test; tests must evaluate to `()`.
 
 ### 16.4 Crips-written compiler
 
-`compiler/compiler.crips` is the crips-written compiler (the target
-self-hosted compiler). It compiles crips, including its own source, to C11 and
-invokes clang; `compiler/crips_rt.c` is its runtime include (UTF-8 text,
-checked values, type-erased lists, closures, formatting, threads/tasks, and
-file/process primitives).
+`compiler/compiler.crips` is the primary crips-written self-hosted compiler. It
+compiles crips, including its own source, to C11 and invokes clang; the runtime
+(`compiler/crips_rt.c` with `compiler/crips_rt_async.c`) is deterministically
+located and embedded into generated C, so builds do not depend on `-I compiler`
+or a fixed working directory. It implements the seed language/checker surface,
+dynamic `any` contracts, visibility/unsafe gating, error conversion,
+const/static validation, macro definition-site hygiene, generics/impl
+coherence, closures/guards/tasks/async/concurrency/I/O, collections/smart
+pointers/SIMD/inline asm, and compiles all `lib/` sets and examples.
 
 **Bootstrap fixed point.** `bash compiler/build.sh` builds the Rust seed in
 `compiler-rust/` if needed, compiles `compiler/compiler.crips` to produce
@@ -1427,33 +1431,30 @@ with cripsc2, verifies `build/cripsc2.c` and `build/cripsc3.c` are
 byte-identical, and benchmarks cripsc2 compiling its own source (~30 s in the
 current snapshot).
 
-**Compiler tests.** `bash compiler/tests/run.sh` runs 23 valid programs against
-expected output and checks that 48 invalid programs under `compiler/tests/bad/`
-are rejected with diagnostics (`23 run, 48 rejected, 0 failed`). Test names are
-listed in `compiler/tests/run.sh`; valid cases cover loops, records/choices,
-imports, prelude error handling, generics/contracts/generic impls, closures and
-mutable cells, closure lifecycle/list ops/record fields, shared tasks/task pool/
-auto-join, path/match/loop-fixed-point moves, unreachable early code, NLL/view
-origins, Copy/ownership, and macros. Rejected cases cover types/names/arity/
-fields/break/generics/immutability/missing contracts, moves across calls/let/
-put/constructors/take/matches/loops/breaks/continues/guards, Copy field
-validation, view conflicts/aliases/returns/closures/regions/stored/conditional
-cases, and unreachable code.
+**Compiler tests.** `bash compiler/tests/run.sh` runs the valid demo programs
+plus seed-surface conformance fixtures and rejects `compiler/tests/bad/*` and
+all `tests/compile_fail/*` cases with the expected diagnostics. The latest
+snapshot reports `23 run, 20 conformance, 177 rejected, 0 failed`. Full
+Rust-vs-selfhost output/exit-code parity is available via
+`tests/run_selfhost_parity.sh` across `conformance`, `native`, `native-fail`,
+`compile-fail`, `examples`, and `lib`.
 
 **Supported subset:**
 
 - Bare top-level declarations and `(set Name ...)` wrappers with multiple
-  declarations. `export` clauses are parsed but export visibility is not
-  enforced. `use` supports selective imports and aliases, searches relative to
-  the input file/`lib/`/current directory, follows nested imports, and skips
-  repeated sets. Built-in prelude: `Problem`, generic `Outcome T (E Problem)`,
-  generic `Maybe T`, and `Ordering` (`Less`/`Equal`/`Greater`); `(use Prelude)`
-  is a no-op.
-- Scalars `Int`, `Bool`, `Text`, `Char`, `Unit`, `Float`, plus `(List T)` using
-  a generic runtime list; concrete and generic blueprints with parameter
-  defaults instantiated by compile-time monomorphization; generic canes
-  monomorphized from argument types (return-type hints are not used for
-  inference); `(where ...)` clauses are accepted and skipped for dispatch.
+  declarations. Export visibility and qualified/private namespace rules are
+  enforced (private fields/cases, per-set constructors, contract privacy).
+  `use` supports selective imports, re-exports/aliases, and nested imports;
+  set lookup searches the input file's ancestor directories and `lib/`/cwd.
+  Prelude provides `Problem`, generic `Outcome`/`Maybe`, `Ordering`, contracts
+  (`Copy`, `Share`, `Transfer`, `Release`, `Iterator`, `Error-From`), and
+  cancellation tokens.
+- Scalars (`Int`, sized ints, `Float`/`F32`, `Bool`, `Text`, `Char`, `Unit`,
+  `Bytes`), arrays, generic/runtime lists, maps/sets/deques, smart pointers,
+  locks/guards, SIMD families, tasks, closures, dynamic `any` handles, concrete
+  and generic blueprints/contracts/impls with associated types/projections,
+  defaults, bounds, `where` dispatch, return-type-hinted generic canes, and
+  coherence/overlap/orphan/ambiguity checks.
 - Prelude error helpers: constructors/patterns, `problem`/`with-context`,
   `is-ok`/`is-err`/`is-some`/`is-none`, `parse-int`, `?` propagation with
   `Text` → `Problem` conversion, and `Outcome`-returning `main`.
@@ -1462,14 +1463,12 @@ cases, and unreachable code.
   return/binding type; closure type syntax.
 - Top-level `const`, records/choices, contracts/implementations, and macros
   (including `syntax` alias) with quote/quasiquote/unquote/splicing sugar.
-- Macros: pure syntax evaluator supporting `quote`, `quasiquote`, `unquote`,
-  `unquote-splicing`, `if`, `do`/`begin`, `let`, `list`, `cons`, `append`,
-  `len`, integer `+ - * min max`, and comparisons; binder hygiene alpha-renames
-  template `let`/`var` binders per invocation; fuel limit 100000 and expansion
-  depth limit 128. Not supported in macros: `gensym`, text helpers, arbitrary
-  list/atom predicates, nested quasiquote depth handling beyond basic cases,
-  macro-local recursion, or full definition-site resolution for non-binder
-  template symbols.
+- Macros: pure syntax evaluator supporting quote/quasiquote/unquote/splicing,
+  conditionals/blocks/let, list/text/atom helpers, `gensym`, arithmetic and
+  comparisons, macro recursion, nested quasiquote depth, and typed/moded binder
+  renaming; free template identifiers are definition-site resolved with
+  unbound-definition-site diagnostics. Fuel limit 100000 and expansion depth
+  limit 128.
 - Closures and first-class canes: anonymous lambdas and named canes as values;
   immutable captures snapshotted/cloned into refcounted closure environments
   with generated `__ClEnvDrop` destructors; outer mutable `var` captures
@@ -1516,55 +1515,37 @@ cases, and unreachable code.
   diagnostics, and unreachable code are emitted as `panic: <message>` with
   nonzero exit.
 
-**Crips-compiler caveats and unsupported features:**
+**Crips-compiler CLI and replacement behaviors:**
 
-- `(unsafe ...)` and `(unsafe-cane ...)` are accepted and compiled as normal
-  expressions/definitions; unsafe operations are not gated in the crips
-  compiler.
-- Export visibility is parsed but not enforced; `where` clauses are skipped
-  for dispatch; return-type hints are not used for generic cane inference.
-- It does not cover the full seed surface, `lib/` stdlib sets (the crips
-  compiler has its own prelude subset), dynamic `any`, unsafe gating,
-  async/concurrency APIs, or SIMD; macro helpers are a subset; diagnostics are
-  basic and there are no runtime panic/assert semantics matching the seed;
-  fixed-point guarantees are verified for this subset only. It has no separate
-  interface files; allocation registry cleanup at `atexit` is a safety net for
-  some temporaries. Item-2 seed-only surfaces are not yet ported (§16.5).
-- CLI: `cripsc <input.crips> <output-binary>` emits `<output>.c` and runs
-  `clang -std=gnu11 -O2 -w -I compiler -o <output> <output>.c -lm -pthread`
-  (respects `CRIPS_SANITIZE` for sanitizer builds). All repository examples
-  compile and run with `build/cripsc2`.
+- `build`, `run`, `test`, `check`, `bench`, `profile`, and `version` are
+  aligned with the seed CLI (`--sanitize[=SPEC]` and `CRIPS_SANITIZE` supported
+  with ASan+UBSan/TSan flags). The legacy direct form
+  `<input.crips> <output-binary>` remains for parity tooling.
+- The self-hosted `test` command always uses the native test harness with the
+  seed-compatible `test <name> ... ok` output; `run --interp` is accepted but
+  runs natively (there is no self-hosted interpreter). `check` validates the
+  frontend and prints `ok` on success. `profile` prints binary size and `size`
+  sections.
+- Native builds embed the runtime and use optimized clang flags by default
+  (`-O3 -march=native -flto -fuse-ld=lld -s -fno-stack-protector
+  -fno-asynchronous-unwind-tables -fno-unwind-tables`), switching to
+  sanitizer/debug flags when requested.
+- The runtime is a feature-parity self-hosted port split across
+  `compiler/crips_rt.c` and `compiler/crips_rt_async.c` rather than the literal
+  seed `runtime.c` text; it covers collections, smart pointers/locks/guards,
+  closures, formatting, tasks/cancellation/async I/O, networking/DNS, and
+  sanitizer-compatible cleanup.
 
-### 16.5 Crips-compiler port delta (seed-only item-2 surfaces)
+### 16.5 Crips-compiler port delta
 
-The Rust seed implementation is authoritative for item 2; `compiler/` remains
-a documented subset until item 1 porting work. Seed-only syntax/semantics added
-by the item-2 plan and not yet ported to `compiler/compiler.crips`:
-
-- **Contracts/coherence:** contract associated-type declarations
-  `(associated Name)`, projection types `Owner::Name`, impl bindings
-  `(associated Name Type)`, existential dynamic handles
-  `(any Contract Type* (associated Name Type)*)`, contract method qualification
-  `(Contract::method ...)`, orphan/local and generic-overlap coherence,
-  ambiguity-aware method resolution, gated
-  `unsafe-implement Transfer`/`Share`.
-- **Visibility/namespaces:** `(private field Type)` and
-  `(private case Name ...)`, per-blueprint/per-set constructor and field
-  resolution, qualified `Blueprint::Case`, private-case exhaustiveness rules.
-- **Error/cancellation/locks:** `Error-From` contract conversion through `?`;
-  Prelude `Transfer`, `Share`, `CancellationToken`, `Cancelled` and token/
-  `await-checked` builtins; compiler-native `Mutex`/`RwLock` values with safe
-  guard/scoped APIs and cooperative lock waits.
-- **Macro hygiene:** scope-set/definition-site canonicalization of free
-  template identifiers (including local/private items, imported aliases,
-  constructors, contract methods) and full typed/moded binder renaming.
-- **Const/static:** CTFE restrictions/limits, compile-time evaluation,
-  deterministic dependency order/cycle diagnostics, eager init and reverse
-  exit drops (the crips compiler currently accepts top-level consts lazily and
-  does not implement CTFE/exit drops).
-- **Tasks/layout/arithmetic:** user-written `(Task T)` annotations; front-end
-  infinite-layout diagnostics; checked `abs(MIN)`/shift-count/float-conversion
-  semantics and width edge diagnostics.
+The seed-only surfaces tracked by the completion plan (associated types and
+projections, dynamic `any`, `(Contract::method ...)`, coherence and ambiguity
+diagnostics, private fields/cases and visibility, `Error-From` conversion,
+cancellation/guards/locks, definition-site macro hygiene, const/static
+validation and deterministic initialization, `Task` annotations, recursive
+layout diagnostics, checked arithmetic/SIMD/asm, stdlib/async/concurrency) are
+ported to `compiler/compiler.crips`; the Rust seed remains only as bootstrap
+stage0 and parity oracle.
 
 ---
 
@@ -1641,10 +1622,28 @@ cases) are implemented, documented, and covered by the test suites listed in
    detection) and supports `CRIPS_SANITIZE=thread` for TSan. Sanitizer results
    are empirical evidence, not a proof; `LeakFree` still relies on
    `crips_runtime_cleanup` at exit as a safety net.
-10. **Crips-written compiler subset.** `compiler/` is the target self-hosted
-    compiler with its own documented limitations (fixed point verified; export
-    visibility not enforced; no full seed surface/stdlib/dynamic `any`/unsafe
-    gating/async/concurrency/SIMD; item-2 surfaces not yet ported per §16.5).
+10. **Crips-written compiler.** `compiler/` is the primary self-hosted compiler
+    and reaches a verified byte-identical stage2 = stage3 fixed point. It
+    implements the full seed surface, checker diagnostics (including export
+    visibility, unsafe gating, dynamic `any` contracts, generic/coherent impls,
+    const/static validation, macro definition-site hygiene, and path-precise
+    NLL view/borrow checks), stdlib sets, examples, concurrency/async/I/O, and
+    SIMD, with parity against the Rust seed over `tests/conformance`,
+    `tests/native`, `tests/native_fail`, `tests/compile_fail`, `examples`, and
+    `lib`. The Rust compiler remains only as bootstrap seed/oracle.
+    Approved replacement behaviors for the self-hosted CLI: `test` always uses
+    the native test harness and ignores `--interp`; `run` ignores `--interp`
+    and runs natively; `check` validates the front end and prints `ok` on
+    success; the runtime C source is embedded into generated C by locating
+    `compiler/crips_rt.c` (and `crips_rt_async.c`) from the input file's
+    ancestor directories or the current directory, so builds do not require
+    `-I compiler` or a fixed working directory; set lookup searches from the
+    input file's ancestor directories for `<Set>.crips` / `lib/<Set>.crips`
+    and then the working directory's `lib/`, with `Prelude` flattened first;
+    `profile` reports binary size and `size` sections rather than DWARF
+    section parsing. The self-hosted runtime is a feature-parity port of the
+    seed runtime (split across `compiler/crips_rt.c` and
+    `compiler/crips_rt_async.c`), not the same file text as the seed runtime.
 11. **No complete mechanized formal soundness/1.0 proof.** The safety case is
     an engineering argument plus tests and sanitizer evidence. Shared mutable
     capture cells synchronize whole-variable reads/`put!` but not concurrent

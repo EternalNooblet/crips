@@ -6,10 +6,10 @@
     (y Int))
 
   (blueprint Holder
-    (f (Cane () -> Point)))
+    (f (Cane () -> (view Point))))
 
   (blueprint ClosureHolder
-    (f (Cane ((view Point)) -> Point)))
+    (f (Cane ((view Point)) -> (view Point))))
 
   (cane view-of ((p (view Point))) -> (view Point)
     p)
@@ -48,18 +48,16 @@
 
   (cane nll-after-last-use ((c Bool)) -> Int
     (var p (Point 1 2))
-    (let v (view-of p))
-    (let f (cane () -> (view Point) v))
-    (let before (get (f) x))
+    (let get-x (cane () -> Int (get p x)))
+    (let before (get-x))
     (let after (mutate p))
     (+ before after))
 
   (cane stored-closure-nll ((c Bool)) -> Int
     (var p (Point 3 4))
-    (let v (view-of p))
-    (let h (Holder (cane () -> (view Point) v)))
+    (let h (ClosureHolder (cane ((x (view Point))) -> (view Point) x)))
     (let f (get h f))
-    (let before (get (f) x))
+    (let before (get (f p) x))
     (let after (mutate p))
     (+ before after))
 

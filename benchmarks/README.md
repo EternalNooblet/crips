@@ -64,6 +64,16 @@ benchmarks/run_baselines.sh          # RUNS defaults to 7; minimum is 5
 RUNS=5 benchmarks/run_baselines.sh
 ```
 
+The crips workload harness defaults to the self-hosted compiler
+`build/cripsc2` when present (override with `CRIPS_COMPILER=...`) and enforces
+the hard gate that every workload is faster and smaller than both baselines
+with identical checksums:
+
+```sh
+node benchmarks/measure_crips.mjs --runs 7
+CRIPS_COMPILER=./build/cripsc2 node benchmarks/measure_crips.mjs --runs 7
+```
+
 The harness removes `benchmarks/target/rust` before each Rust build and removes
 `benchmarks/blood/.blood` plus the output binary before each Blood build.
 Artifacts are copied/kept under `benchmarks/target/rust-bin/<name>` and

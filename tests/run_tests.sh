@@ -4,7 +4,10 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-BIN="${CRIPS_BIN:-$ROOT/compiler-rust/target/debug/crips}"
+BIN="${CRIPS_BIN:-$ROOT/build/cripsc2}"
+if [ ! -x "$BIN" ]; then
+  BIN="$ROOT/compiler-rust/target/debug/crips"
+fi
 if [ ! -x "$BIN" ]; then
   BIN="$ROOT/compiler-rust/target/release/crips"
 fi

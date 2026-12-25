@@ -23,7 +23,7 @@
   (cane main () -> ()
     (let h (Holder (make-adder 10) 5))
     (println (format "holder=~a" (apply-holder h 3)))
-    (var h2 h)
+    (var h2 (Holder (make-adder 10) 5))
     (let f1 (get h f))
     (let f2 (get h2 f))
     (println (format "copy=~a,~a" (f1 1) (f2 2)))

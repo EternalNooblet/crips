@@ -4,7 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CRIPS="${CRIPS_BIN:-./compiler-rust/target/debug/crips}"
+CRIPS="${CRIPS_BIN:-./build/cripsc2}"
+if [ ! -x "$CRIPS" ]; then
+  CRIPS="./compiler-rust/target/debug/crips"
+fi
 if [ ! -x "$CRIPS" ]; then
   CRIPS="./compiler-rust/target/release/crips"
 fi

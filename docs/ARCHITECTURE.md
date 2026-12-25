@@ -139,13 +139,17 @@ profile tools).
 
 ### 1.2 Crips-written compiler
 
-`compiler/compiler.crips` is the crips-written compiler (the target
-self-hosted compiler). It emits C11 and invokes clang, using
-`compiler/crips_rt.c` as its runtime include. `bash compiler/build.sh` runs the
-Rust seed in `compiler-rust/` → stage1 → stage2 → stage3 bootstrap and verifies
-stage2 = stage3 byte-identical; `bash compiler/tests/run.sh` checks 23 valid
-programs and 48 rejected programs. The supported subset, bootstrap details,
-runtime caveats, and known gaps are specified in `docs/SPEC.md` §16.4.
+`compiler/compiler.crips` is the primary crips-written self-hosted compiler. It
+emits C11, embeds the runtime (`compiler/crips_rt.c` plus
+`compiler/crips_rt_async.c`, located deterministically from the input path or
+working directory), and invokes clang. `bash compiler/build.sh` runs the Rust
+seed in `compiler-rust/` as stage0 only → stage1 → stage2 → stage3 bootstrap and
+verifies stage2 = stage3 byte-identical; `compiler/tests/run.sh` covers valid
+demos, the seed-surface conformance fixtures, and all compile-fail diagnostics.
+`tests/run_selfhost_parity.sh` compares the self-hosted compiler against the
+Rust seed across conformance, native, native-fail, compile-fail, examples, and
+all `lib/` sets. `docs/SPEC.md` §16.4 records the implemented behavior and
+approved CLI/runtime replacement details.
 
 ### 1.3 Performance requirement
 
@@ -178,10 +182,10 @@ times with all five workloads ahead of both baselines.
 5. **Standard library sets** (`lib/*.crips`) — trusted wrappers around `extern`
    C runtime primitives. Safe wrappers are expected to uphold their contracts;
    their unsafe bodies are the documented unsafe boundary.
-6. **Crips-written compiler** (`compiler/`) — independent implementation of a
-   documented subset (see `docs/SPEC.md` §16.4); its guarantees are limited to
-   its documented checks/tests and are not assumed for programs relying on the
-   full seed surface.
+6. **Crips-written compiler and runtime** (`compiler/`) — primary
+   implementation of the seed surface (see `docs/SPEC.md` §16.4); its guarantees
+   rest on its own checker/runtime and the parity, sanitizer, fixed-point, and
+   benchmark gates, not on the Rust seed.
 
 ### 2.2 Safety properties
 

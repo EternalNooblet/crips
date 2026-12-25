@@ -6,7 +6,7 @@
     (y Int))
 
   (blueprint Holder
-    (f (Cane () -> Point)))
+    (f (Cane () -> (view Point))))
 
   (cane view-of ((p (view Point))) -> (view Point)
     p)
@@ -16,10 +16,12 @@
       (put! p x 99)
       (get p x)))
 
-  (cane main () -> ()
-    (var p (Point 1 2))
-    (let v (view-of p))
-    (let h (Holder (cane () -> (view Point) v)))
+  (cane conflict ((p (edit Point))) -> Int
+    (let h (Holder (cane () -> (view Point) p)))
     (mutate p)
     (let f (get h f))
-    (println (format "v=~a" (get (f) x)))))
+    (get (f) x))
+
+  (cane main () -> ()
+    (var p (Point 1 2))
+    (println (format "v=~a" (conflict p)))))

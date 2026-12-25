@@ -16,7 +16,9 @@ const expected = {
   matmul: "329107716048",
   text: "1581327011706",
 };
-const compiler = path.join(root, "compiler-rust/target/release/crips");
+const selfCompiler = path.join(root, "build/cripsc2");
+const compiler = process.env.CRIPS_COMPILER
+  || (fs.existsSync(selfCompiler) ? selfCompiler : path.join(root, "compiler-rust/target/release/crips"));
 const outDir = path.join(root, "benchmarks/out");
 const binDir = path.join(root, "benchmarks/target/crips");
 fs.mkdirSync(outDir, { recursive: true });
@@ -117,3 +119,15 @@ for (const r of rows) {
 console.log(
   `Geomean speedup vs Blood ${summary.geomean_speedup_vs_blood}x, vs Rust ${summary.geomean_speedup_vs_rust}x; size advantage vs Blood ${summary.geomean_size_ratio_vs_blood}x, vs Rust ${summary.geomean_size_ratio_vs_rust}x; compile speedup vs Blood ${summary.geomean_compile_speedup_vs_blood}x, vs Rust ${summary.geomean_compile_speedup_vs_rust}x`
 );
+let gateOk = true;
+for (const r of rows) {
+  if (!(r.crips_ms < r.blood_ms && r.crips_ms < r.rust_ms)) {
+    console.error(`benchmark gate failed: ${r.name} runtime is not faster than both baselines`);
+    gateOk = false;
+  }
+  if (!(r.crips_bytes < r.blood_bytes && r.crips_bytes < r.rust_bytes)) {
+    console.error(`benchmark gate failed: ${r.name} binary is not smaller than both baselines`);
+    gateOk = false;
+  }
+}
+if (!gateOk) process.exit(1);

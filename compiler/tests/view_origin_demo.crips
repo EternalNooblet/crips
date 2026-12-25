@@ -36,7 +36,7 @@
           (get p x))))
 
   (cane main () -> ()
-    (let p (Point 1 2))
+    (var p (Point 1 2))
     (let b (Box (view-of p)))
     (let v (get b p))
     (println (format "stored=~a" (get v x)))

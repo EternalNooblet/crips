@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-BIN=./build/cripsc2
-OUT=build/compiler-tests
+BIN="${CRIPS_BIN:-./build/cripsc2}"
+OUT="${CRIPS_TEST_OUT:-build/compiler-tests}"
 mkdir -p "$OUT"
 
 if [ ! -x "$BIN" ]; then
@@ -86,9 +86,9 @@ check_ok copy_ownership_demo compiler/tests/copy_ownership_demo.crips compiler/t
 check_ok macros_demo compiler/tests/macros_demo.crips compiler/tests/expected/macros_demo.out
 
 check_bad bad_type.crips "type mismatch in binding x"
-check_bad bad_name.crips "unknown variable: missing-variable"
+check_bad bad_name.crips "unknown name 'missing-variable'"
 check_bad bad_call.crips "unknown name: no-such-cane"
-check_bad bad_arity.crips "wrong argument count for one"
+check_bad bad_arity.crips "expects 1 argument(s), got 2"
 check_bad bad_arith.crips "arithmetic expects numbers"
 check_bad bad_match_bool.crips "non-exhaustive match on Bool"
 check_bad bad_match_choice.crips "non-exhaustive match: missing B"
@@ -98,32 +98,32 @@ check_bad bad_type_name.crips "unknown type: NoSuchType"
 check_bad bad_generic.crips "missing type argument for generic blueprint: Maybe"
 check_bad bad_immutable.crips "put! target is immutable"
 check_bad bad_missing_contract.crips "missing method 'show'"
-check_bad bad_use_after_move.crips "use of moved value: tok"
-check_bad bad_double_move.crips "use of moved value: tok"
-check_bad bad_move_let.crips "use of moved value: tok"
-check_bad bad_move_put.crips "use of moved value: b"
-check_bad bad_move_constructor.crips "use of moved value: tok"
-check_bad bad_double_move_call.crips "use of moved value: tok"
-check_bad bad_take_param_reuse.crips "use of moved value: t"
+check_bad bad_use_after_move.crips "was moved"
+check_bad bad_double_move.crips "was moved"
+check_bad bad_move_let.crips "was moved"
+check_bad bad_move_put.crips "was moved"
+check_bad bad_move_constructor.crips "was moved"
+check_bad bad_double_move_call.crips "was moved"
+check_bad bad_take_param_reuse.crips "was moved"
 check_bad bad_move_view_into_take.crips "cannot move a view into take parameter: p"
 check_bad bad_return_view_local.crips "cannot return a view of local: p"
 check_bad bad_return_view_take.crips "cannot return a view of take parameter: p"
 check_bad bad_copy_noncopy_field.crips "Copy blueprint 'Boxed' has a non-Copy field"
 check_bad bad_edit_conflict_live_view.crips "cannot edit p while view v is live"
 check_bad bad_put_conflict_live_view.crips "cannot edit p while view v is live"
-check_bad bad_path_move_branch.crips "use of moved value: t"
-check_bad bad_loop_move_no_reinit.crips "use of moved value: t"
-check_bad bad_loop_break_move.crips "use of moved value: t"
-check_bad bad_loop_continue_move.crips "use of moved value: t"
-check_bad bad_loop_read_move.crips "use of moved value: t"
-check_bad bad_loop_continue_carrier.crips "use of moved value: t"
-check_bad bad_loop_nested_carrier.crips "use of moved value: t"
+check_bad bad_path_move_branch.crips "was moved"
+check_bad bad_loop_move_no_reinit.crips "was moved"
+check_bad bad_loop_break_move.crips "was moved"
+check_bad bad_loop_continue_move.crips "was moved"
+check_bad bad_loop_read_move.crips "was moved"
+check_bad bad_loop_continue_carrier.crips "was moved"
+check_bad bad_loop_nested_carrier.crips "was moved"
 check_bad bad_unreachable_return.crips "unreachable code after terminator"
 check_bad bad_unreachable_break.crips "unreachable code after terminator"
 check_bad bad_unreachable_panic.crips "unreachable code after terminator"
 check_bad bad_unreachable_match_return.crips "unreachable code after terminator"
-check_bad bad_match_move_arm.crips "use of moved value: t"
-check_bad bad_match_guard_move.crips "use of moved value: t"
+check_bad bad_match_move_arm.crips "was moved"
+check_bad bad_match_guard_move.crips "was moved"
 check_bad bad_view_alias_return.crips "cannot return a view of local: p"
 check_bad bad_view_expr_return.crips "cannot return a view of local: p"
 check_bad bad_view_onward_alias.crips "cannot edit p while view v2 is live"
@@ -134,5 +134,71 @@ check_bad bad_view_helper_local_return.crips "cannot return a view of local: p"
 check_bad bad_view_closure_stored_conflict.crips "cannot edit p while view h is live"
 check_bad bad_view_region_mismatch.crips "cannot return a view of local: local"
 
-echo "compiler tests: $ok run, $bad rejected, $fail failed"
+conf_ok=0
+check_conf() {
+  local name="$1" file="$2" out rc
+  set +e
+  out="$("$BIN" test "$file" "$OUT/conf_$name" 2>&1)"
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL conformance $file"
+    printf '%s\n' "$out" | tail -n 5
+    fail=$((fail + 1))
+  elif [[ "$out" != *"0 failed"* && "$out" != *"no tests"* ]]; then
+    echo "FAIL conformance $file: missing passing summary"
+    printf '%s\n' "$out" | tail -n 5
+    fail=$((fail + 1))
+  else
+    echo "ok conf $name"
+    conf_ok=$((conf_ok + 1))
+  fi
+}
+
+check_conf AnyContractArgs tests/conformance/AnyContractArgs.crips
+check_conf AnyGeneric tests/conformance/AnyGeneric.crips
+check_conf ContractsAdvanced tests/conformance/ContractsAdvanced.crips
+check_conf BorrowPrecisionContractDynamic tests/conformance/BorrowPrecisionContractDynamic.crips
+check_conf BorrowPrecisionNll tests/conformance/BorrowPrecisionNll.crips
+check_conf BorrowPrecisionFixedPoint tests/conformance/BorrowPrecisionFixedPoint.crips
+check_conf RegionInference tests/conformance/RegionInference.crips
+check_conf SimdTests tests/conformance/SimdTests.crips
+check_conf StringsAllocator tests/conformance/StringsAllocator.crips
+check_conf TransferShare tests/conformance/TransferShare.crips
+check_conf Unsafe tests/conformance/Unsafe.crips
+check_conf ConstStatic tests/conformance/ConstStatic.crips
+check_conf MacroHygieneTests tests/conformance/MacroHygieneTests.crips
+check_conf ConcurrencyInterp tests/conformance/ConcurrencyInterp.crips
+check_conf AsyncIOTests tests/conformance/AsyncIOTests.crips
+check_conf Stdlib tests/conformance/Stdlib.crips
+check_conf StdlibExtra tests/conformance/StdlibExtra.crips
+check_conf ViewClosureFields tests/conformance/ViewClosureFields.crips
+check_conf ErrorFrom tests/conformance/ErrorFrom.crips
+check_conf ContractViewSchemes tests/conformance/ContractViewSchemes.crips
+
+check_cf() {
+  local dir="$1" file="tests/compile_fail/$1/input.crips" expected out rc
+  expected="$(head -n 1 "tests/compile_fail/$dir/expected.txt")"
+  set +e
+  out="$("$BIN" "check" "$file" 2>&1)"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    echo "FAIL compile_fail/$dir: accepted"
+    fail=$((fail + 1))
+  elif [[ "$out" != *"$expected"* ]]; then
+    echo "FAIL compile_fail/$dir: missing '$expected'"
+    fail=$((fail + 1))
+  else
+    echo "ok reject compile_fail/$dir"
+    bad=$((bad + 1))
+  fi
+}
+
+for d in tests/compile_fail/*/; do
+  [ -f "$d/input.crips" ] || continue
+  check_cf "$(basename "$d")"
+done
+
+echo "compiler tests: $ok run, $conf_ok conformance, $bad rejected, $fail failed"
 [ "$fail" -eq 0 ]
