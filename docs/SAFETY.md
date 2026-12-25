@@ -8,13 +8,15 @@ which known gaps remain. See `docs/SPEC.md` for language semantics and
 `docs/PARITY.md` for the feature-by-feature test matrix.
 
 > **Bottom line:** The safe language surface (ownership/moves, views/edits,
-  bounds/type checks, deterministic cleanup, Transfer/Share gates, unsafe
-  gating, macro sandbox) is designed and largely implemented as a Rust-style
-  safety model. It is **not yet a complete soundness guarantee**: this audit
-  found a safe-code loop-move counterexample that produces a native
+  bounds/type checks, checked arithmetic, deterministic cleanup, Transfer/Share
+  gates, unsafe gating, macro sandbox) is designed and largely implemented as a
+  Rust-style safety model. It is **not yet a complete soundness guarantee**:
+  this audit found a safe-code loop-move counterexample that produces a native
   use-after-free under ASan, plus checker/interpreter/native gaps documented in
-  §6. Treat the implementation as a strong engineering baseline with open
-  soundness work, not as a formally verified or fully sound compiler.
+  §6. Checked arithmetic and `static`/`const` initialization parity gaps found
+  in the earlier audit are fixed and covered by regressions (§6.3/§6.4). Treat
+  the implementation as a strong engineering baseline with open soundness work,
+  not as a formally verified or fully sound compiler.
 
 ---
 
@@ -91,9 +93,10 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   checks for named canes/impl methods/returns; hidden region scheme
   (`view_deps`) fixed-point inference across canes and impl methods; spawn
   capture `Transfer`/`Share` validation.
-- **Range analysis (`range.rs`):** proves some integer operations/loop guards
-  cannot overflow so the native backend may elide checks; unproven operations
-  stay checked by design (see §5 for runtime arithmetic gaps).
+- **Range analysis (`range.rs`):** proves some `+ - *` integer operations/loop
+  guards cannot overflow so the native backend may elide checks; unproven
+  operations stay checked by design (checked arithmetic parity and remaining
+  edge cases are in §3.3).
 
 ### 2.2 Runtime/backend enforcement
 
@@ -106,6 +109,11 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
 - Scope temp frames (`crips_tmp_push/pop`, `crips_text_adopt/escape`) track owned
   `Text` allocation headers and reclaim unadopted temporaries at block/function
   exit; overflow to caller on return is handled by `crips_text_escape_val`.
+  Native `const`/`static` initialization uses `pthread_once` static storage and
+  parks initializer text allocations for process lifetime (`crips_tmp_park_and_pop`,
+  reclaimed by the runtime allocation registry at exit); native `Cell`/`RefCell`
+  handles are atomically reference-counted so `clone`/static access share
+  identity and drop at the last handle.
 - Reference-counted closure environments (`crips_env_alloc/retain/release`)
   with generated destructors for owning captures; runtime allocation registry
   tracks `crips_xmalloc` allocations and frees leftovers in
@@ -183,7 +191,8 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   Therefore P3 holds for normal control flow, not process-abort paths.
 - **Leak guarantees.** Runtime cleanup frees registered allocations at exit;
   raw `alloc` memory is not registered and must be freed by unsafe code. Some
-  interpreter/native paths may rely on runtime cleanup (see §6.4).
+  interpreter/native paths may rely on runtime cleanup (including process-lifetime
+  `static`/`const` storage; see §6.6).
 
 ### 3.2 P4 — Types, exhaustiveness, bounds, dynamic dispatch
 
@@ -223,48 +232,50 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   user declares such a contract, but the backends do not call a conversion
   method; only `Text` → `Problem` is implemented in `?`. Avoid defining a
   custom `Error-From` contract in the seed compiler until this is completed.
-- `const`/`static` native lowering emits accessor functions evaluated per use
-  while the interpreter memoizes; fresh mutable handles in `static` differ
-  between backends and must not be relied on.
+- `const`/`static` initializers are ordinary expressions evaluated lazily once
+  on first use in both backends (native uses thread-safe one-time static
+  storage; shared handles preserve identity, value containers copy per access).
+  Static storage persists to process exit without deterministic `Release`
+  cleanup; there is no compile-time constant-folding restriction and recursive
+  const/static cycles should be avoided.
 
 ### 3.3 P5 — Arithmetic safety
 
-**Intended guarantee:** integer `+ - * / %`, unary `-`, comparisons, and
-division/modulo by zero trap on overflow/zero; floats are IEEE-754 without
-integer-overflow traps. `range.rs` may elide checks only when it proves safety;
-otherwise checked operations remain.
+**Intended guarantee:** integer `+ - * / %` and unary `-` trap on overflow and
+division/modulo by zero at the operand's fixed width; floats are IEEE-754
+without integer-overflow or zero-division traps. `range.rs` may elide checks
+only when it proves safety; otherwise checked operations remain.
 
-**What is implemented:**
+**What is implemented (verified by regression tests):**
 
-- Native codegen emits `__builtin_*_overflow` checks for `+ - *` and unary
-  minus, zero checks for `/` and `%`, and traps via `crips_panic("integer
-  overflow")` / `"integer division by zero"` / `"integer modulo by zero"`.
-  `runtime.c` contains checked helper functions with `INT64_MIN / -1` handling;
-  the interpreter's `int_result` checks its `i128` result against the integer
-  width for unary minus and the many arithmetic paths, but see the gap below.
+- Native codegen emits `__builtin_{add,sub,mul}_overflow` checks for `+ - *`,
+  width-aware unary-minus checks (signed `MIN` and unsigned non-zero), zero
+  checks for `/` and `%`, and signed `MIN / -1` guards for all integer widths
+  (`I8`–`I64`, `ISize`, `U8`–`U64`, `USize`). Traps call
+  `crips_panic("integer overflow")` / `"integer division by zero"` /
+  `"integer modulo by zero"`; `%` with signed `MIN` and `-1` returns `0` without
+  C UB, matching the checked runtime helper.
+- The interpreter's `apply_builtin` converts operands with their fixed width,
+  performs checked arithmetic, explicitly handles division/modulo by zero and
+  `MIN / -1`, and traps with the same messages; unary minus is checked for all
+  widths. Unsigned widths are converted/masked without signed wrap confusion.
+- Native float `/` and interpreter float `/` both follow IEEE-754 (infinity /
+  NaN, no trap); `%` rejects floats at type check.
 - Unsafe `unchecked-*` operations bypass checks and are gated by `unsafe`
-  (§3.6).
+  (§3.6); unchecked division by zero/overflow remains UB in native code.
+- Regression evidence: `tests/conformance/ArithmeticStatic.crips`,
+  `tests/native/ArithmeticStatic.crips` (+`.expected`), and eight
+  `tests/native_fail/Arithmetic*.crips` cases run against both native and
+  interpreter (`Add/Sub/Mul/UnaryOverflow`, `IntMinDivNeg1`,
+  `IntMinDivNeg1Narrow`, `DivZero`, `ModZero`).
 
-**Limitations (verified in this audit):**
+**Remaining limitations:**
 
-- **Interpreter binary arithmetic overflow is not checked.** `interp.rs`
-  `apply_builtin` computes binary `+ - * / %` in `i128` and casts to `i64`
-  without calling `int_result`; e.g. `+ 9223372036854775807 1` prints
-  `-9223372036854775808` in `--interp` while native panics with integer
-  overflow. This is a memory-safety-neutral but specification/parity gap and
-  means the interpreter is not a reliable oracle for checked arithmetic.
-- **Native `INT_MIN / -1` is not guarded in the inline division lowering**,
-  despite the runtime helper guarding it. A probe `(let min -9223372036854775808)
-  (/ min -1)` produced garbage in native instead of panicking (C signed
-  division overflow is undefined behaviour). This is a real UB gap in native
-  arithmetic safety and should be fixed by branching to a checked helper for
-  `/`/`%` (or emitting an explicit `INT_MIN && -1` guard).
-- **Float division parity:** native emits C `/` (IEEE result `inf` for
-  `1.0 / 0.0`); the interpreter traps "float division by zero". Programs
-  relying on infinity/NaN must be aware of the interpreter difference.
-- `abs` on `INT_MIN`, shifts by out-of-range counts, and other C signed
-  overflow edge cases are not comprehensively specified/tested; treat only the
-  documented checked operations as covered.
+- `abs` on `INT_MIN`, shifts by out-of-range/negative counts, and other C
+  signed bitwise/shift edge cases are not comprehensively specified/tested;
+  treat only the documented checked operations (`+ - * / %`, unary `-`) as
+  covered. `unchecked-*` operations rely on unsafe caller invariants and are
+  undefined on C overflow/zero divisior.
 
 ### 3.4 P6 — Data-race freedom (`Transfer`/`Share`, tasks, syncing)
 
@@ -333,12 +344,16 @@ otherwise checked operations remain.
   library wrappers call them only inside `unsafe` and expose safe canes.
 - Unsafe operations are documented as having caller obligations: pointer
   validity/alignment/bounds/provenance, no double free/dangling use, no data
-  races through raw pointers, valid `asm` text/clobbers (currently no operand
-  constraints), and `unchecked-at`/`unchecked-set-at!` bounds. None of these are
-  dynamically checked.
-- `asm` is a literal statement template only; it cannot reference crips
-  variables or specify clobbers, so it is intentionally narrow. The interpreter
-  accepts only empty/`nop` templates and rejects other assembly as native-only.
+  races through raw pointers, valid `asm` templates/constraints/clobbers, and
+  `unchecked-at`/`unchecked-set-at!` bounds. None of these are dynamically
+  checked (constraint/clause syntax and operand places are checked statically).
+- `asm` accepts a literal template with structured `(in ...)`/`(out ...)`/
+  `(in-out ...)` operand constraints and `(clobber ...)` clauses, validated for
+  scalar operands, mutable output places, templates referencing `%N` operands,
+  duplicate outputs, and matching constraints. The interpreter supports a
+  subset of integer instructions (`mov`/`add`/`sub`/`imul`/`xor`/`and`/`or`/
+  `shl`/`shr`/`inc`/`dec`/`neg`/`nop`) and rejects unsupported instructions as
+  native-only; assembly correctness remains an unsafe obligation.
 - Manual `alloc`/`dealloc` use raw `malloc`/`free` in native code (not the
   runtime registry) and a modeled address space in the interpreter; leaks/double
   frees are possible only under unsafe code. The interpreter's pointer model
@@ -420,35 +435,41 @@ with `cargo build --release --manifest-path compiler/Cargo.toml`):
 
 | Suite / check | Command | Result |
 |---|---|---|
-| Interpreter conformance + compile-fail | `bash tests/run_tests.sh` | `44/44` files ok, `141` tests passed; `14/14` compile-fail; `155 passed, 0 failed` |
-| Native semantic fixtures | `bash tests/run_native_tests.sh` | `19 passed, 0 failed` (19 fixture files plus 5 output-checked `WorkStealing`/`AsyncIOCompletes` worker-mode reruns; see `docs/CONFORMANCE.md`) |
+| Interpreter conformance + compile-fail | `bash tests/run_tests.sh` | `47/47` files ok, `162` tests passed; `37/37` compile-fail; `199 passed, 0 failed` |
+| Native semantic fixtures | `bash tests/run_native_tests.sh` | `44 passed, 0 failed` (`24` fixture files plus `10` `native_fail` files checked in both native/interp modes; script also output-checks `6` worker-mode reruns of `WorkStealing`/`AsyncIOCompletes`/`AsyncCancelStress`; see `docs/CONFORMANCE.md`) |
 | Selfhost fixed point | `bash selfhost/build.sh` | stage2 = stage3 byte-identical; fixed point OK |
 | Selfhost tests | `bash selfhost/tests/run.sh` | `23 run, 48 rejected, 0 failed` |
-| Manual ASan+UBSan fixtures | generated C compiled with `-fsanitize=address,undefined`, `ASAN_OPTIONS=detect_leaks=1` | `LeakFree`, `TextClosureLeak`, `ScopeExact`: pass/clean |
+| Manual ASan+UBSan fixtures | generated C compiled with `-fsanitize=address,undefined`, `ASAN_OPTIONS=detect_leaks=1` | `LeakFree`, `TextClosureLeak`, `ScopeExact`, `ArithmeticStatic`, `GenericSmartPointers`: pass/clean |
 | Manual ASan counterexample | same build for safe loop-move probe | **heap-use-after-free** in `crips_tmp_detach` (see §6.1) |
 
 How the evidence maps to claims:
 
-- **Compile-fail cases** (`tests/compile_fail/`): 14 cases cover use-after-move
+- **Compile-fail cases** (`tests/compile_fail/`): 37 cases cover use-after-move
   (`use_after_move_take`), edit immutability (`edit_immutable_var`), edit vs live
   view (`edit_conflict_live_view`), view escape from local/take
   (`return_view_of_local`, `return_view_of_take_param`), non-exhaustive match,
-  type mismatch, unknown name, task non-Transfer/non-Share, unsafe gating (cane
-  and builtin), and `Copy`/`Release` conflicts. This is good coverage of the
+  type mismatch, unknown name, task non-Transfer/non-Share, unsafe gating (cane,
+  builtin, asm), `Copy`/`Release` conflicts, `Array` length/arity/element/type
+  checks, `SIMD` family/lane/constructor/type checks, and `asm`
+  constraint/operand/clause/output-place checks. This is good coverage of the
   checker's main rejection paths.
 - **Interpreter conformance** (`tests/conformance/`): covers records/choices,
   generics, contracts/defaults/bounds, Outcome/`?`, closures, loops, builtins,
   macros/hygiene, modules/imports/consts, eager tasks, unsafe, Release/Copy
-  observable order, dynamic dispatch/generic impls, iterators, SIMD,
-  smart-pointer/collections/allocator/strings/parallel APIs, async file
-  emulation, stdlib sets, and cross-set region inference.
+  observable order, dynamic dispatch/generic impls, iterators, SIMD (128/256),
+  arrays/hash collections, smart-pointer/collections/allocator/strings/parallel
+  APIs, async file emulation, stdlib sets, cross-set region inference, and
+  checked arithmetic + `static`/`const` identity (`ArithmeticStatic`).
 - **Native fixtures**: cover dynamic dispatch/writeback, deterministic
   `Release` order, auto-join, Copy values, cleanup fixtures (`LeakFree`,
-  `TextClosureLeak`, `ScopeExact`; manual ASan+UBSan clean as noted below), concurrency
-  primitives/TCP, smart pointers/collections/allocator, work stealing
-  (`CRIPS_WORKERS=1/2`), async file/TCP/UDP/DNS with cancellation/release/slot
-  reuse and `CRIPS_WORKERS`/`CRIPS_IO_WORKERS` variants, iterators, parallel
-  lists, SIMD, and unsafe surface.
+  `TextClosureLeak`, `ScopeExact`; manual ASan+UBSan clean as noted below),
+  checked arithmetic/static identity (`ArithmeticStatic`), arrays, hash
+  collections, structured `asm` operands, concurrency primitives/TCP, smart
+  pointers/collections/allocator, work stealing (`CRIPS_WORKERS=1/2`), async
+  file/TCP/UDP/DNS with cancellation/release/slot reuse and
+  `CRIPS_WORKERS`/`CRIPS_IO_WORKERS` variants (`AsyncCancelStress` included),
+  iterators, parallel lists, SIMD (128/256), and unsafe surface. `native_fail`
+  cases cover bounds and checked-arithmetic trap parity in both backends.
 - **Selfhost tests**: 23 valid programs exercise loops, records/choices,
   imports, prelude, generics/contracts/defaults/generic impls, closures
   (including lifecycle/mutable cells/list ops/record fields/view origins),
@@ -465,12 +486,14 @@ How the evidence maps to claims:
   `-fsanitize=address,undefined` and are the source for the clean/counterexample
   results above. `LeakFree`'s cleanup also benefits from
   `crips_runtime_cleanup`, so it is not a standalone proof of zero leaks.
+Static `const`/`static` storage intentionally lives for process lifetime and is
+reclaimed by the allocation registry at exit rather than deterministic drop
+helpers.
 - **Not covered by tests (visible gaps):** loop-carried moves without
   reinitialization, closure-returned views, stored views in blueprint fields,
-  `INT_MIN / -1`, interpreter binary overflow, `static` initialization identity,
-  custom `Error-From`, `Array<T,N>` usability, bucketed Map/Set asymptotics,
-  exotic SIMD/asm operands, TSan/loom-style concurrency verification, and
-  selfhost behavior outside its documented subset.
+  `abs(INT_MIN)`/shift edge cases, custom `Error-From`, exotic SIMD/target
+  intrinsics, TSan/loom-style concurrency verification, and selfhost behavior
+  outside its documented subset.
 
 ---
 
@@ -485,8 +508,8 @@ How the evidence maps to claims:
    interpreter evaluates left-to-right; C native output does not guarantee
    order).
 4. Programs avoid the known unsupported/gap areas in §6 (especially
-   loop-carried moves, closure/stored views, custom `Error-From`, `static`
-   mutable handles) until fixed.
+   loop-carried moves, closure/stored views, custom `Error-From`, and
+   recursive/side-effecting `static` assumptions beyond once-only init).
 5. The target platform provides the assumed sizes (64-bit `USize`/`ISize`),
    pthreads/ucontext, C11 atomics, and enough task stack (256 KiB per task).
 6. Sanitizer/test evidence is empirical; Rust/LLVM/C trust bases are assumed
@@ -546,22 +569,26 @@ pattern.
   compile-fail tests and native/interp fixtures. Document these as unsupported
   until fixed.
 
-### 6.3 Arithmetic gaps (see §3.3)
+### 6.3 Arithmetic gaps — resolved (see §3.3)
 
-- Interpreter binary `+ - * / %` lacks overflow checks; native `/` misses
-  `INT_MIN / -1`; float division differs. Fix interpreter arithmetic to use
-  checked width-aware `int_result`-style checks, route native `/`/`%` through
-  checked helpers (including `INT_MIN/-1`), and align float/zero semantics or
-  document them uniformly.
+Previously the interpreter skipped overflow checks and native inline `/` missed
+`INT_MIN / -1`, and float division differed. Now both backends perform
+width-aware checked `+ - * / %` and unary `-` (trap messages aligned; signed
+`INT_MIN % -1` = 0), and both use IEEE-754 float division. Regressions:
+`tests/conformance/ArithmeticStatic.crips`, `tests/native/ArithmeticStatic.crips`,
+and eight `tests/native_fail/Arithmetic*.crips` cases run in native+interp.
+Remaining edge cases (`abs(INT_MIN)`, shifts/bitwise C signed edges) stay
+documented in §3.3.
 
-### 6.4 `const`/`static` lowering parity
+### 6.4 `const`/`static` lowering parity — resolved
 
-Native accessor functions re-evaluate `const`/`static` expressions on each use
-while the interpreter memoizes the first result. A `static` holding a fresh
-mutable `Cell`/`Rc` therefore gets per-use identity in native code. Fix by
-emitting initialized static storage or a one-time initialization path (and
-define allowed constant expressions); until then avoid side-effecting
-constants/statics.
+Both backends now lazily initialize `const`/`static` values exactly once on
+first use and return value copies/shared handle clones consistently; native uses
+`pthread_once` static storage with process-lifetime text/temp parking and
+reference-counted `Cell`/`RefCell` handles. Side effects run once and shared
+handle identity matches; `ArithmeticStatic` conformance/native fixtures cover
+it. Remaining semantics: no compile-time constant-folding restriction/cycles,
+and static storage is not deterministically dropped at exit.
 
 ### 6.5 Mutable closure captures parity
 
@@ -581,10 +608,12 @@ them unsupported.
   observable cleanup output and the runtime registry.
 - Selfhost limitations/claims not fully revalidated here (subset surface;
   `selfhost/README.md` notes export visibility not enforced for its compiler).
-- `Array<T,N>` minimal placeholder; `Map`/`Set` insertion-ordered linear
-  storage; SIMD breadth explicit; `asm` literal templates without operand
-  constraints—all tracked in `docs/HANDOFF.md` / `docs/PARITY.md`, delegated to
-  other workstreams and **not** claimed solved by this document.
+- Remaining feature limits (not soundness-regression items here): fixed-size
+  `Array<T,N>` with literal length; bucketed insertion-order `Map`/`Set` with
+  aliases sharing the same implementation; explicit 128-bit/256-bit SIMD
+  families only; structured `asm` constraints/clobbers with a subset interpreter
+  simulator; async cancellation-aware helpers with abandoned DNS resolver
+  requests joined at shutdown—tracked in `docs/HANDOFF.md` / `docs/PARITY.md`.
 
 ---
 
@@ -597,9 +626,9 @@ When fixing the gaps above, update this document and add regression evidence:
 2. Enable optional sanitizer flags in the native test harness (e.g.
    `CRIPS_ASAN=1` adding `-fsanitize=address,undefined`) so the documented ASan
    claims are reproducible by one command.
-3. Add arithmetic edge-case tests (native + interpreter) for overflow,
-   `INT_MIN/-1`, division/modulo by zero, and float zero division; document the
-   chosen float semantics.
+3. Arithmetic/static regressions are in place (`ArithmeticStatic` conformance
+   + native fixture and `native_fail/Arithmetic*`); keep extending tests for any
+   future checked-operation edge cases and keep IEEE float division documented.
 4. Add closure/stored-view compile-fail tests and selfhost/seed parity tests.
 5. Keep this safety case honest: an engineering argument plus tests and
    sanitizer evidence is not a mechanized soundness proof.

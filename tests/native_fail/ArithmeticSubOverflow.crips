@@ -1,0 +1,4 @@
+(set NativeArithmeticSubOverflow
+  (export main)
+  (cane main () -> ()
+    (println (format "~a" (- -9223372036854775808 1)))))

@@ -70,17 +70,19 @@ bash tests/run_tests.sh
 Tracked v0.2 gaps are implemented; see `docs/HANDOFF.md` for the verified
 baseline, `docs/SPEC.md` for what is actually specified/implemented,
 `docs/SAFETY.md` for the engineering safety case and open defects, and
-`docs/PARITY.md` for test coverage and parity gaps. This is not a claim of
-complete 1.0 soundness: the safety audit records open gaps (notably a seed
-borrow-checker loop-carried move defect, closure/stored-view checker gaps,
-interpreter/native arithmetic and mutable-capture differences, and
+`docs/PARITY.md` for test coverage and parity gaps. Checked arithmetic/float
+division and `static`/`const` first-use initialization parity are implemented
+with regressions (`ArithmeticStatic` fixtures and `native_fail/Arithmetic*`
+trap cases). This is not a claim of complete 1.0 soundness: the safety audit
+records remaining open gaps (notably a seed borrow-checker loop-carried move
+defect, closure/stored-view checker gaps, mutable-capture differences, and
 non-sanitized default native tests).
 
 - Memory/ownership: `Text`, temporaries, and closure environments are released at territorial/block scope with refcounted closure environments, and hidden region schemes are solved across sets to a fixed point.
-- Tasks: stackful tasks suspend and resume on `await` and async I/O; synchronous blocking calls use a dedicated blocking pool; async slots shrink when released. Language-level task cancellation propagation is not implemented; cancellation/timeouts are library APIs (`Async`, `Concurrency.CancellationToken`), and the interpreter executes tasks eagerly. Mutable closure captures are also inconsistent between seed backends (native snapshot vs interpreter shared env).
-- Unsafe: raw pointers/arithmetic, unchecked arithmetic/casts/indexing, manual allocation, inline literal `asm` templates, and target intrinsics are exposed behind unsafe contexts.
-- Standard library: compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`, ordered `Map`/`Set` (linear insertion-order storage; not yet bucketed hash tables), `Deque`, `Iterator` contract with `for` over custom iterators, `Strings`, `Parallel`, allocator-aware `BumpList`, condition variables/barriers, explicit atomic orderings, and explicit SIMD types/intrinsics (`F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16`).
-- `Array<T, N>` remains a minimal placeholder; SIMD covers the listed 128-bit families; inline `asm` templates do not take operand constraints; async helper-pool cancellation/deadline returns without waiting for the blocking helper; and `matmul` remains the documented benchmark caveat (~2% behind Rust in the committed report). These gaps are left open for other workstreams.
+- Tasks: stackful tasks suspend and resume on `await` and async I/O; synchronous blocking calls use a dedicated blocking pool; async slots shrink when released. File/TCP/UDP async helpers poll nonblockingly and unwind promptly on cancel/deadline; DNS helpers abandon an owned refcounted resolver request (uninterruptible `getaddrinfo` worker joined at shutdown). Language-level task cancellation propagation is not implemented; cancellation/timeouts are library APIs (`Async`, `Concurrency.CancellationToken`), and the interpreter executes tasks eagerly. Mutable closure captures are also inconsistent between seed backends (native snapshot vs interpreter shared env).
+- Unsafe: raw pointers/arithmetic, unchecked arithmetic/casts/indexing, manual allocation, inline `asm` templates with structured `in`/`out`/`in-out` operand constraints and `clobber` clauses, and target intrinsics are exposed behind unsafe contexts (interpreter simulates a subset of integer asm instructions and rejects others as native-only).
+- Standard library: compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`, bucketed insertion-order `Map`/`Set` (`HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` aliases share the implementation), `Deque`, fixed-size `Array<T,N>` (`array`/`array-filled`/`array-new`, checked operations and element cleanup), `Iterator` contract with `for` over custom iterators, `Strings`, `Parallel`, allocator-aware `BumpList`, condition variables/barriers, explicit atomic orderings, and explicit SIMD 128-bit (`F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16`) and 256-bit (`F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32`) types/intrinsics.
+- Remaining limits: `Array<T,N>` is fixed-size with a literal length (no grow/shrink surface); `HashMap`/`OrderedMap` aliases share one bucketed implementation; SIMD covers the explicit 128/256-bit families (exotic target intrinsics are not exposed); interpreter asm covers a subset of integer instructions; the async DNS resolver worker may finish after an abandoned request (joined at shutdown); and `matmul` remains the documented benchmark caveat (~2% behind Rust in the committed report). These limits are left open for other workstreams.
 
 ## Verification
 

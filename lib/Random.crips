@@ -9,7 +9,7 @@
 
   (cane next-u64 ((r (edit Rng))) -> U64
     (let s (get r state))
-    (let ns (+ (* s 6364136223846793005u64) 1442695040888963407u64))
+    (let ns (unsafe (unchecked-add (unchecked-mul s 6364136223846793005u64) 1442695040888963407u64)))
     (put! r state ns)
     ns)
 

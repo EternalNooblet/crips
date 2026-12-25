@@ -816,6 +816,30 @@ static void crips_tmp_frame_cleanup(crips_tmp_frame* f) {
     if (crips_tmp_top == f) crips_tmp_pop(f);
 }
 
+/* Detach every allocation from a static-initializer frame and restore the
+   previous frame without freeing them. Static values live for process
+   lifetime; the allocation registry still frees them at runtime cleanup. */
+static void crips_tmp_park_and_pop(crips_tmp_frame* f) {
+    if (!f) return;
+    while (crips_tmp_top && crips_tmp_top != f) {
+        crips_tmp_frame* inner = crips_tmp_top;
+        while (inner->head) {
+            crips_str_alloc* a = inner->head;
+            crips_tmp_detach(a);
+        }
+        crips_tmp_top = inner->prev;
+        inner->head = NULL;
+    }
+    if (crips_tmp_top == f) {
+        while (f->head) {
+            crips_str_alloc* a = f->head;
+            crips_tmp_detach(a);
+        }
+        crips_tmp_top = f->prev;
+        f->head = NULL;
+    }
+}
+
 static crips_str crips_str_alloc_owned(size_t len) {
     crips_str_alloc* a = (crips_str_alloc*)crips_xmalloc(sizeof(crips_str_alloc) + len + 1);
     a->prev_frame = NULL;

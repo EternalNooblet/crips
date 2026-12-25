@@ -1,0 +1,4 @@
+(set NativeArithmeticDivZero
+  (export main)
+  (cane main () -> ()
+    (println (format "~a" (/ 1 0)))))

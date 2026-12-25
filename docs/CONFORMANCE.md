@@ -33,19 +33,21 @@ compile-fail expectation is not met.
 Current result (verified 2026-12-24, release seed compiler):
 
 ```
-conformance: 44/44 files ok, 141 tests passed, 0 failed
-compile-fail: 14/14 cases passed
-TOTAL: 155 passed, 0 failed
+conformance: 47/47 files ok, 162 tests passed, 0 failed
+compile-fail: 37/37 cases passed
+TOTAL: 199 passed, 0 failed
 ```
 
 Additional checks:
 
-- `./tests/run_native_tests.sh` — 19 native fixture files, 19 base checks passed
-  (plus 5 additional reruns of `WorkStealing.crips` and
-  `AsyncIOCompletes.crips` under `CRIPS_WORKERS=1/2` and
-  `CRIPS_IO_WORKERS=2`; these extra runs are checked for output match and
-  counted only in the failure counter by the script, not in the `passed`
-  total).
+- `./tests/run_native_tests.sh` — 24 native fixture files, 24 base checks passed,
+  plus 10 `native_fail` files checked in both native and interpreter modes
+  (`44 passed, 0 failed`). The script also output-checks 6 additional reruns:
+  `WorkStealing.crips` (`CRIPS_WORKERS=1/2`), `AsyncIOCompletes.crips`
+  (`CRIPS_WORKERS=1/2` and `CRIPS_WORKERS=1 CRIPS_IO_WORKERS=2`), and
+  `AsyncCancelStress.crips` (`CRIPS_WORKERS=1 CRIPS_IO_WORKERS=1
+  CRIPS_DNS_WORKERS=1`, timeout 30); these reruns are counted only in the
+  failure counter by the script, not in the `passed` total.
 - `bash selfhost/build.sh` — fixed point (stage2 = stage3 byte-identical).
 - `bash selfhost/tests/run.sh` — `23 run, 48 rejected, 0 failed`.
 
@@ -56,8 +58,8 @@ native run is therefore not ASan-instrumented; it checks observable fixture
 output and cleanup behavior (and `crips_runtime_cleanup` frees registered
 allocations at exit). Manual ASan+UBSan recompiles of generated C are documented
 in `docs/SAFETY.md` and `docs/PARITY.md`; those manual runs verified clean for
-`LeakFree`, `TextClosureLeak`, and `ScopeExact` and exposed a separate safe
-loop-move UAF counterexample.
+`LeakFree`, `TextClosureLeak`, `ScopeExact`, `ArithmeticStatic`, and
+`GenericSmartPointers`, and exposed a separate safe loop-move UAF counterexample.
 
 ## Positive coverage
 
@@ -65,7 +67,9 @@ loop-move UAF counterexample.
 |---|---:|---|
 | `AllocatorTests.crips` | 1 | `Allocator` contract with `BumpArena` implementation over arena primitives |
 | `AnyGeneric.crips` | 3 | Dynamic dispatch of concrete + generic impls, edit-through-`any` writeback/frozen copy, first-class generic canes |
-| `AsyncIOTests.crips` | 6 | `Async` file job starts/results, polling/await/error accessors, invalid handles, cancellation/timeouts, release/stale-handle and slot reuse (file emulation; UDP/DNS/TCP native-only) |
+| `ArithmeticStatic.crips` | 3 | Checked arithmetic across widths/unary/div-rem, IEEE float division, `static`/`const` one-time init and shared `Cell`/`Rc` identity |
+| `ArrayTests.crips` | 7 | Fixed-size `Array<T,N>` construction/indexing/mutation/iteration/clone/cleanup/unchecked access |
+| `AsyncIOTests.crips` | 7 | `Async` file job starts/results, polling/await/error accessors, invalid handles, cancellation/timeouts, release/stale-handle and slot reuse (file emulation; UDP/DNS/TCP native-only) |
 | `Basics.crips` | 6 | Records, field get/put, choices, exhaustive match, literal/or/guard/bool patterns, `take` param |
 | `Builtins.crips` | 5 | Lists, `clone`/mutation, text helpers, formatting, `parse-int`/`parse-float`, bytes, numeric/bitwise ops |
 | `Closures.crips` | 4 | Anonymous canes, named canes as values, higher-order canes, closures capturing outer bindings |
@@ -75,6 +79,7 @@ loop-move UAF counterexample.
 | `DropCopy.crips` | 7 | `Release` order/fields/choices/`put!`/moves, `Copy` blueprint use-after-take, `Copy` view params |
 | `GenericCollections.crips` | 3 | Compiler-native `Map`, `Set`, `Deque` operations |
 | `Generics.crips` | 4 | Generic `Pair`, generic choice `Either`, generic canes, `Maybe`, inference/specialization |
+| `HashCollections.crips` | 6 | Bucketed `Map`/`Set` insertion order, growth/collisions/removal, structural/hashable keys, aliases |
 | `Helper.crips` | 0 | Imported helper set (exports cane, blueprint, const) |
 | `Iterators.crips` | 3 | `Iterator` contract with `for` over custom iterators, break/continue, owned text yields |
 | `Loops.crips` | 5 | `while`, `continue`, `break`, value-returning `loop`, `for` over ranges/lists, pattern destructuring |
@@ -85,7 +90,7 @@ loop-move UAF counterexample.
 | `ReaderTests.crips` | 3 | In-language reader: `tokenize`, `parse-all`, `render` (`lib/Reader.crips`) |
 | `RegionHelper.crips` | 0 | Imported helper set for cross-set view-return schemes |
 | `RegionInference.crips` | 1 | Cross-set region schemes track contributing inputs |
-| `SimdTests.crips` | 1 | SIMD constructors, arithmetic, lanes, reductions, fma/dot, all listed families |
+| `SimdTests.crips` | 4 | SIMD constructors, arithmetic, lanes, reductions, fma/dot across listed 128-bit and 256-bit families |
 | `SmartPointersTests.crips` | 5 | `SmartPointers` Cell/RefCell/Rc/Arc/Weak/Arena wrappers, weak upgrade/liveness, borrow/use-after-drop behavior |
 | `StdlibBitset.crips` | 2 | `Bitset` bit operations over list words |
 | `StdlibCollectionsExtra.crips` | 3 | `CollectionsExtra` sort/dedup/set/map/deque helpers |
@@ -106,10 +111,10 @@ loop-move UAF counterexample.
 | `Tasks.crips` | 4 | `spawn` closure/named cane, `await`, transferable captures, multiple tasks (interpreter executes eagerly) |
 | `TypedBindings.crips` | 2 | Typed `let`/`var` bindings, `text-concat-many`, `system`, `read-text!`/`write-text!` |
 | `Unsafe.crips` | 1 | `unsafe` block and unsafe computation |
-| `UnsafeSurface.crips` | 2 | Raw pointers/manual allocation, pointer address/arithmetic, unchecked ops, `asm`, intrinsics |
+| `UnsafeSurface.crips` | 3 | Raw pointers/manual allocation, pointer address/arithmetic, unchecked ops, `asm`, intrinsics |
 
-Total: 44 conformance files (42 test-bearing + 2 helpers), 141 tests, plus 14
-compile-fail cases (155 checks total). Examples are verified natively and via
+Total: 47 conformance files (45 test-bearing + 2 helpers), 162 tests, plus 37
+compile-fail cases (199 checks total). Examples are verified natively and via
 interpreter where useful:
 
 ```sh
@@ -122,6 +127,8 @@ compiler/target/release/crips run --interp examples/tasks.crips
 ```
 
 ## Compile-fail coverage
+
+All 37 cases pass:
 
 | Case | Expected diagnostic substring |
 |---|---|
@@ -136,9 +143,32 @@ compiler/target/release/crips run --interp examples/tasks.crips
 | `task_non_transfer` | `cannot be moved into a spawned task because its type is not Transfer` |
 | `task_non_share` | `is not Share and cannot be viewed from a spawned task` |
 | `unsafe_requires_block` | `requires an unsafe block` |
+| `unsafe_builtin_requires_block` | `requires an unsafe block` |
 | `release_copy_conflict` | `implements Release and cannot also be Copy` |
 | `copy_noncopy_field` | `has a non-Copy field` |
-| `unsafe_builtin_requires_block` | `requires an unsafe block` |
+| `asm_bad_constraint` | `asm out constraint 'r' must start with '='` |
+| `asm_bad_matching` | `asm input matching constraint '0' must refer to an output operand` |
+| `asm_duplicate_output` | `asm output place 'x' appears more than once` |
+| `asm_input_prefix` | `asm input constraint must not start with '+'` |
+| `asm_non_scalar_operand` | `asm operands must have a scalar type, found Text` |
+| `asm_output_immutable` | `asm output operand 'x' is not mutable` |
+| `asm_output_not_place` | `asm output operand must be a mutable variable or field place` |
+| `asm_requires_block` | `requires an unsafe block` |
+| `asm_unknown_clause` | `unknown asm clause 'read'; expected in, out, in-out, or clobber` |
+| `asm_unknown_operand` | `asm template references operand %2 but only 2 operand(s) are declared` |
+| `array_element_type_mismatch` | `array elements must have the same type` |
+| `array_infer_length` | `cannot infer array length` |
+| `array_invalid_arity` | `Array expects 2 type argument(s), got 1` |
+| `array_invalid_length` | `Array length must be a non-negative integer literal` |
+| `array_length_mismatch` | `declared as (Array Int 4) but value has type (Array Int 3)` |
+| `array_set_type_mismatch` | `set-at! value does not match array element type` |
+| `simd_constructor_lane_type` | `F32x8 lane 8 expects F32, found Int` |
+| `simd_family_mismatch` | `simd-add arguments must have the same SIMD vector type` |
+| `simd_fma_int` | `simd-fma requires a floating-point SIMD vector` |
+| `simd_lane_out_of_bounds` | `simd-lane index 8 out of bounds for F32x8 (8 lanes)` |
+| `simd_lane_type` | `simd-set-lane value for F32x8 expects F32, found Int` |
+| `simd_sqrt_int` | `simd-sqrt requires a floating-point SIMD vector` |
+| `simd_wrong_lane_count` | `F32x8 expects 8 argument(s)` |
 
 ## Native semantic fixtures (`tests/run_native_tests.sh`)
 
@@ -146,27 +176,41 @@ compiler/target/release/crips run --interp examples/tasks.crips
 |---|---|
 | `tests/native/AllocatorNative.crips` | `Allocator` contract and `BumpArena` arena primitives in native builds |
 | `tests/native/AnyGeneric.crips` | Generic + concrete dynamic dispatch, edit-through-`any` writeback, immutable copy, first-class generic canes |
-| `tests/native/AsyncIOCompletes.crips` | Async text file read/write jobs, missing-file errors, concurrent file tasks, loopback async TCP echo, UDP loopback send/recv, DNS localhost/timeout, start/await timeout, cancellation, 1000-cycle job release/slot-reuse stress, concurrent file/TCP jobs with dynamic I/O pool growth, `CRIPS_WORKERS=1` helping; rerun with workers=1/2 and `CRIPS_IO_WORKERS=1/2/6/8` variants |
+| `tests/native/ArithmeticStatic.crips` | Checked integer arithmetic across widths, `INT_MIN` div/rem, IEEE float division, `static`/`const` once-init/shared identity |
+| `tests/native/ArrayNative.crips` | Fixed-size `Array<T,N>` construction/indexing/mutation/iteration/clone/nested/cleanup |
+| `tests/native/AsmOperands.crips` | Structured inline `asm` with `out`/`in`/`in-out` constraints, field places, and `clobber "cc"` |
+| `tests/native/AsyncCancelStress.crips` | FIFO/read/write cancellation/deadline unwinding, slot reuse, DNS abandon/join stress (rerun with workers/IO/DNS env) |
+| `tests/native/AsyncIOCompletes.crips` | Async text file read/write jobs, missing-file errors, concurrent file tasks, loopback async TCP echo, UDP loopback send/recv, DNS localhost/timeout, start/await timeout, cancellation, 1000-cycle job release/slot-reuse stress, concurrent file/TCP jobs with dynamic I/O pool growth, `CRIPS_WORKERS=1` helping; rerun with workers=1/2 and `CRIPS_WORKERS=1 CRIPS_IO_WORKERS=2` |
 | `tests/native/AutoJoin.crips` | Structured task scope auto-joins un-awaited tasks; `await` still returns result |
 | `tests/native/ConcurrencyExtended.crips` | Ordered atomics/fence, condvar timeout/notify, barrier with spawned task, async job release/table stats |
 | `tests/native/ConcurrencyNet.crips` | Mutex primitives, concurrent atomic increments, int/text channels, cancellation token, loopback TCP echo |
 | `tests/native/CopyValue.crips` | `Copy` blueprint value semantics across `take` and default view params |
 | `tests/native/DropRelease.crips` | `Release` order across scopes, fields, choices, `take`, returns, `put!` |
 | `tests/native/GenericCollections.crips` | Native `Map`/`Set`/`Deque` operations including text elements |
-| `tests/native/GenericSmartPointers.crips` | Compiler-native `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena` builtins |
+| `tests/native/GenericSmartPointers.crips` | Compiler-native `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena` builtins (manual ASan+UBSan clean) |
+| `tests/native/HashCollections.crips` | Native bucketed `Map`/`Set` growth, collisions, removal/order, hashing, clone, nested keys |
 | `tests/native/Iterators.crips` | Native `for` over custom `Iterator` with break/continue |
 | `tests/native/LeakFree.crips` | List/List-of-List/Bytes/Box/record fields/Release cleanup (manual ASan+UBSan clean; default script runs non-instrumented) |
 | `tests/native/ParallelIterators.crips` | Native `Parallel` map/sum/count over lists |
 | `tests/native/ScopeExact.crips` | Scope-exact `Release` and `Text`/closure cleanup output (manual ASan+UBSan clean) |
-| `tests/native/Simd.crips` | Native SIMD families/constructors/arithmetic/lanes/reductions |
+| `tests/native/Simd.crips` | Native SIMD 128-bit and 256-bit families/constructors/arithmetic/lanes/reductions |
 | `tests/native/SmartPointersNative.crips` | `SmartPointers` wrapper Cell/RefCell/Rc/Weak/Arena native primitives and parity |
 | `tests/native/TextClosureLeak.crips` | Text allocation cleanup, closures capturing Text/List, nested format/concat, source guard preservation (manual ASan+UBSan clean) |
 | `tests/native/UnsafeSurface.crips` | Raw pointers, manual allocation, unchecked casts/indexing, `asm "nop"`, popcount/byte-swap |
 | `tests/native/WorkStealing.crips` | Nested stackful work-stealing spawn/await/join with worker help (rerun with `CRIPS_WORKERS=1` and `2`) |
 
-`tests/run_native_tests.sh` reports `19 passed, 0 failed` for the 19 fixture
-files, plus output-checked reruns of `WorkStealing.crips` (workers=1/2) and
-`AsyncIOCompletes.crips` (workers=1/2, and workers=1 with `CRIPS_IO_WORKERS=2`).
+`tests/native_fail/` has 10 fixture files checked in both native and interpreter
+modes (expected panic substring in `.expected`): `ArrayBoundsRead`,
+`ArrayBoundsWrite`, and `ArithmeticAddOverflow`, `ArithmeticSubOverflow`,
+`ArithmeticMulOverflow`, `ArithmeticUnaryOverflow`, `ArithmeticIntMinDivNeg1`,
+`ArithmeticIntMinDivNeg1Narrow`, `ArithmeticDivZero`, `ArithmeticModZero`.
+
+`tests/run_native_tests.sh` reports `44 passed, 0 failed` (24 fixture files + 10
+`native_fail` files in two modes), plus output-checked reruns of
+`WorkStealing.crips` (`CRIPS_WORKERS=1/2`), `AsyncIOCompletes.crips`
+(`CRIPS_WORKERS=1/2`, `CRIPS_WORKERS=1 CRIPS_IO_WORKERS=2`), and
+`AsyncCancelStress.crips` (`CRIPS_WORKERS=1 CRIPS_IO_WORKERS=1
+CRIPS_DNS_WORKERS=1`).
 
 ## Known gaps / native caveats
 
@@ -194,23 +238,35 @@ files, plus output-checked reruns of `WorkStealing.crips` (workers=1/2) and
 - Tasks run as stackful user-level coroutines on a work-stealing worker pool:
   `await` and async I/O waits suspend the coroutine rather than blocking the
   worker; synchronous blocking file/TCP calls run on a dedicated blocking pool.
-  The interpreter emulates async file jobs with deterministic
+  Async file/TCP/UDP helpers use cancellation-aware nonblocking poll loops and
+  unwind/release slots promptly on cancel/deadline; DNS helpers abandon an owned
+  refcounted resolver request (uninterruptible `getaddrinfo` worker joined at
+  shutdown). The interpreter emulates async file jobs with deterministic
   cancellation/timeout/release behavior and rejects async UDP/DNS/TCP as
   native-only.
 - `Copy` blueprints require all fields Copy and cannot also implement `Release`;
   `Release` must be infallible `((self (edit Self))) -> ()`.
+- Compiler-native `Array<T,N>` is fixed-size (literal length) with checked
+  `array`/`array-filled`/`array-new`/`len`/`at`/`set-at!`/iteration/clone/cleanup
+  surface; `Map`/`Set` are bucketed hash tables preserving deterministic
+  insertion order with `HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` aliases;
+  SIMD covers explicit 128-bit and 256-bit families; `asm` supports validated
+  operand constraints/clobbers and `%N` operands (interpreter simulates a subset
+  of integer instructions and rejects others as native-only).
 - Native backend emits C11 + clang/LLVM. Self-hosting fixed point is verified
   for the documented selfhost subset (`selfhost/README.md`), not full seed
   surface parity.
 
-**Audit caveats (open, not solved by this documentation update):** the
-`Array<T,N>` placeholder, linear `Map`/`Set` storage, limited SIMD breadth,
-literal `asm` templates without operand constraints, async helper-pool
-cancellation/deadline behavior, and the `matmul` benchmark caveat remain as
-documented in `docs/HANDOFF.md`/`docs/PARITY.md`. In addition, `docs/PARITY.md`
-records newly verified gaps including the seed borrow checker's missing
-loop-carried move fixed point (safe-code native use-after-free reproducer),
-closure/stored-view checker gaps, mutable closure capture parity, integer
-overflow/`INT_MIN / -1` gaps, `static` re-evaluation parity, and the fact that
-the default native test script is not ASan-instrumented. See `docs/SAFETY.md`
-for severity and remediation notes.
+**Audit caveats (remaining open, not solved by this documentation update):**
+the `matmul` benchmark caveat and remaining feature limits (fixed-size literal
+`Array` length, aliases sharing one bucketed `Map`/`Set` implementation, exotic
+SIMD intrinsics, asm interpreter subset, async DNS resolver worker finishing
+after abandoned request) are documented in `docs/HANDOFF.md`/`docs/PARITY.md`.
+`docs/PARITY.md` also records remaining open gaps including the seed borrow
+checker's missing loop-carried move fixed point (safe-code native use-after-free
+reproducer), closure/stored-view checker gaps, mutable closure capture parity,
+and the fact that the default native test script is not ASan-instrumented.
+Checked arithmetic, float division, and `static`/`const` initialization parity
+are fixed with committed conformance/native regressions (`ArithmeticStatic`,
+`native_fail/Arithmetic*`); remaining arithmetic edges (`abs(INT_MIN)`, shifts/
+bitwise) are noted in `docs/SAFETY.md` §3.3.

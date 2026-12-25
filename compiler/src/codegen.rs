@@ -950,11 +950,14 @@ impl<'a> Codegen<'a> {
                 let elem = args.first().cloned().unwrap_or(Ty::Error);
                 let base = self.ensure_builtin_type(kind, &elem);
                 let h = self.ensure_drop_helper(&self.real(&elem));
-                body.push_str(&format!("if (v && *v) {{ {}* __p = *v; *v = NULL; ", base));
+                body.push_str(&format!(
+                    "if (v && *v) {{ {}* __p = *v; *v = NULL; if (atomic_fetch_sub(&__p->refs, 1) == 1) {{ ",
+                    base
+                ));
                 if !h.is_empty() {
                     body.push_str(&format!("{}(&__p->value); ", h));
                 }
-                body.push_str("crips_xfree(__p); } ");
+                body.push_str("crips_xfree(__p); } } ");
             } else if canon == "Prelude.Arena" {
                 let elem = args.first().cloned().unwrap_or(Ty::Error);
                 let base = self.ensure_builtin_type("Arena", &elem);
@@ -1187,14 +1190,8 @@ impl<'a> Codegen<'a> {
                     Ty::Named(canon, _) if canon == "Prelude.Weak" => {
                         "if (v) atomic_fetch_add(&v->weak, 1); return v;".to_string()
                     }
-                    Ty::Named(canon, args) if canon == "Prelude.Cell" || canon == "Prelude.RefCell" => {
-                        let elem = args.first().cloned().unwrap_or(Ty::Error);
-                        let h = self.ensure_helper("clone", &elem);
-                        let flags = if canon == "Prelude.RefCell" { " r->borrowing = 0; r->writing = 0; " } else { "" };
-                        format!(
-                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->value = {}(v->value); {} return r;",
-                            cty, cty, h, flags
-                        )
+                    Ty::Named(canon, _) if canon == "Prelude.Cell" || canon == "Prelude.RefCell" => {
+                        "if (v) atomic_fetch_add(&v->refs, 1); return v;".to_string()
                     }
                     Ty::Named(canon, args) if canon == "Prelude.Arena" => {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
@@ -1981,7 +1978,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
 
     fn request_const(&mut self, canon: &str, is_static: bool) -> String {
         let name = format!("crips_{}_{}", if is_static { "static" } else { "const" }, sanitize(canon));
-        let key = format!("const:{}", canon);
+        let key = format!("const:{}:{}", is_static, canon);
         if self.fn_names.contains_key(&key) {
             return name;
         }
@@ -2112,12 +2109,20 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             JobKind::Const { canon, is_static } => {
                 let ci = if *is_static { self.prog.statics.get(canon) } else { self.prog.consts.get(canon) }.cloned().unwrap();
                 self.cur_subst = HashMap::new();
-                self.cur_ret = self.prog.resolve_ty(&ci.ty);
+                let ty = self.real(&self.prog.resolve_ty(&ci.ty));
+                self.cur_ret = ty.clone();
                 let safe = crate::range::analyze_body(self.prog, &[ci.value.clone()], &[]);
                 self.safe_ops.extend(safe);
                 let val = self.build_expr(&ci.value);
-                let ct = self.ctype(&self.cur_ret.clone());
-                format!("static {} {}(void) {{ return {}; }}", ct, job.c_name, val)
+                let ct = self.ctype(&ty);
+                let clone = self.ensure_helper("clone", &ty);
+                let storage = format!("{}_storage", job.c_name);
+                let once = format!("{}_once", job.c_name);
+                let init = format!("{}_init", job.c_name);
+                format!(
+                    "static {} {}; static pthread_once_t {} = PTHREAD_ONCE_INIT; static void {}(void) {{ crips_tmp_frame __init_tf = {{0}}; crips_tmp_push(&__init_tf, 1); {} __val = {}; crips_tmp_park_and_pop(&__init_tf); {} = __val; }} static {} {}(void) {{ pthread_once(&{}, {}); return {}({}); }}",
+                    ct, storage, once, init, ct, val, storage, ct, job.c_name, once, init, clone, storage
+                )
             }
             JobKind::Thunk { params, ret, body, captures, env_name, subst } => {
                 self.cur_subst = subst.clone();
@@ -3992,6 +3997,18 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     if self.safe_ops.contains(&call.id) {
                         return format!("(({})(-({})))", ct, a);
                     }
+                    if let Ty::Int(w) = t {
+                        if w.signed() {
+                            return format!(
+                                "({{ {} __v = ({})({}); if (__v == {}) crips_panic(\"integer overflow\"); -__v; }})",
+                                ct, ct, a, int_min_macro(w)
+                            );
+                        }
+                        return format!(
+                            "({{ {} __v = ({})({}); if (__v != 0) crips_panic(\"integer overflow\"); ({})(0); }})",
+                            ct, ct, a, ct
+                        );
+                    }
                     return format!("({{ {} __v = {}; if (__v == {}_MIN) crips_panic(\"integer overflow\"); -__v; }})", ct, a, ct);
                 }
                 let t = self.real(&self.prog.expr_type(call.id));
@@ -4010,12 +4027,28 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         return fused;
                     }
                 }
+                let signed_min = match t {
+                    Ty::Int(w) if w.signed() => Some(int_min_macro(w)),
+                    _ => None,
+                };
                 match name {
                     "+" => format!("({{ {} __r; if (__builtin_add_overflow(({})({}), ({})({}), &__r)) crips_panic(\"integer overflow\"); __r; }})", ct, ct, a, ct, b),
                     "-" => format!("({{ {} __r; if (__builtin_sub_overflow(({})({}), ({})({}), &__r)) crips_panic(\"integer overflow\"); __r; }})", ct, ct, a, ct, b),
                     "*" => format!("({{ {} __r; if (__builtin_mul_overflow(({})({}), ({})({}), &__r)) crips_panic(\"integer overflow\"); __r; }})", ct, ct, a, ct, b),
-                    "/" => format!("({{ {} __a = ({})({}); {} __b = ({})({}); if (__b == 0) crips_panic(\"integer division by zero\"); __a / __b; }})", ct, ct, a, ct, ct, b),
-                    "%" => format!("({{ {} __a = ({})({}); {} __b = ({})({}); if (__b == 0) crips_panic(\"integer modulo by zero\"); __a % __b; }})", ct, ct, a, ct, ct, b),
+                    "/" => {
+                        if let Some(min) = signed_min {
+                            format!("({{ {} __a = ({})({}); {} __b = ({})({}); if (__b == 0) crips_panic(\"integer division by zero\"); if (__a == {} && __b == -1) crips_panic(\"integer overflow\"); __a / __b; }})", ct, ct, a, ct, ct, b, min)
+                        } else {
+                            format!("({{ {} __a = ({})({}); {} __b = ({})({}); if (__b == 0) crips_panic(\"integer division by zero\"); __a / __b; }})", ct, ct, a, ct, ct, b)
+                        }
+                    }
+                    "%" => {
+                        if let Some(min) = signed_min {
+                            format!("({{ {} __a = ({})({}); {} __b = ({})({}); if (__b == 0) crips_panic(\"integer modulo by zero\"); {} __r = (__a == {} && __b == -1) ? ({})(0) : ({})(__a % __b); __r; }})", ct, ct, a, ct, ct, b, ct, min, ct, ct)
+                        } else {
+                            format!("({{ {} __a = ({})({}); {} __b = ({})({}); if (__b == 0) crips_panic(\"integer modulo by zero\"); __a % __b; }})", ct, ct, a, ct, ct, b)
+                        }
+                    }
                     _ => "0".into(),
                 }
             }
@@ -4827,7 +4860,9 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let init = if kind == "Shared" {
                     "atomic_init(&__p->strong, 1); atomic_init(&__p->weak, 0); "
                 } else if kind == "RefCell" {
-                    "__p->borrowing = 0; __p->writing = 0; "
+                    "atomic_init(&__p->refs, 1); __p->borrowing = 0; __p->writing = 0; "
+                } else if kind == "Cell" {
+                    "atomic_init(&__p->refs, 1); "
                 } else {
                     ""
                 };
@@ -5854,9 +5889,9 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     "struct {} {{ _Atomic int64_t strong; _Atomic int64_t weak; {} value; }};\n",
                     inst.c_name, ect
                 ),
-                "Cell" => format!("struct {} {{ {} value; }};\n", inst.c_name, ect),
+                "Cell" => format!("struct {} {{ _Atomic int64_t refs; {} value; }};\n", inst.c_name, ect),
                 "RefCell" => format!(
-                    "struct {} {{ {} value; int64_t borrowing; int64_t writing; }};\n",
+                    "struct {} {{ _Atomic int64_t refs; {} value; int64_t borrowing; int64_t writing; }};\n",
                     inst.c_name, ect
                 ),
                 "Arena" => format!(
@@ -6009,6 +6044,21 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
 }
 
 // Compatibility wrappers retained for readability at call sites.
+fn int_min_macro(w: IntWidth) -> &'static str {
+    match w {
+        IntWidth::I8 => "INT8_MIN",
+        IntWidth::I16 => "INT16_MIN",
+        IntWidth::I32 => "INT32_MIN",
+        IntWidth::I64 => "INT64_MIN",
+        IntWidth::Isize => "INTPTR_MIN",
+        IntWidth::U8 => "0",
+        IntWidth::U16 => "0",
+        IntWidth::U32 => "0",
+        IntWidth::U64 => "0",
+        IntWidth::Usize => "0",
+    }
+}
+
 fn self_ptr_like(ty: &Ty) -> bool {
     matches!(ty, Ty::View(_) | Ty::Edit(_))
 }

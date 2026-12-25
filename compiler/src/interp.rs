@@ -578,7 +578,8 @@ fn value_identity(v: &Value) -> Option<usize> {
 
 fn deep_clone(v: &Value) -> Value {
     match v {
-        Value::Text(_) | Value::Bytes(_) | Value::Unit | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Char(_) | Value::Range(_, _) => v.clone(),
+        Value::Text(_) | Value::Unit | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Char(_) | Value::Range(_, _) => v.clone(),
+        Value::Bytes(b) => Value::Bytes(Rc::new(RefCell::new(b.borrow().clone()))),
         Value::Record { canon, fields } => Value::Record {
             canon: canon.clone(),
             fields: Rc::new(RefCell::new(fields.borrow().iter().map(|(n, v)| (n.clone(), deep_clone(v))).collect())),
@@ -593,10 +594,57 @@ fn deep_clone(v: &Value) -> Value {
         Value::Boxed(v) => Value::Boxed(Rc::new(RefCell::new(deep_clone(&v.borrow())))),
         Value::MapRef(m) => Value::MapRef(Rc::new(RefCell::new(m.borrow().clone_deep()))),
         Value::SetRef(s) => Value::SetRef(Rc::new(RefCell::new(s.borrow().clone_deep()))),
+        Value::ArenaRef(a) => Value::ArenaRef(Rc::new(RefCell::new(a.borrow().iter().map(deep_clone).collect()))),
+        Value::DequeRef(d) => Value::DequeRef(Rc::new(RefCell::new(d.borrow().iter().map(deep_clone).collect()))),
         Value::ArrayRef(items) => Value::ArrayRef(Rc::new(RefCell::new(items.borrow().iter().map(deep_clone).collect()))),
         Value::Any { contract, value } => Value::Any { contract: contract.clone(), value: Box::new(deep_clone(value)) },
         other => other.clone(),
     }
+}
+
+fn int_width_min(w: IntWidth) -> i128 {
+    if w.signed() {
+        -(1i128 << (w.bits() - 1))
+    } else {
+        0
+    }
+}
+
+fn int_width_max(w: IntWidth) -> i128 {
+    if w.signed() {
+        (1i128 << (w.bits() - 1)) - 1
+    } else {
+        (1i128 << w.bits()) - 1
+    }
+}
+
+fn int_width_fits(v: i128, w: IntWidth) -> bool {
+    v >= int_width_min(w) && v <= int_width_max(w)
+}
+
+fn int_width_value(raw: i64, w: IntWidth) -> i128 {
+    let bits = w.bits();
+    let mask: u64 = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let low = (raw as u64) & mask;
+    if w.signed() {
+        if bits == 64 {
+            raw as i128
+        } else {
+            let sign = 1u64 << (bits - 1);
+            if low & sign != 0 {
+                (low as i128) - (1i128 << bits)
+            } else {
+                low as i128
+            }
+        }
+    } else {
+        low as i128
+    }
+}
+
+fn int_width_store(v: i128, w: IntWidth) -> i64 {
+    let _ = w;
+    v as i64
 }
 
 fn asm_place_path(e: &Expr) -> Option<(String, Vec<String>)> {
@@ -2731,12 +2779,12 @@ impl<'a> Interp<'a> {
         let env = Env::root();
         let v = self.eval_expr(&ci.value, &env)?;
         self.consts.insert(canon.to_string(), v.clone());
-        Ok(v)
+        Ok(deep_clone(&v))
     }
 
     fn eval_static(&mut self, canon: &str) -> R<Value> {
         if let Some(v) = self.statics.get(canon) {
-            return Ok(v.clone());
+            return Ok(deep_clone(v));
         }
         let ci = self
             .prog
@@ -2747,7 +2795,7 @@ impl<'a> Interp<'a> {
         let env = Env::root();
         let v = self.eval_expr(&ci.value, &env)?;
         self.statics.insert(canon.to_string(), v.clone());
-        Ok(v)
+        Ok(deep_clone(&v))
     }
 
     fn match_pattern(&self, pat: &Pattern, val: &Value, binds: &mut Vec<(String, Value)>) -> bool {
@@ -2817,19 +2865,30 @@ impl<'a> Interp<'a> {
 
     fn int_result(&self, call_id: u32, v: i128) -> R<Value> {
         if let Ty::Int(w) = self.prog.expr_type(call_id) {
-            let bits = w.bits() as u32;
-            let ok = if w.signed() {
-                let min = -(1i128 << (bits - 1));
-                let max = (1i128 << (bits - 1)) - 1;
-                v >= min && v <= max
-            } else {
-                v >= 0 && v < (1i128 << bits)
-            };
-            if !ok {
-                return Err(Trap::Panic(format!("integer overflow: {} does not fit in {}", v, w.name())));
+            if !int_width_fits(v, w) {
+                return Err(Trap::Panic("integer overflow".into()));
             }
+            return Ok(Value::Int(int_width_store(v, w)));
         }
         Ok(Value::Int(v as i64))
+    }
+
+    fn int_operand(&self, val: &Value, w: Option<IntWidth>, what: &str) -> R<i128> {
+        let raw = match val {
+            Value::Int(i) => *i,
+            Value::Char(c) => *c as i64,
+            other => {
+                return Err(Trap::Panic(format!(
+                    "{} expects an integer, got {}",
+                    what,
+                    display_value(other)
+                )))
+            }
+        };
+        Ok(match w {
+            Some(width) => int_width_value(raw, width),
+            None => raw as i128,
+        })
     }
 
     fn as_int(&self, v: &Value, what: &str) -> R<i128> {
@@ -3434,30 +3493,48 @@ impl<'a> Interp<'a> {
                             "+" => acc + x,
                             "-" => acc - x,
                             "*" => acc * x,
-                            "/" => {
-                                if x == 0.0 {
-                                    return Err(Trap::Panic("float division by zero".into()));
-                                }
-                                acc / x
-                            }
+                            "/" => acc / x,
                             _ => return Err(Trap::Panic("% requires integers".into())),
                         };
                     }
                     return Ok(Value::Float(acc));
                 }
-                let mut acc = self.as_int(&vals[0], name)?;
+                let w = match self.prog.expr_type(call_id) {
+                    Ty::Int(w) => Some(w),
+                    _ => None,
+                };
+                let mut acc = self.int_operand(&vals[0], w, name)?;
                 if vals.len() == 1 && name == "-" {
-                    return self.int_result(call_id, -acc);
+                    let neg = -acc;
+                    if let Some(width) = w {
+                        if !int_width_fits(neg, width) {
+                            return Err(Trap::Panic("integer overflow".into()));
+                        }
+                        return Ok(Value::Int(int_width_store(neg, width)));
+                    }
+                    return self.int_result(call_id, neg);
                 }
                 for v in &vals[1..] {
-                    let x = self.as_int(v, name)?;
+                    let x = self.int_operand(v, w, name)?;
+                    let min_signed = w.filter(|width| width.signed()).map(int_width_min);
                     acc = match name {
-                        "+" => acc + x,
-                        "-" => acc - x,
-                        "*" => acc * x,
+                        "+" => acc
+                            .checked_add(x)
+                            .ok_or_else(|| Trap::Panic("integer overflow".into()))?,
+                        "-" => acc
+                            .checked_sub(x)
+                            .ok_or_else(|| Trap::Panic("integer overflow".into()))?,
+                        "*" => acc
+                            .checked_mul(x)
+                            .ok_or_else(|| Trap::Panic("integer overflow".into()))?,
                         "/" => {
                             if x == 0 {
                                 return Err(Trap::Panic("integer division by zero".into()));
+                            }
+                            if let Some(min) = min_signed {
+                                if acc == min && x == -1 {
+                                    return Err(Trap::Panic("integer overflow".into()));
+                                }
                             }
                             acc / x
                         }
@@ -3465,12 +3542,29 @@ impl<'a> Interp<'a> {
                             if x == 0 {
                                 return Err(Trap::Panic("integer modulo by zero".into()));
                             }
-                            acc % x
+                            if let Some(min) = min_signed {
+                                if acc == min && x == -1 {
+                                    0
+                                } else {
+                                    acc % x
+                                }
+                            } else {
+                                acc % x
+                            }
                         }
                         _ => unreachable!(),
                     };
+                    if let Some(width) = w {
+                        if !int_width_fits(acc, width) {
+                            return Err(Trap::Panic("integer overflow".into()));
+                        }
+                    }
                 }
-                Ok(Value::Int(acc as i64))
+                if let Some(width) = w {
+                    Ok(Value::Int(int_width_store(acc, width)))
+                } else {
+                    Ok(Value::Int(acc as i64))
+                }
             }
             "<" | "<=" | ">" | ">=" => {
                 if vals.len() != 2 {

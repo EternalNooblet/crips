@@ -213,9 +213,11 @@ share one runtime task core. The interpreter executes eagerly.
 
 Language-level task cancellation propagation is not implemented: cancellation
 is available through `Concurrency`'s `CancellationToken` and `Async` job
-`job-cancel`/timeout APIs, observed explicitly by callers. Async file/DNS/TCP/
-UDP helper cancellation/deadline returns to the caller without waiting for the
-underlying helper blocking call to finish; see `docs/SPEC.md` §12.4 and
+`job-cancel`/timeout APIs, observed explicitly by callers. Async file/TCP/UDP
+helpers poll nonblockingly and unwind promptly on cancel/deadline, releasing
+their slots; DNS helpers use an owned refcounted resolver pool and abandon the
+request so the caller returns promptly while the uninterruptible `getaddrinfo`
+worker may finish later (joined at shutdown); see `docs/SPEC.md` §12.4 and
 `docs/HANDOFF.md`.
 
 ### Unsafe
@@ -233,8 +235,11 @@ exposes raw pointers `(RawPtr T)` / `(Ptr T)`, pointer operations (`ptr-null`, `
 `ptr-to-int`, `ptr-add`, `ptr-sub`, `ptr-offset`, `ptr-diff`, `ptr-eq?`, `ptr-read`,
 `ptr-write!`, `ptr-copy!`, `ptr-addr`, `ptr-cast`), manual memory (`alloc`, `realloc`,
 `dealloc`), unchecked arithmetic/casts/indexing (`unchecked-add/sub/mul/div/rem/neg`,
-`unchecked-at`, `unchecked-set-at!`, `unchecked-u8`/`i8`/... casts), literal `asm` templates,
-and target intrinsics (`popcount`, `clz`, `ctz`, `byte-swap`, `fence`).
+`unchecked-at`, `unchecked-set-at!`, `unchecked-u8`/`i8`/... casts), inline `asm` with
+literal templates plus structured `(in "constraint" expr)`, `(out "constraint" place)`,
+`(in-out "constraint" place)`, and `(clobber "name" ...)` clauses (`%N` operands; interpreter
+simulates a subset of integer instructions and rejects others as native-only), and target
+intrinsics (`popcount`, `clz`, `ctz`, `byte-swap`, `fence`).
 
 ### Iterator contract
 
@@ -256,20 +261,29 @@ implementing `Iterator` can be consumed with `for`:
   `arc-strong-count`, `rc-downgrade`, `arc-downgrade`, `rc-upgrade`, `arc-upgrade`,
   `weak-strong-count`, `weak-weak-count`; `cell-new`/`cell-get`/`cell-set!`;
   `refcell-new`/`refcell-get`/`refcell-set!` plus borrow/release canes; `arena-new`,
-  `arena-push!`, `arena-get`, `arena-set!`, `arena-len`, `arena-clear!`.
-- Ordered insertion-order `Map`/`HashMap`/`OrderedMap` (`map-new`/`Map`, `map-put!`, `map-get`,
+  `arena-push!`, `arena-get`, `arena-set!`, `arena-len`, `arena-clear!`. Native `Cell`/
+  `RefCell` are reference-counted shared handles (like interpreter `Rc` backing), so
+  `clone`/`static` access share identity and drop at the last handle.
+- Bucketed insertion-order `Map`/`HashMap`/`OrderedMap` (`map-new`/`Map`, `map-put!`, `map-get`,
   `map-get-or`, `map-contains?`, `map-remove!`, `map-len`, `map-clear!`, `map-key-at`,
   `map-value-at`), `Set`/`HashSet`/`OrderedSet` (`set-new`/`Set`, `set-insert!`, `set-contains?`,
   `set-remove!`, `set-len`, `set-clear!`, `set-at`) and `Deque` (`deque-new`/`Deque`,
   `deque-push-front!`, `deque-push-back!`, `deque-pop-front`, `deque-pop-back`,
   `deque-peek-front`, `deque-peek-back`, `deque-len`, `deque-clear!`, `deque-at`,
-  `deque-is-empty?`).
+  `deque-is-empty?`). `HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases share the same
+  bucketed implementation/semantics.
+- Fixed-size `Array<T, N>`: `(Array T N)` requires a non-negative integer literal `N`;
+  construct with `(array v...)`, `(array-filled N value)`, or an annotated binding plus
+  `(array-new value)`; use `len`/`empty?`/`at`/`set-at!`, `array-len`/`array-at`/
+  `array-set-at!`/`array-is-empty?`, `for` iteration, `clone`, `==`, and element cleanup.
+  Use `List`/`Deque` for growable collections.
 - `lib/Concurrency.crips` adds `CondVar` (`cond-new`, `cond-wait`, `cond-wait-timeout`,
   `cond-notify`, `cond-notify-all`), `Barrier` (`barrier-new`, `barrier-wait`), and explicit
   atomic orderings (`AtomicOrdering` cases `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`;
   `atomic-load-ordered`, `atomic-store-ordered!`, `atomic-add-ordered!`, `atomic-cas-ordered!`,
   `atomic-exchange-ordered!`, `atomic-fence`).
-- SIMD types `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` with constructors,
+- SIMD types (128-bit) `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16`
+  and (256-bit) `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32` with constructors,
   `splat-*`, `simd-add/sub/mul/div/neg/sqrt/abs/min/max/fma`, `simd-lane`, `simd-set-lane`,
   `simd-reduce-add`, `simd-dot`.
 - `lib/Strings.crips` provides text join/split/replace/pad/chars helpers and `StringBuilder`;
@@ -317,23 +331,26 @@ implementing `Iterator` can be consumed with `for`:
   eager; async UDP/DNS/TCP are native-only (file async is emulated); arbitrary
   `extern` canes are native-only (the interpreter emulates a runtime
   whitelist); aggregate pointer reads/writes are unsupported in the interpreter;
-  mutable closure captures, `static` initialization identity, float division by
-  zero, and integer overflow/`INT_MIN / -1` handling differ or have gaps;
-  default native tests are not ASan-instrumented.
+  mutable closure captures differ between seed backends; asm interpretation
+  supports a subset of integer instructions; unchecked/display edge cases are
+  not all identical; default native tests are not ASan-instrumented. Checked
+  integer arithmetic, IEEE float division, and `static`/`const` first-use
+  initialization now match between backends.
 
 ## Tests
 
 From the repository root run `./tests/run_tests.sh`. It runs all conformance sets via `crips test`,
 then all compile-fail cases via `crips check`, prints pass/fail counts, and exits non-zero on failure.
-Current verified counts: `44` conformance files, `141` tests, `14` compile-fail
-cases (`155 passed, 0 failed`). See `docs/CONFORMANCE.md` for coverage details
+Current verified counts: `47` conformance files, `162` tests, `37` compile-fail
+cases (`199 passed, 0 failed`). See `docs/CONFORMANCE.md` for coverage details
 and `docs/PARITY.md` for the full matrix and parity-gap audit.
 
-Additional checks: `bash tests/run_native_tests.sh` (`19` native fixture
-files/checks plus worker-mode reruns, not ASan-instrumented by default),
-`bash selfhost/build.sh` (fixed point), `bash selfhost/tests/run.sh` (`23`
-valid, `48` rejected), and `node benchmarks/measure_crips.mjs --runs 7`. Manual
-ASan+UBSan procedure and results are in `docs/SAFETY.md`.
+Additional checks: `bash tests/run_native_tests.sh` (`24` native fixture
+files plus `10` `native_fail` cases in both modes = `44` checks, plus
+worker-mode reruns; not ASan-instrumented by default), `bash selfhost/build.sh`
+(fixed point), `bash selfhost/tests/run.sh` (`23` valid, `48` rejected), and
+`node benchmarks/measure_crips.mjs --runs 7`. Manual ASan+UBSan procedure and
+results are in `docs/SAFETY.md`.
 
 ## Current limitations
 
@@ -344,13 +361,14 @@ ASan+UBSan procedure and results are in `docs/SAFETY.md`.
   check` and can use-after-free/double-drop natively; closure-returned views and
   aggregate-stored views are only partially checked (native lowering may fail
   at clang for check-accepted patterns); mutable closure captures differ
-  between seed backends; interpreter binary integer overflow is unchecked and
-  native `/` lacks an `INT_MIN / -1` trap; `const`/`static` native accessors
-  re-evaluate per use while the interpreter memoizes; custom `Error-From` is
-  not implemented.
+  between seed backends; custom `Error-From` is not implemented. Checked
+  arithmetic and `static`/`const` once-init are fixed; remaining arithmetic
+  edges (`abs(INT_MIN)`, shifts/bitwise) are not comprehensively covered, and
+  `const`/`static` values are runtime-initialized once rather than
+  compile-time folded (static storage has no deterministic exit drop).
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
-- Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink. Language-level task cancellation propagation is not implemented (library tokens/Async cancel/timeouts only); the interpreter runs tasks eagerly and rejects async UDP/DNS/TCP as native-only.
-- `Map`/`Set` use deterministic insertion-order linear associative storage (ordered semantics, not bucketed hash tables yet); `Array<T, N>` remains a minimal/unusable placeholder (its size argument is parsed as a type expression); SIMD covers the listed 128-bit families; literal `asm` templates do not take operand constraints and non-`nop` asm is native-only in the interpreter. `matmul` remains ~2% behind Rust in the committed benchmark report (documented caveat).
+- Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink. File/TCP/UDP helpers poll nonblockingly and unwind promptly on cancel/deadline; DNS helpers abandon an owned refcounted resolver request (uninterruptible `getaddrinfo` worker joined at shutdown). Language-level task cancellation propagation is not implemented (library tokens/Async cancel/timeouts only); the interpreter runs tasks eagerly and rejects async UDP/DNS/TCP as native-only.
+- `Map`/`Set` are bucketed hash tables preserving deterministic insertion order (`HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` aliases share the implementation); `Array<T, N>` is a fixed-size array with literal length and working `array`/`array-filled`/`array-new`/checked operations/element cleanup (use `List`/`Deque` for growable containers); SIMD covers the listed explicit 128-bit and 256-bit families; `asm` supports validated `in`/`out`/`in-out` constraints and `clobber` clauses with `%N` operands, and the interpreter simulates a subset of integer instructions (other assembly is native-only). `matmul` remains ~2% behind Rust in the committed benchmark report (documented caveat).
 - Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness); hygiene is binder hygiene, not full definition-site resolution.
 - Native backend emits C11 compiled by clang/LLVM. Self-hosting fixed point is verified for the documented selfhost subset (`selfhost/README.md`); it does not cover the full seed surface/stdlib/dynamic `any`/unsafe gating/async/concurrency/SIMD.
 - `tests/run_native_tests.sh` sets `ASAN_OPTIONS` but does not pass sanitizer flags
