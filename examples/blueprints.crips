@@ -1,0 +1,16 @@
+(set Blueprints
+  (export main)
+  (blueprint Role
+    (case Member)
+    (case Admin))
+  (blueprint User
+    (name Text)
+    (role Role))
+  (cane greet ((user User)) -> Text
+    (match (get user role)
+      ((Admin) (format "Welcome back, ~a." (get user name)))
+      ((Member) (format "Hello, ~a." (get user name)))))
+  (cane main () -> ()
+    (let ada (User "Ada" (Member)))
+    (println (greet ada))
+    (println (format "~a" ada))))
