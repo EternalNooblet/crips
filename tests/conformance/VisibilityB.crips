@@ -1,0 +1,9 @@
+(set VisibilityB
+  (export Dup dup-b)
+
+  (blueprint Dup
+    (value Int)
+    (tag Text))
+
+  (cane dup-b () -> Dup
+    (Dup 2 "b")))

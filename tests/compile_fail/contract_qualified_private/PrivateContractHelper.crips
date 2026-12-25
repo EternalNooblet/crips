@@ -1,0 +1,12 @@
+(set PrivateContractHelper
+  (export HelperBox)
+
+  (contract HiddenContract
+    (cane hidden-method ((self (view Self))) -> Int))
+
+  (blueprint HelperBox
+    (value Int))
+
+  (implement HiddenContract HelperBox
+    (cane hidden-method ((self (view HelperBox))) -> Int
+      (get self value))))

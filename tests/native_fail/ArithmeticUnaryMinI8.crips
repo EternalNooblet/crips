@@ -1,0 +1,2 @@
+(set ArithUnaryMinI8
+  (cane main () -> () (println (int->text (to-i64 (- -128i8))))))

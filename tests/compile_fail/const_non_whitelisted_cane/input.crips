@@ -1,0 +1,5 @@
+(set CompileFail
+  (cane impure () -> Int
+    (println "side")
+    1)
+  (const x Int (impure)))

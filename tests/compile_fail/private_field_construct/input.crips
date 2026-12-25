@@ -1,0 +1,5 @@
+(set CompileFail
+  (use PrivacyHelper (SecretBox))
+  (cane main () -> ()
+    (let b (SecretBox 1 2))
+    b))

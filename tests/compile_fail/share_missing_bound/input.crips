@@ -1,0 +1,7 @@
+(set CompileFail
+  (cane (needs-share T) ((x (view T))) -> Bool
+    (where (Share T))
+    true)
+  (cane main () -> Bool
+    (let xs (list 1 2))
+    (needs-share xs)))

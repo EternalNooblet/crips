@@ -1,0 +1,22 @@
+(set PrivacyHelper
+  (export SecretBox SecretChoice ChoiceOne ChoiceTwo make-secret make-choice)
+
+  (blueprint SecretBox
+    (shown Int)
+    (private hidden Int))
+
+  (blueprint SecretChoice
+    (case Public (v Int))
+    (private case Hidden (v Int)))
+
+  (blueprint ChoiceOne
+    (case Same (v Int)))
+
+  (blueprint ChoiceTwo
+    (case Same (v Text)))
+
+  (cane make-secret ((shown Int) (hidden Int)) -> SecretBox
+    (SecretBox shown hidden))
+
+  (cane make-choice ((v Int)) -> SecretChoice
+    (SecretChoice::Public v)))

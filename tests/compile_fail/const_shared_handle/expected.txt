@@ -1,0 +1,1 @@
+const 'x' initializer cannot create or use shared handles

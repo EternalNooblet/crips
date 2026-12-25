@@ -1,0 +1,5 @@
+(set CompileFail
+  (cane bad () -> Int 1)
+  (cane main () -> Int
+    (let t (Task Int) (spawn (cane () -> Text "x")))
+    (await t)))

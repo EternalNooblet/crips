@@ -1,0 +1,3 @@
+(set CompileFail
+  (blueprint Holder
+    (task (Task))))

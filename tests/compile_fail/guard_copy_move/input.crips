@@ -1,0 +1,6 @@
+(set CompileFail
+  (cane main () -> Int
+    (let m (Mutex 1))
+    (let g (mutex-lock m))
+    (let g2 g)
+    (mutex-guard-get g)))

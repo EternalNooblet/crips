@@ -1,0 +1,2 @@
+(set ArithShiftEqualUSize
+  (cane main () -> () (println (int->text (to-i64 (>> 1usize 64usize))))))

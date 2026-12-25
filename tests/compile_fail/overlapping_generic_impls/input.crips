@@ -1,0 +1,8 @@
+(set CompileFail
+  (contract Show
+    (cane show ((self (view Self))) -> Text))
+  (blueprint (Boxy T) (value T))
+  (implement Show (Boxy T)
+    (cane show ((self (view (Boxy T)))) -> Text "generic"))
+  (implement Show (Boxy Int)
+    (cane show ((self (view (Boxy Int)))) -> Text "int")))

@@ -56,7 +56,7 @@ for f in tests/native/*.crips; do
     fail=$((fail + 1))
   fi
 done
-for f in tests/native/WorkStealing.crips tests/native/AsyncIOCompletes.crips; do
+for f in tests/native/WorkStealing.crips tests/native/AsyncIOCompletes.crips tests/native/CancellationNative.crips tests/native/CancellationAsync.crips tests/native/MutexRwLockNative.crips tests/native/MutexCoopNative.crips; do
   if [ ! -f "$f" ]; then continue; fi
   expected="${f%.crips}.expected"
   base="$(basename "$f")"
@@ -115,6 +115,27 @@ if [ -f tests/native/AsyncCancelStress.crips ]; then
     printf '%s\n' "$out"
     fail=$((fail + 1))
   fi
+fi
+if [ -f tests/native/CancellationStress.crips ]; then
+  f="tests/native/CancellationStress.crips"
+  expected="${f%.crips}.expected"
+  for workers in 1 2 4; do
+    echo -n "native CancellationStress.crips (CRIPS_WORKERS=$workers) ... "
+    if out="$(CRIPS_WORKERS=$workers timeout 30 "$CRIPS" run "$f" 2>&1)"; then
+      cleaned="$(strip_sanitizer_warnings "$out")"
+      if diff -u "$expected" <(printf '%s\n' "$cleaned") >/dev/null; then
+        echo "ok"
+      else
+        echo "FAILED"
+        diff -u "$expected" <(printf '%s\n' "$cleaned") || true
+        fail=$((fail + 1))
+      fi
+    else
+      echo "FAILED"
+      printf '%s\n' "$out"
+      fail=$((fail + 1))
+    fi
+  done
 fi
 for f in tests/native_fail/*.crips; do
   [ -f "$f" ] || continue

@@ -1,0 +1,14 @@
+(set ErrorFromBoundWrongTarget
+  (blueprint ErrA (m Text))
+  (blueprint ErrB (m Text))
+  (blueprint ErrC (m Text))
+  (implement (Error-From ErrC) ErrA
+    (cane error-from ((self (take ErrA))) -> ErrC
+      (ErrC (get self m))))
+  (cane (needs-conversion E1 E2) ((v (take (Outcome Int E1))) (fallback (view E2))) -> (Outcome Int E2)
+    (where (Error-From E2 E1))
+    (let ignored fallback)
+    (let x (? v))
+    (Ok x))
+  (cane main () -> (Outcome Int ErrB)
+    (needs-conversion (Err (ErrA "x")) (ErrB ""))))

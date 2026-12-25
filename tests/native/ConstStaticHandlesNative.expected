@@ -1,0 +1,7 @@
+rc=10:3
+arc=20:3
+cell=32:32
+text=hello
+ids=1:2
+drop2
+drop1

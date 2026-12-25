@@ -1,0 +1,3 @@
+(set CompileFail
+  (static a Int (+ b 1))
+  (static b Int (+ a 1)))

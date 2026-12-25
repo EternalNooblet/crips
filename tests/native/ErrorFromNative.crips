@@ -1,0 +1,63 @@
+(set NativeErrorFrom
+  (blueprint ParseErr (msg Text))
+  (blueprint AppErr (detail Text))
+
+  (static conv-count (Cell Int) (cell-new 0))
+  (static drop-count (Cell Int) (cell-new 0))
+
+  (implement Release ParseErr
+    (cane release ((self (edit ParseErr))) -> ()
+      (cell-set! drop-count (+ (cell-get drop-count) 1))))
+
+  (implement (Error-From Problem) ParseErr
+    (cane error-from ((self (take ParseErr))) -> Problem
+      (do
+        (cell-set! conv-count (+ (cell-get conv-count) 1))
+        (problem (get self msg)))))
+
+  (implement (Error-From AppErr) ParseErr
+    (cane error-from ((self (take ParseErr))) -> AppErr
+      (do
+        (cell-set! conv-count (+ (cell-get conv-count) 1))
+        (AppErr (get self msg)))))
+
+  (cane failing () -> (Outcome Int ParseErr)
+    (Err (ParseErr "boom")))
+
+  (cane ok-source () -> (Outcome Int ParseErr)
+    (Ok 9))
+
+  (cane use-success () -> (Outcome Int Problem)
+    (let v (? (ok-source)))
+    (Ok (+ v 1)))
+
+  (cane use-problem () -> (Outcome Int Problem)
+    (let v (? (failing)))
+    (Ok v))
+
+  (cane use-app () -> (Outcome Int AppErr)
+    (let v (? (failing)))
+    (Ok v))
+
+  (cane (generic-convert T E1 E2) ((v (take (Outcome T E1))) (fallback (view E2))) -> (Outcome T E2)
+    (where (Error-From E2 E1))
+    (let ignored fallback)
+    (let x (? v))
+    (Ok x))
+
+  (cane main () -> ()
+    (match (use-success)
+      ((Ok n) (println (format "ok~a" n)))
+      ((Err _) (println "bad")))
+    (println (format "conv-after-success=~a" (cell-get conv-count)))
+    (match (use-problem)
+      ((Ok _) (println "bad"))
+      ((Err p) (println (format "problem=~a" (get p message)))))
+    (match (use-app)
+      ((Ok _) (println "bad"))
+      ((Err e) (println (format "app=~a" (get e detail)))))
+    (match (generic-convert (failing) (AppErr ""))
+      ((Ok _) (println "bad"))
+      ((Err e) (println (format "generic=~a" (get e detail)))))
+    (println (format "conv=~a" (cell-get conv-count)))
+    (println (format "drops=~a" (cell-get drop-count)))))

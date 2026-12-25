@@ -1,0 +1,48 @@
+(set ConformanceTransferShare
+  (blueprint Structured
+    (value Int)
+    (name Text))
+
+  (blueprint LocalSend
+    (value Int)
+    (ptr (RawPtr U8)))
+
+  (blueprint LocalSync
+    (value Int)
+    (ptr (RawPtr U8))
+    (name Text))
+
+  (unsafe-implement Transfer LocalSend)
+  (unsafe-implement Share LocalSync)
+
+  (cane (transfer-into-task T) ((x (take T))) -> (Task T)
+    (where (Transfer T))
+    (spawn (cane () -> T x)))
+
+  (cane (share-view-task T) ((x (view T))) -> ()
+    (where (Share T))
+    (let t (spawn (cane () -> ()
+      (let copy x)
+      ())))
+    (await t))
+
+  (test "structured records transfer"
+    (let t (transfer-into-task (Structured 1 "a")))
+    (let got (await t))
+    (assert (== (get got value) 1)))
+
+  (test "explicit unsafe Transfer marker lets local type move to task"
+    (let t (transfer-into-task (LocalSend 9 (unsafe (ptr-from-int 2)))))
+    (let got (await t))
+    (assert (== (get got value) 9))
+    (assert (== (unsafe (ptr-to-int (get got ptr))) 2)))
+
+  (test "Share views and safe locks are usable in tasks"
+    (share-view-task 5)
+    (let shared (Arc (Mutex 1)))
+    (let t (spawn (cane () -> Int
+      (mutex-with shared (cane ((x (view Int))) -> Int x)))))
+    (assert (== (await t) 1))
+    (let sync (LocalSync 4 (unsafe (ptr-from-int 7)) "s"))
+    (share-view-task sync)
+    (assert (== (unsafe (ptr-to-int (get sync ptr))) 7))))

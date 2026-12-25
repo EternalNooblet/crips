@@ -1,0 +1,1 @@
+const 'alias' initializer cannot depend on shared handles

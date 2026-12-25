@@ -1,0 +1,43 @@
+(set ContractsAdvancedNative
+  (contract Container
+    (associated Item)
+    (cane own-item ((self (view Self))) -> Self::Item)
+    (cane pick ((self (view Self))) -> Self::Item
+      (own-item self)))
+
+  (blueprint Boxed (value Int))
+  (implement Container Boxed
+    (associated Item Int)
+    (cane own-item ((self (view Boxed))) -> Self::Item
+      (get self value)))
+
+  (blueprint (GenBox A) (value A))
+  (implement Container (GenBox A)
+    (associated Item A)
+    (cane own-item ((self (view (GenBox A)))) -> Self::Item
+      (get self value)))
+
+  (cane (first-item C) ((c (view C))) -> C::Item
+    (where (Container C))
+    (pick c))
+
+  (contract Alpha
+    (cane clash ((self (view Self))) -> Text))
+  (contract Beta
+    (cane clash ((self (view Self))) -> Text))
+
+  (blueprint Both (v Int))
+  (implement Alpha Both
+    (cane clash ((self (view Both))) -> Text "alpha"))
+  (implement Beta Both
+    (cane clash ((self (view Both))) -> Text "beta"))
+
+  (cane main () -> ()
+    (let b (Boxed 10))
+    (println (int->text (first-item b)))
+    (println (int->text (pick (GenBox 21))))
+    (let dyn-box (any Container (associated Item Int)) (Boxed 33))
+    (println (int->text (own-item dyn-box)))
+    (let both (Both 1))
+    (println (Alpha::clash both))
+    (println (Beta::clash both))))

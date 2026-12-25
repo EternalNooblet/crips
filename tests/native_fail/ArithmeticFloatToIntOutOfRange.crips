@@ -1,0 +1,2 @@
+(set FloatToIntOutOfRange
+  (cane main () -> () (println (int->text (to-i32 2147483648.0)))))

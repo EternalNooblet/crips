@@ -1,13 +1,6 @@
 (set ConformanceArithmeticStatic
-  (static init-count (Cell Int) (cell-new 0))
-  (static cached Int
-    (do
-      (cell-set! init-count (+ (cell-get init-count) 1))
-      (+ 40 (cell-get init-count))))
-  (const cached-const Int
-    (do
-      (cell-set! init-count (+ (cell-get init-count) 1))
-      (cell-get init-count)))
+  (static cached Int (+ 40 1))
+  (const cached-const Int (+ 40 2))
   (static shared-rc (Rc Int) (rc-new 7))
   (static shared-cell (Cell Int) (cell-new 0))
   (static greeting Text (text-concat "he" "llo"))
@@ -42,13 +35,11 @@
     (assert (== (/ 0.0 5.0) 0.0))
     (assert (== (/ -5.0 2.0) -2.5)))
 
-  (test "static and const initialize once and keep shared handle identity"
+  (test "static and const values and shared handle identity"
     (assert (== cached 41))
     (assert (== cached 41))
-    (assert (== (cell-get init-count) 1))
-    (assert (== cached-const 2))
-    (assert (== cached-const 2))
-    (assert (== (cell-get init-count) 2))
+    (assert (== cached-const 42))
+    (assert (== cached-const 42))
     (assert (== greeting "hello"))
     (assert (== greeting "hello"))
     (cell-set! shared-cell 5)
@@ -58,4 +49,10 @@
     (let b shared-rc)
     (assert (== (rc-get a) 7))
     (assert (== (rc-get b) 7))
-    (assert (== (rc-strong-count a) 3))))
+    (assert (== (rc-strong-count a) 3)))
+
+  (test "ordinary runtime cell side effects are allowed outside initializers"
+    (let counter (cell-new 0))
+    (cell-set! counter (+ (cell-get counter) 1))
+    (cell-set! counter (+ (cell-get counter) 1))
+    (assert (== (cell-get counter) 2))))

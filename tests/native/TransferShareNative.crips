@@ -1,0 +1,30 @@
+(set NativeTransferShare
+  (blueprint LocalSend
+    (value Int)
+    (ptr (RawPtr U8)))
+
+  (blueprint LocalSync
+    (value Int)
+    (ptr (RawPtr U8)))
+
+  (unsafe-implement Transfer LocalSend)
+  (unsafe-implement Share LocalSync)
+
+  (cane (move-into-task T) ((x (take T))) -> (Task T)
+    (where (Transfer T))
+    (spawn (cane () -> T x)))
+
+  (cane (share-view-task T) ((x (view T))) -> ()
+    (where (Share T))
+    (let t (spawn (cane () -> ()
+      (let copy x)
+      ())))
+    (await t))
+
+  (cane main () -> ()
+    (let t (move-into-task (LocalSend 9 (unsafe (ptr-from-int 2)))))
+    (let got (await t))
+    (println (format "sent=~a" (get got value)))
+    (let sync (LocalSync 4 (unsafe (ptr-from-int 5))))
+    (share-view-task sync)
+    (println (format "shared=~a" (get sync value)))))

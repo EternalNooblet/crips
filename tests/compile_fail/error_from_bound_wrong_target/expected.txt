@@ -1,0 +1,1 @@
+needs-conversion requires ErrA to implement Error-From

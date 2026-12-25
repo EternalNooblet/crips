@@ -1,5 +1,11 @@
 (set Prelude
-  (export Outcome Problem Maybe Ordering Release Copy Iterator is-ok is-err is-some is-none)
+  (export Outcome Problem Maybe Ordering Release Copy Iterator Transfer Share Error-From
+          CancellationToken Cancelled
+          token-new cancel-new token-cancel! cancel-request! token-cancelled? cancel-requested?
+          is-ok is-err is-some is-none)
+
+  (contract Transfer)
+  (contract Share)
 
   (contract Release
     (cane release ((self (edit Self))) -> ()))
@@ -9,10 +15,43 @@
   (contract (Iterator T)
     (cane next ((self (edit Self))) -> (Maybe T)))
 
+  (contract (Error-From Target)
+    (cane error-from ((self (take Self))) -> Target))
+
   (blueprint Problem
     (code Text)
     (message Text)
     (context (List Text)))
+
+  (blueprint CancellationToken)
+  (implement Copy CancellationToken)
+  (blueprint Cancelled)
+
+  (implement (Error-From Problem) Text
+    (cane error-from ((self (take Text))) -> Problem
+      (problem self)))
+
+  (implement (Error-From Problem) Cancelled
+    (cane error-from ((self (take Cancelled))) -> Problem
+      (problem "cancelled")))
+
+  (cane token-new () -> CancellationToken
+    (__token-new))
+
+  (cane cancel-new () -> CancellationToken
+    (__token-new))
+
+  (cane token-cancel! ((t (view CancellationToken))) -> Bool
+    (__token-cancel! t))
+
+  (cane cancel-request! ((t (view CancellationToken))) -> Bool
+    (__token-cancel! t))
+
+  (cane token-cancelled? ((t (view CancellationToken))) -> Bool
+    (__token-cancelled? t))
+
+  (cane cancel-requested? ((t (view CancellationToken))) -> Bool
+    (__token-cancelled? t))
 
   (blueprint (Outcome T (E Problem))
     (case Ok (value T))

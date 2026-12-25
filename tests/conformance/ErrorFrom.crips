@@ -1,0 +1,96 @@
+(set ConformanceErrorFrom
+  (blueprint ParseErr
+    (msg Text))
+
+  (blueprint AppErr
+    (message Text))
+
+  (static conv-count (Cell Int) (cell-new 0))
+
+  (implement (Error-From Problem) ParseErr
+    (cane error-from ((self (take ParseErr))) -> Problem
+      (do
+        (cell-set! conv-count (+ (cell-get conv-count) 1))
+        (problem (get self msg)))))
+
+  (implement (Error-From AppErr) ParseErr
+    (cane error-from ((self (take ParseErr))) -> AppErr
+      (AppErr (get self msg))))
+
+  (cane failing () -> (Outcome Int ParseErr)
+    (Err (ParseErr "boom")))
+
+  (cane ok-source () -> (Outcome Int ParseErr)
+    (Ok 7))
+
+  (cane use-problem () -> (Outcome Int Problem)
+    (let x (? (failing)))
+    (Ok x))
+
+  (cane use-app () -> (Outcome Int AppErr)
+    (let x (? (failing)))
+    (Ok x))
+
+  (cane use-success () -> (Outcome Int Problem)
+    (let x (? (ok-source)))
+    (Ok (+ x 1)))
+
+  (cane (generic-convert T E1 E2) ((v (take (Outcome T E1))) (fallback (view E2))) -> (Outcome T E2)
+    (where (Error-From E2 E1))
+    (let ignored fallback)
+    (let x (? v))
+    (Ok x))
+
+  (cane generic-use () -> (Outcome Int AppErr)
+    (generic-convert (failing) (AppErr "")))
+
+  (blueprint Worker)
+  (contract Run
+    (cane run ((self (view Self))) -> (Outcome Int AppErr)))
+  (implement Run Worker
+    (cane run ((self (view Worker))) -> (Outcome Int AppErr)
+      (let x (? (failing)))
+      (Ok x)))
+
+  (cane closure-conv () -> (Outcome Int AppErr)
+    (let f (cane () -> (Outcome Int AppErr)
+             (let x (? (failing)))
+             (Ok x)))
+    (f))
+
+  (test "success path does not run Error-From conversion"
+    (match (use-success)
+      ((Ok n) (assert (== n 8)))
+      ((Err _) (assert false)))
+    (assert (== (cell-get conv-count) 0)))
+
+  (test "custom Error-From converts through question-mark into Problem"
+    (match (use-problem)
+      ((Ok _) (assert false))
+      ((Err p)
+        (assert (== (get p message) "boom"))
+        (assert (== (cell-get conv-count) 1)))))
+
+  (test "custom Error-From converts into wrapper error"
+    (match (use-app)
+      ((Ok _) (assert false))
+      ((Err e) (assert (== (get e message) "boom")))))
+
+  (test "generic bounded conversion"
+    (match (generic-use)
+      ((Ok _) (assert false))
+      ((Err e)
+        (match e
+          ((AppErr msg) (assert (== msg "boom")))
+          (_ (assert false))))))
+
+  (test "conversion in method implementation"
+    (let w (Worker))
+    (match (run w)
+      ((Ok _) (assert false))
+      ((Err e) (assert (== (get e message) "boom")))))
+
+  (test "conversion in closure"
+    (match (closure-conv)
+      ((Ok _) (assert false))
+      ((Err e) (assert (== (get e message) "boom"))))))

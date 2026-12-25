@@ -1,0 +1,103 @@
+(set ConformanceCancellation
+  (blueprint CancelledResult
+    (id Int))
+
+  (static drop-count (Cell Int) (cell-new 0))
+
+  (implement Release CancelledResult
+    (cane release ((self (edit CancelledResult))) -> ()
+      (cell-set! drop-count (+ (cell-get drop-count) 1))))
+
+  (cane cancelled-failure () -> (Outcome Int Cancelled)
+    (Err (Cancelled)))
+
+  (cane cancelled-with-question () -> (Outcome Int Problem)
+    (let v (? (cancelled-failure)))
+    (Ok v))
+
+  (test "token creation cancellation and copy semantics"
+    (let t (token-new))
+    (assert (not (token-cancelled? t)))
+    (assert (token-cancel! t))
+    (assert (token-cancelled? t))
+    (assert (token-cancel! t))
+    (assert (token-cancelled? t))
+    (let t2 t)
+    (assert (token-cancelled? t2))
+    (assert (token-cancel! t2)))
+
+  (test "child task token inherits parent cancellation and checked await"
+    (let parent (current-token))
+    (let child (spawn (cane () -> Int 7)))
+    (assert (not (token-cancelled? (task-token child))))
+    (token-cancel! parent)
+    (assert (token-cancelled? (task-token child)))
+    (match (await-checked child)
+      ((Ok _) (assert false))
+      ((Err e)
+        (match e
+          ((Cancelled) (assert true))))))
+
+  (test "task cancellation does not cancel parent"
+    (let parent (current-token))
+    (let child (spawn (cane () -> Int 11)))
+    (assert (task-cancel! child))
+    (assert (not (token-cancelled? parent)))
+    (assert (token-cancelled? (task-token child)))
+    (let got (await child))
+    (assert (== got 11))
+    (match (await-checked (spawn (cane () -> Int 12)))
+      ((Ok v) (assert (== v 12)))
+      ((Err _) (assert false))))
+
+  (test "checked await returns Ok for normal task"
+    (let t (spawn (cane () -> Int 42)))
+    (match (await-checked t)
+      ((Ok v) (assert (== v 42)))
+      ((Err _) (assert false))))
+
+  (test "await-checked reports Cancelled when token canceled"
+    (let t (spawn (cane () -> Int 5)))
+    (task-cancel! t)
+    (match (await-checked t)
+      ((Ok _) (assert false))
+      ((Err e)
+        (match e
+          ((Cancelled) (assert true))))))
+
+  (test "Cancelled converts to Problem through question mark"
+    (match (cancelled-with-question)
+      ((Ok _) (assert false))
+      ((Err p) (assert (== (get p message) "cancelled")))))
+
+  (test "token is Copy Transfer Share and can cross tasks"
+    (let tok (token-new))
+    (let t (spawn (cane () -> Bool
+      (token-cancel! tok))))
+    (await t)
+    (assert (token-cancelled? tok)))
+
+  (test "cancel after join is harmless"
+    (let t (spawn (cane () -> Int 21)))
+    (let v (await t))
+    (assert (== v 21))
+    (assert (task-cancel! t))
+    (assert (token-cancelled? (task-token t))))
+
+  (test "canceling parent token marks child token without changing plain await result"
+    (let parent (current-token))
+    (let t (spawn (cane () -> Int 21)))
+    (token-cancel! parent)
+    (assert (token-cancelled? (task-token t)))
+    (assert (== (await t) 21)))
+
+  (test "canceled await-checked drops discarded task value"
+    (let before (cell-get drop-count))
+    (let t (spawn (cane () -> CancelledResult (CancelledResult 77))))
+    (task-cancel! t)
+    (match (await-checked t)
+      ((Ok _) (assert false))
+      ((Err e)
+        (match e
+          ((Cancelled) (assert true)))))
+    (assert (== (cell-get drop-count) (+ before 1)))))

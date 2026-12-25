@@ -1,0 +1,2 @@
+(set ArithAbsMinI16
+  (cane main () -> () (println (int->text (to-i64 (abs -32768i16))))))

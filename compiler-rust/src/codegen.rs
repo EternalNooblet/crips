@@ -50,6 +50,7 @@ pub struct Codegen<'a> {
     consts_needed: Vec<String>,
     label: u32,
     cell_decls: HashSet<u32>,
+    static_drops: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -205,6 +206,7 @@ impl<'a> Codegen<'a> {
             consts_needed: Vec::new(),
             label: 0,
             cell_decls: HashSet::new(),
+            static_drops: Vec::new(),
         }
     }
 
@@ -240,6 +242,9 @@ impl<'a> Codegen<'a> {
                     format!("{}_{}", base, parts.join("_"))
                 }
             }
+            Ty::Assoc { contract, self_ty, name } => {
+                format!("assoc_{}_{}_{}", sanitize(contract), self.mangle(self_ty), sanitize(name))
+            }
             Ty::View(t) => format!("view_{}", self.mangle(t)),
             Ty::Edit(t) => format!("edit_{}", self.mangle(t)),
             Ty::Any(c, _) => format!("any_{}", sanitize(c)),
@@ -263,7 +268,8 @@ impl<'a> Codegen<'a> {
 
     fn real(&self, ty: &Ty) -> Ty {
         let r = self.prog.resolve_ty(ty);
-        subst_ty(&r, &self.cur_subst)
+        let s = subst_ty(&r, &self.cur_subst);
+        self.prog.resolve_ty(&s)
     }
 
     fn real_in(&self, ty: &Ty, subst: &HashMap<String, Ty>) -> Ty {
@@ -273,7 +279,8 @@ impl<'a> Codegen<'a> {
             let rv = self.prog.resolve_ty(v);
             m.insert(k.clone(), subst_ty(&rv, subst));
         }
-        subst_ty(&r, &m)
+        let s = subst_ty(&r, &m);
+        self.prog.resolve_ty(&s)
     }
 
     fn ctype(&mut self, ty: &Ty) -> String {
@@ -322,6 +329,18 @@ impl<'a> Codegen<'a> {
                     let elem = args.first().cloned().unwrap_or(Ty::Error);
                     let base = self.ensure_builtin_type("Cell", &elem);
                     format!("{}*", base)
+                } else if canon == "Prelude.CancellationToken" {
+                    "crips_cancel_token*".into()
+                } else if canon == "Prelude.Mutex" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    self.ensure_builtin_type("Mutex", &elem)
+                } else if canon == "Prelude.RwLock" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    self.ensure_builtin_type("RwLock", &elem)
+                } else if ["Prelude.MutexGuard", "Prelude.RwLockReadGuard", "Prelude.RwLockWriteGuard"]
+                    .contains(&canon.as_str())
+                {
+                    "crips_guard".into()
                 } else if canon == "Prelude.RefCell" {
                     let elem = args.first().cloned().unwrap_or(Ty::Error);
                     let base = self.ensure_builtin_type("RefCell", &elem);
@@ -343,9 +362,6 @@ impl<'a> Codegen<'a> {
                     let elem = args.first().cloned().unwrap_or(Ty::Error);
                     let base = self.ensure_builtin_type("Deque", &elem);
                     format!("{}*", base)
-                } else if ["Prelude.Mutex", "Prelude.RwLock"].contains(&canon.as_str()) {
-                    self.error(format!("{} is not supported by the native backend yet", canon.rsplit('.').next().unwrap_or(canon)));
-                    "int64_t".into()
                 } else {
                     let key = self.type_key(canon, args);
                     if !self.named.contains_key(&key) {
@@ -362,6 +378,15 @@ impl<'a> Codegen<'a> {
                     }
                     self.named[&key].c_name.clone()
                 }
+            }
+            Ty::Assoc { name, contract, self_ty } => {
+                self.error(format!(
+                    "unresolved associated type '{}::{}' for {} in native codegen",
+                    contract.rsplit('.').next().unwrap_or(contract),
+                    name,
+                    ty_display(self_ty)
+                ));
+                "int64_t".into()
             }
             Ty::Range(_) => "crips_range".into(),
             Ty::Cane(ps, ret) => self.ensure_cane_type(ps, ret),
@@ -742,6 +767,18 @@ impl<'a> Codegen<'a> {
             {
                 true
             }
+            Ty::Named(canon, _)
+                if matches!(
+                    canon.as_str(),
+                    "Prelude.Mutex"
+                        | "Prelude.RwLock"
+                        | "Prelude.MutexGuard"
+                        | "Prelude.RwLockReadGuard"
+                        | "Prelude.RwLockWriteGuard"
+                ) =>
+            {
+                true
+            }
             Ty::Named(canon, args) => {
                 if self.release_impl_for(&real).is_some() {
                     return true;
@@ -1107,6 +1144,22 @@ impl<'a> Codegen<'a> {
                     ));
                 }
                 body.push_str("crips_xfree(__p->data); crips_xfree(__p); } ");
+            } else if matches!(
+                canon.as_str(),
+                "Prelude.MutexGuard" | "Prelude.RwLockReadGuard" | "Prelude.RwLockWriteGuard"
+            ) {
+                body.push_str("if (v) { crips_guard_release(v); } ");
+            } else if canon == "Prelude.Mutex" || canon == "Prelude.RwLock" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                if !h.is_empty() {
+                    body.push_str(&format!("if (v) {{ {}(&v->value); }} ", h));
+                }
+                if canon == "Prelude.Mutex" {
+                    body.push_str("if (v && v->mu) { pthread_mutex_destroy(v->mu); crips_xfree(v->mu); v->mu = NULL; } ");
+                } else {
+                    body.push_str("if (v && v->rw) { pthread_rwlock_destroy(v->rw); crips_xfree(v->rw); v->rw = NULL; } ");
+                }
             }
         }
         if let Ty::Named(canon, args) = &real {
@@ -1359,6 +1412,30 @@ impl<'a> Codegen<'a> {
                         let h = self.ensure_helper("clone", &elem);
                         let ec = self.ctype(&elem);
                         format!("if (!v) return 0; {}* p = ({}*)crips_xmalloc(sizeof({})); *p = {}(*v); return p;", ec, ec, ec, h)
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Mutex" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        format!(
+                            "{} r; r.mu = crips_mutex_init(); r.value = {}(v.value); return r;",
+                            cty, h
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.RwLock" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        format!(
+                            "{} r; r.rw = crips_rwlock_init(); r.value = {}(v.value); return r;",
+                            cty, h
+                        )
+                    }
+                    Ty::Named(canon, _)
+                        if matches!(
+                            canon.as_str(),
+                            "Prelude.MutexGuard" | "Prelude.RwLockReadGuard" | "Prelude.RwLockWriteGuard"
+                        ) =>
+                    {
+                        "return v;".to_string()
                     }
                     Ty::Named(canon, _) if canon == "Prelude.RawPtr" || is_simd_canon(canon) => "return v;".to_string(),
                     Ty::Named(canon, _) if canon == "Prelude.Rc" || canon == "Prelude.Arc" => {
@@ -2392,12 +2469,15 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let val = self.build_expr(&ci.value);
                 let ct = self.ctype(&ty);
                 let clone = self.ensure_helper("clone_static", &ty);
+                let drop_h = if *is_static { self.ensure_drop_helper(&ty) } else { String::new() };
                 let storage = format!("{}_storage", job.c_name);
-                let once = format!("{}_once", job.c_name);
                 let init = format!("{}_init", job.c_name);
+                if *is_static {
+                    self.static_drops.push((storage.clone(), drop_h));
+                }
                 format!(
-                    "static {} {}; static pthread_once_t {} = PTHREAD_ONCE_INIT; static void {}(void) {{ crips_tmp_frame __init_tf = {{0}}; crips_tmp_push(&__init_tf, 1); {} __val = {}; crips_tmp_park_and_pop(&__init_tf); {} = __val; }} static {} {}(void) {{ pthread_once(&{}, {}); return {}({}); }}",
-                    ct, storage, once, init, ct, val, storage, ct, job.c_name, once, init, clone, storage
+                    "static {} {}; static void {}(void) {{ crips_tmp_frame __init_tf = {{0}}; crips_tmp_push(&__init_tf, 1); {} __val = {}; crips_tmp_park_and_pop(&__init_tf); {} = __val; }} static {} {}(void) {{ return {}({}); }}",
+                    ct, storage, init, ct, val, storage, ct, job.c_name, clone, storage
                 )
             }
             JobKind::Thunk { params, ret, body, captures, env_name, subst } => {
@@ -2414,9 +2494,10 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                             VarInfo { c_name: field, ty: cap.ty.clone(), guard: None, mutable: true, is_cell: true },
                         );
                     } else {
+                        let cap_ty = self.real(&cap.ty);
                         self.scopes.last_mut().unwrap().insert(
                             cap.name.clone(),
-                            VarInfo { c_name: format!("((({}*){})->{})", env_name, env_var, cap.c_name), ty: Ty::Error, guard: None, mutable: false, is_cell: false },
+                            VarInfo { c_name: format!("((({}*){})->{})", env_name, env_var, cap.c_name), ty: cap_ty, guard: None, mutable: false, is_cell: false },
                         );
                     }
                 }
@@ -2713,18 +2794,24 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 }
                 _ => {
                     if is_last {
-                        stmts.push_str(&self.moved_mark_stmt(e));
                         let lt = self.real(&self.prog.expr_type(e.id));
-                        let raw = if view_ret && self.is_ptr_like(&lt) {
-                            self.build_ret_expr(e)
+                        if lt.is_never() {
+                            let code = self.build_expr(e);
+                            stmts.push_str(&format!("(void)({}); ", code));
+                            last_val = "0".into();
                         } else {
-                            self.build_owned_val(e)
-                        };
-                        last_val = if need_frame && self.ty_has_text(&lt) {
-                            self.walk_wrap(&lt, &raw, true, fn_body)
-                        } else {
-                            raw
-                        };
+                            stmts.push_str(&self.moved_mark_stmt(e));
+                            let raw = if view_ret && self.is_ptr_like(&lt) {
+                                self.build_ret_expr(e)
+                            } else {
+                                self.build_owned_val(e)
+                            };
+                            last_val = if need_frame && self.ty_has_text(&lt) {
+                                self.walk_wrap(&lt, &raw, true, fn_body)
+                            } else {
+                                raw
+                            };
+                        }
                     } else {
                         let v = self.build_expr(e);
                         stmts.push_str(&format!("(void)({}); ", v));
@@ -3933,10 +4020,15 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 format!("({})", conds.join(" || "))
             }
             Pattern::Ctor(name, subs, _) => {
-                let ci = match self.prog.constructors.get(name) {
-                    Some(c) => c.clone(),
+                let expected_bp = match ty {
+                    Ty::Named(c, _) => Some(c.as_str()),
+                    _ => None,
+                };
+                let lookup = name.rsplit("::").next().unwrap_or(name);
+                let ci = match self.prog.find_constructor_for_bp(lookup, expected_bp) {
+                    Some(c) => c,
                     None => {
-                        self.error(format!("unknown constructor {} in pattern", name));
+                        self.error(format!("unknown or ambiguous constructor {} in pattern", name));
                         return "0".into();
                     }
                 };
@@ -4275,6 +4367,11 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
 
     fn build_try(&mut self, e: &Expr, inner: &Expr) -> String {
         let it = self.real(&self.prog.expr_type(inner.id));
+        let mark = if matches!(self.real(&it), Ty::Named(n, _) if n == "Prelude.Outcome") {
+            self.moved_mark_stmt(inner)
+        } else {
+            String::new()
+        };
         let ic = self.build_expr(inner);
         let iv = self.load(&ic, &it);
         let itmp = self.fresh("tryv");
@@ -4304,19 +4401,60 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         let _ = ok_inner;
         let err_val = format!("{}.u.c_Err.f_error", itmp);
         let converted = if self.real(&err_ty) != self.real(&expected_err) {
-            // Text -> Problem conversion or Error-From
-            match &self.real(&expected_err) {
-                Ty::Named(n, _) if n == "Prelude.Problem" => {
-                    // build Problem value
-                    let pty = Ty::Named("Prelude.Problem".into(), vec![]);
-                    let pcty = self.ctype(&pty);
-                    let list_ty = Ty::Named("Prelude.List".into(), vec![Ty::Text]);
-                    let lname = self.ensure_list_type(&Ty::Text);
-                    self.ensure_list_ops(&Ty::Text);
-                    let _ = list_ty;
-                    format!("({{ {} __p; __p.f_code = {}; __p.f_message = {}; __p.f_context = crips_new_{}(); __p; }})", pcty, c_str_lit("error"), err_val, lname)
+            if let Some(conv) = self.prog.try_conversions.get(&e.id).cloned() {
+                let (idx, mut subst) = if let Some(idx) = conv.impl_idx {
+                    (idx, conv.subst.iter().map(|(k, v)| (k.clone(), self.real(v))).collect::<HashMap<_, _>>())
+                } else {
+                    let src = self.real(&conv.source);
+                    let tgt = self.real(&conv.target);
+                    let impls = self.prog.impls.clone();
+                    let mut found = None;
+                    for (idx, imp) in impls.iter().enumerate() {
+                        if imp.contract != "Error-From" {
+                            continue;
+                        }
+                        let mut m = HashMap::new();
+                        if !match_impl_ty(&imp.ty, &src, &mut m) {
+                            continue;
+                        }
+                        let target_ty = if let Some(a) = imp.contract_args.first() {
+                            subst_ty(a, &m)
+                        } else if let Some(mm) = imp.methods.get("error-from") {
+                            subst_ty(&mm.sig.ret, &m)
+                        } else {
+                            Ty::Error
+                        };
+                        let target_r = self.real(&self.prog.resolve_ty(&target_ty));
+                        if target_r == tgt {
+                            found = Some((idx, m));
+                            break;
+                        }
+                    }
+                    match found {
+                        Some(x) => x,
+                        None => {
+                            self.error(format!(
+                                "no Error-From implementation from {} to {} in native codegen",
+                                ty_display(&src),
+                                ty_display(&tgt)
+                            ));
+                            return "0".into();
+                        }
+                    }
+                };
+                let imp_ty = self.prog.impls[idx].ty.clone();
+                if !subst.contains_key("Self") {
+                    subst.insert("Self".to_string(), self.real(&imp_ty));
                 }
-                _ => err_val,
+                let fname = self.request_impl(idx, "error-from", &subst);
+                format!("{}({})", fname, err_val)
+            } else {
+                self.error(format!(
+                    "? conversion from {} to {} is missing a resolved implementation",
+                    ty_display(&err_ty),
+                    ty_display(&expected_err)
+                ));
+                err_val
             }
         } else {
             err_val
@@ -4324,8 +4462,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         // Construct return Outcome Err using the return type's case field name ("error").
         let escaped_err = self.walk_wrap(&ret, "__r", true, true);
         format!(
-            "({{ {} {} = {}; if ({}.tag != 0) {{ {} __r = {{0}}; __r.tag = 1; __r.u.c_Err.f_error = {}; return {}; }} {}.u.c_Ok.f_value; }})",
-            ict, itmp, iv, itmp, rcty, converted, escaped_err, itmp
+            "({{ {}{} {} = {}; if ({}.tag != 0) {{ {} __r = {{0}}; __r.tag = 1; __r.u.c_Err.f_error = {}; return {}; }} {}.u.c_Ok.f_value; }})",
+            mark, ict, itmp, iv, itmp, rcty, converted, escaped_err, itmp
         )
     }
 
@@ -4519,19 +4657,38 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             }
             "not" => format!("(!({}))", self.build_val(&args[0])),
             "min" | "max" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
                 let a = self.build_val(&args[0]);
                 let b = self.build_val(&args[1]);
+                if matches!(rt, Ty::Float(_)) {
+                    let fct = if matches!(rt, Ty::Float(FloatWidth::F32)) { "float" } else { "double" };
+                    let op = if name == "min" { "<" } else { ">" };
+                    return format!(
+                        "({{ {f} __a = ({f})({a}); {f} __b = ({f})({b}); (isnan(__a) ? (isnan(__b) ? __a : __b) : (isnan(__b) ? __a : (__a {op} __b ? __a : __b))); }})",
+                        f = fct, a = a, b = b, op = op
+                    );
+                }
                 let op = if name == "min" { "<" } else { ">" };
                 format!("(({} {} {}) ? ({}):({}))", a, op, b, a, b)
             }
             "abs" => {
-                let t = arg_ty(self, 0);
+                let rt = self.real(&self.prog.expr_type(call.id));
                 let a = self.build_val(&args[0]);
-                if matches!(t, Ty::Float(_)) {
-                    format!("(({}) < 0 ? -({}) : ({}))", a, a, a)
-                } else {
-                    format!("(({}) < 0 ? -({}) : ({}))", a, a, a)
+                if matches!(rt, Ty::Float(_)) {
+                    let f = if matches!(rt, Ty::Float(FloatWidth::F32)) { "fabsf" } else { "fabs" };
+                    return format!("{}((double)({}))", f, a);
                 }
+                if let Ty::Int(w) = rt {
+                    let ct = self.ctype(&Ty::Int(w));
+                    if !w.signed() {
+                        return format!("(({})({}))", ct, a);
+                    }
+                    return format!(
+                        "({{ {ct} __a = ({ct})({a}); if (__a == {min}) crips_panic(\"integer overflow\"); (__a < 0 ? -__a : __a); }})",
+                        ct = ct, a = a, min = int_min_macro(w)
+                    );
+                }
+                format!("(({}) < 0 ? -({}) : ({}))", a, a, a)
             }
             "format" => self.build_format(call, args),
             "text-len" => format!("crips_utf8_count({})", self.build_val(&args[0])),
@@ -5001,23 +5158,91 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             }
             "bytes-zero" => format!("crips_bytes_zeros((int64_t)({}))", self.build_val(&args[0])),
             "bytes-filled" => format!("crips_bytes_filled((int64_t)({}), (uint8_t)({}))", self.build_val(&args[0]), self.build_val(&args[1])),
-            "to-i64" | "to-u64" | "to-usize" | "to-u8" | "to-i32" | "to-u32" | "to-f64" | "to-f32" => {
-                let target = match name {
-                    "to-i64" => "int64_t".to_string(),
-                    "to-u64" => "uint64_t".to_string(),
-                    "to-usize" => "size_t".to_string(),
-                    "to-u8" => "uint8_t".to_string(),
-                    "to-i32" => "int32_t".to_string(),
-                    "to-u32" => "uint32_t".to_string(),
-                    "to-f64" => "double".to_string(),
-                    _ => "float".to_string(),
+            "to-i8" | "to-i16" | "to-i32" | "to-i64" | "to-isize" | "to-u8" | "to-u16" | "to-u32"
+            | "to-u64" | "to-usize" | "to-f64" | "to-f32" | "to-char" | "to-bool" => {
+                let a = self.build_val(&args[0]);
+                let src_ty = self.real(&self.prog.expr_type(args[0].id));
+                let src_inner = match &src_ty {
+                    Ty::View(t) | Ty::Edit(t) => (**t).clone(),
+                    x => x.clone(),
                 };
-                format!("(({})({}))", target, self.build_val(&args[0]))
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let ct = self.ctype(&rt);
+                if name == "to-char" {
+                    if matches!(src_inner, Ty::Float(_)) {
+                        return "({{ crips_panic(\"float-to-char conversion out of range\"); 0; }})".into();
+                    }
+                    if matches!(src_inner, Ty::Char) {
+                        return format!("((uint32_t)({}))", a);
+                    }
+                    return format!("crips_conv_to_char((uint64_t)({}))", a);
+                }
+                if name == "to-bool" {
+                    if matches!(src_inner, Ty::Bool) {
+                        return format!("((bool)({}))", a);
+                    }
+                    if matches!(src_inner, Ty::Float(_)) {
+                        return format!("({{ double __v = (double)({}); (__v == 0.0 ? false : (__v == 1.0 ? true : (crips_panic(\"bool conversion out of range\"), false))); }})", a);
+                    }
+                    return format!("({{ uint64_t __v = (uint64_t)({}); (__v == 0 ? false : (__v == 1 ? true : (crips_panic(\"bool conversion out of range\"), false))); }})", a);
+                }
+                if name == "to-f64" || name == "to-f32" {
+                    if matches!(src_ty, Ty::View(_) | Ty::Edit(_)) {
+                        let inner_ct = self.ctype(&src_inner);
+                        return format!("(({})(({})({})))", ct, inner_ct, a);
+                    }
+                    return format!("(({})({}))", ct, a);
+                }
+                let tw = match &rt {
+                    Ty::Int(w) => *w,
+                    _ => IntWidth::I64,
+                };
+                if matches!(src_inner, Ty::Float(_)) {
+                    return format!(
+                        "(({ct})(crips_f64_to_int_bits((double)({a}), {bits}, {signed})))",
+                        ct = ct, a = a, bits = tw.bits(), signed = if tw.signed() { 1 } else { 0 }
+                    );
+                }
+                let ut = int_unsigned_c_type(tw);
+                format!("(({ct})({ut})(uint64_t)({a}))", ct = ct, ut = ut, a = a)
             }
-            "&" | "|" | "^" | "<<" | ">>" => {
+            "&" | "|" | "^" => {
                 let a = self.build_val(&args[0]);
                 let b = self.build_val(&args[1]);
                 format!("(({}) {} ({}))", a, name, b)
+            }
+            "<<" | ">>" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let w = match &rt {
+                    Ty::Int(w) => *w,
+                    _ => IntWidth::I64,
+                };
+                let ct = self.ctype(&Ty::Int(w));
+                let ut = int_unsigned_c_type(w);
+                let a = self.build_val(&args[0]);
+                let b = self.build_val(&args[1]);
+                let bits = w.bits();
+                let mask = if bits == 64 {
+                    "~0ULL".to_string()
+                } else {
+                    format!("((1ULL << {}) - 1ULL)", bits)
+                };
+                if name == "<<" {
+                    format!(
+                        "({{ {ct} __a = ({ct})({a}); int64_t __n = (int64_t)({b}); if (__n < 0 || __n >= {bits}) crips_panic(\"shift count out of range\"); {ut} __u = ({ut})__a; __u = ({ut})(__u << (unsigned)__n); {ct} __r; memcpy(&__r, &__u, sizeof(__r)); __r; }})",
+                        ct = ct, ut = ut, a = a, b = b, bits = bits
+                    )
+                } else if w.signed() {
+                    format!(
+                        "({{ {ct} __a = ({ct})({a}); int64_t __n = (int64_t)({b}); if (__n < 0 || __n >= {bits}) crips_panic(\"shift count out of range\"); uint64_t __u = ((uint64_t)__a) & {mask}; if (__a < 0) __u |= ~{mask}; __u >>= (unsigned)__n; {ut} __u2 = ({ut})(__u & {mask}); {ct} __r; memcpy(&__r, &__u2, sizeof(__r)); __r; }})",
+                        ct = ct, ut = ut, a = a, b = b, bits = bits, mask = mask
+                    )
+                } else {
+                    format!(
+                        "({{ {ct} __a = ({ct})({a}); int64_t __n = (int64_t)({b}); if (__n < 0 || __n >= {bits}) crips_panic(\"shift count out of range\"); {ut} __u = ({ut})__a; __u >>= (unsigned)__n; ({ct})__u; }})",
+                        ct = ct, ut = ut, a = a, b = b, bits = bits
+                    )
+                }
             }
             "text-concat-many" => {
                 let t = arg_ty(self, 0);
@@ -5543,6 +5768,277 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 format!(
                     "({{ {} __p = ({})({}); if (__p) {{ {}__p->len = 0; }} (int64_t)0; }})",
                     bp, bp, val, loop_drop
+                )
+            }
+            "__token-new" => "({ crips_cancel_token* __tok = crips_token_new(NULL); __tok; })".into(),
+            "current-token" => "(crips_task_current_token())".into(),
+            "__token-cancel!" => {
+                let a = self.build_val(&args[0]);
+                format!("(crips_token_request((crips_cancel_token*)({})))", a)
+            }
+            "__token-cancelled?" => {
+                let a = self.build_val(&args[0]);
+                format!("(crips_token_is_cancelled((crips_cancel_token*)({})))", a)
+            }
+            "task-token" => {
+                let a = self.build_val(&args[0]);
+                format!("(((crips_task_core*)({}))->token)", a)
+            }
+            "task-cancel!" | "task-cancel" => {
+                let a = self.build_val(&args[0]);
+                format!("(crips_token_request(((crips_task_core*)({}))->token))", a)
+            }
+            "await-checked" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let rct = self.ctype(&rt);
+                let argty = self.real(&self.prog.expr_type(args[0].id));
+                let inner = match &argty {
+                    Ty::Task(t) => (**t).clone(),
+                    _ => Ty::Error,
+                };
+                let tct = self.ctype(&inner);
+                let cancel_ty = Ty::Named("Prelude.Cancelled".into(), vec![]);
+                let cct = self.ctype(&cancel_ty);
+                let a = self.build_val(&args[0]);
+                let drop_h = self.ensure_drop_helper(&inner);
+                let drop_cancel = if drop_h.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{{ {tct} __discard = *(({tct}*)__t->result); {h}(&__discard); }} ",
+                        tct = tct,
+                        h = drop_h
+                    )
+                };
+                format!(
+                    "({{ crips_task_core* __t = (crips_task_core*)({a}); crips_task_join(__t); if (!__t || !__t->result) crips_panic(\"await on a task with no result\"); {rct} __r = {{0}}; if (crips_token_is_cancelled(__t->token)) {{ __r.tag = 1; __r.u.c_Err.f_error = ({cct}){{0}}; {drop_cancel}crips_xfree(__t->result); __t->result = NULL; }} else {{ __r.tag = 0; __r.u.c_Ok.f_value = *(({tct}*)__t->result); crips_xfree(__t->result); __t->result = NULL; }} __r; }})",
+                    a = a, rct = rct, cct = cct, tct = tct, drop_cancel = drop_cancel
+                )
+            }
+            "Mutex" | "mutex-new" | "RwLock" | "rwlock-new" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let (elem, is_mutex) = match &rt {
+                    Ty::Named(c, a) if c == "Prelude.Mutex" => (a.first().cloned().unwrap_or(Ty::Error), true),
+                    Ty::Named(c, a) if c == "Prelude.RwLock" => (a.first().cloned().unwrap_or(Ty::Error), false),
+                    _ => (Ty::Error, true),
+                };
+                let ct = self.ctype(&rt);
+                let val = self.build_owned_expected_val(&args[0], &elem);
+                if is_mutex {
+                    format!(
+                        "({{ {ct} __m; __m.mu = crips_mutex_init(); __m.value = {val}; __m; }})",
+                        ct = ct, val = val
+                    )
+                } else {
+                    format!(
+                        "({{ {ct} __l; __l.rw = crips_rwlock_init(); __l.value = {val}; __l; }})",
+                        ct = ct, val = val
+                    )
+                }
+            }
+            "mutex-lock" | "mutex-try-lock" | "rwlock-read-lock" | "rwlock-read-try-lock"
+            | "rwlock-write-lock" | "rwlock-write-try-lock" => {
+                let argt = arg_ty(self, 0);
+                let raw = argt.deref().clone();
+                let (inner, is_arc) = if let Ty::Named(c, a) = &raw {
+                    if c == "Prelude.Arc" {
+                        (a.first().cloned().unwrap_or(Ty::Error), true)
+                    } else {
+                        (raw.clone(), false)
+                    }
+                } else {
+                    (raw.clone(), false)
+                };
+                let lct = self.ctype(&inner);
+                let ptr_code = if is_arc {
+                    let arc_ptr_ct = self.ctype(&raw);
+                    let acode = self.build_expr(&args[0]);
+                    format!("(&((({})({}))->value))", arc_ptr_ct, acode)
+                } else if matches!(argt, Ty::View(_) | Ty::Edit(_)) {
+                    format!("({}*)({})", lct, self.build_expr(&args[0]))
+                } else if let Some(lv) = self.build_lvalue(&args[0]) {
+                    format!("(&({}))", lv)
+                } else {
+                    let code = self.build_expr(&args[0]);
+                    format!("(&({}))", code)
+                };
+                let is_mutex = name.starts_with("mutex");
+                let is_try = name.ends_with("try-lock");
+                let is_read = name.starts_with("rwlock-read");
+                let lock_fn = if is_mutex {
+                    if is_try { "crips_guard_try_mutex" } else { "crips_guard_lock_mutex" }
+                } else if is_read {
+                    if is_try { "crips_guard_try_rwread" } else { "crips_guard_lock_rwread" }
+                } else if is_try {
+                    "crips_guard_try_rwwrite"
+                } else {
+                    "crips_guard_lock_rwwrite"
+                };
+                let field = if is_mutex { "mu" } else { "rw" };
+                if is_try {
+                    let rty = self.real(&self.prog.expr_type(call.id));
+                    let rct = self.ctype(&rty);
+                    let call_args = if is_mutex {
+                        "(void*)__lp, __lp->mu, &__g".to_string()
+                    } else {
+                        "(void*)__lp, __lp->rw, &__g".to_string()
+                    };
+                    format!(
+                        "({{ {lct}* __lp = {ptr}; crips_guard __g; int __ok = {fn}({call_args}); {rct} __r = {{0}}; if (__ok) {{ __r.tag = 0; __r.u.c_Some.f_value = __g; }} else {{ __r.tag = 1; }} __r; }})",
+                        lct = lct, ptr = ptr_code, fn = lock_fn, call_args = call_args, rct = rct
+                    )
+                } else {
+                    format!(
+                        "({{ {lct}* __lp = {ptr}; {fn}((void*)__lp, __lp->{field}); }})",
+                        lct = lct, ptr = ptr_code, fn = lock_fn, field = field
+                    )
+                }
+            }
+            "mutex-guard-get" | "rwlock-read-guard-get" | "rwlock-write-guard-get" => {
+                let gty = arg_ty(self, 0);
+                let inner = gty.deref().clone();
+                let elem = container_inner(&inner, "MutexGuard")
+                    .or_else(|| container_inner(&inner, "RwLockReadGuard"))
+                    .or_else(|| container_inner(&inner, "RwLockWriteGuard"))
+                    .unwrap_or(Ty::Error);
+                let is_mutex = matches!(&inner, Ty::Named(c, _) if c == "Prelude.MutexGuard");
+                let (pre, gptr) = if matches!(gty, Ty::View(_) | Ty::Edit(_)) {
+                    (String::new(), format!("(crips_guard*)({})", self.build_expr(&args[0])))
+                } else if let Some(lv) = self.build_lvalue(&args[0]) {
+                    (String::new(), format!("(&({}))", lv))
+                } else {
+                    let tmp = self.fresh("tg");
+                    let code = self.build_expr(&args[0]);
+                    (format!("crips_guard {} = {}; ", tmp, code), format!("(&{})", tmp))
+                };
+                let lock_ty = if is_mutex {
+                    Ty::Named("Prelude.Mutex".into(), vec![elem.clone()])
+                } else {
+                    Ty::Named("Prelude.RwLock".into(), vec![elem.clone()])
+                };
+                let lct = self.ctype(&lock_ty);
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let val = format!("((({}*)(__gp->owner))->value)", lct);
+                let expr = if matches!(rt, Ty::View(_) | Ty::Edit(_)) {
+                    format!("(&{})", val)
+                } else if self.type_is_copy(&elem) {
+                    val
+                } else {
+                    let h = self.ensure_helper("clone", &elem);
+                    format!("{}({})", h, val)
+                };
+                format!(
+                    "({{ {pre}crips_guard* __gp = {gptr}; if (!__gp || __gp->released) crips_panic(\"use of released lock guard\"); {expr}; }})",
+                    pre = pre, gptr = gptr, expr = expr
+                )
+            }
+            "mutex-guard-set!" | "rwlock-write-guard-set!" => {
+                let gty = arg_ty(self, 0);
+                let inner = gty.deref().clone();
+                let elem = container_inner(&inner, "MutexGuard")
+                    .or_else(|| container_inner(&inner, "RwLockWriteGuard"))
+                    .unwrap_or(Ty::Error);
+                let is_mutex = matches!(&inner, Ty::Named(c, _) if c == "Prelude.MutexGuard");
+                let (pre, gptr) = if matches!(gty, Ty::View(_) | Ty::Edit(_)) {
+                    (String::new(), format!("(crips_guard*)({})", self.build_expr(&args[0])))
+                } else if let Some(lv) = self.build_lvalue(&args[0]) {
+                    (String::new(), format!("(&({}))", lv))
+                } else {
+                    let tmp = self.fresh("tg");
+                    let code = self.build_expr(&args[0]);
+                    (format!("crips_guard {} = {}; ", tmp, code), format!("(&{})", tmp))
+                };
+                let lock_ty = if is_mutex {
+                    Ty::Named("Prelude.Mutex".into(), vec![elem.clone()])
+                } else {
+                    Ty::Named("Prelude.RwLock".into(), vec![elem.clone()])
+                };
+                let lct = self.ctype(&lock_ty);
+                let ect = self.ctype(&elem);
+                let drop_h = self.ensure_drop_helper(&elem);
+                let drop_old = if drop_h.is_empty() { String::new() } else { format!("{}(&__o->value); ", drop_h) };
+                let val = self.build_owned_expected_val(&args[1], &elem);
+                format!(
+                    "({{ {pre}crips_guard* __gp = {gptr}; if (!__gp || __gp->released) crips_panic(\"use of released lock guard\"); {lct}* __o = ({lct}*)(__gp->owner); {ect} __nv = {val}; {drop}__o->value = __nv; (int64_t)0; }})",
+                    pre = pre, gptr = gptr, lct = lct, ect = ect, val = val, drop = drop_old
+                )
+            }
+            "guard-release!" => {
+                let (pre, gptr) = if let Some(lv) = self.build_lvalue(&args[0]) {
+                    (String::new(), format!("(&({}))", lv))
+                } else {
+                    (String::new(), format!("(crips_guard*)({})", self.build_expr(&args[0])))
+                };
+                format!("({{ {pre}crips_guard* __gp = {gptr}; crips_guard_release(__gp); (int64_t)0; }})", pre = pre, gptr = gptr)
+            }
+            "mutex-with" | "rwlock-read-with" | "rwlock-write-with" => {
+                let is_mutex = name == "mutex-with";
+                let is_read = name == "rwlock-read-with";
+                let argt = arg_ty(self, 0);
+                let raw = argt.deref().clone();
+                let (lock_raw, is_arc) = if let Ty::Named(c, a) = &raw {
+                    if c == "Prelude.Arc" {
+                        (a.first().cloned().unwrap_or(Ty::Error), true)
+                    } else {
+                        (raw.clone(), false)
+                    }
+                } else {
+                    (raw.clone(), false)
+                };
+                let lock_inner = lock_raw.clone();
+                let elem = container_inner(&lock_inner, if is_mutex { "Mutex" } else { "RwLock" }).unwrap_or(Ty::Error);
+                let lct = self.ctype(&lock_inner);
+                let ptr_code = if is_arc {
+                    let arc_ptr_ct = self.ctype(&raw);
+                    let acode = self.build_expr(&args[0]);
+                    format!("(&((({})({}))->value))", arc_ptr_ct, acode)
+                } else if matches!(argt, Ty::View(_) | Ty::Edit(_)) {
+                    format!("({}*)({})", lct, self.build_expr(&args[0]))
+                } else if let Some(lv) = self.build_lvalue(&args[0]) {
+                    format!("(&({}))", lv)
+                } else {
+                    let code = self.build_expr(&args[0]);
+                    format!("(&({}))", code)
+                };
+                let cty = self.real(&self.prog.expr_type(args[1].id));
+                let cty_inner = match &cty {
+                    Ty::View(t) | Ty::Edit(t) => (**t).clone(),
+                    x => x.clone(),
+                };
+                let cct = self.ctype(&cty_inner);
+                let mode = match &cty_inner {
+                    Ty::Cane(ps, _) => ps.first().map(|(m, _)| *m).unwrap_or(Mode::View),
+                    _ => Mode::View,
+                };
+                let arg_expr = match mode {
+                    Mode::Edit => "(&__lp->value)".to_string(),
+                    Mode::View => {
+                        if self.type_is_copy(&elem) {
+                            "__lp->value".to_string()
+                        } else {
+                            "(&__lp->value)".to_string()
+                        }
+                    }
+                    Mode::Take => "__lp->value".to_string(),
+                };
+                let ret = self.real(&self.prog.expr_type(call.id));
+                let rct = self.ctype(&ret);
+                let fcode = self.build_expr(&args[1]);
+                let lock_stmt = if is_mutex {
+                    "crips_mutex_lock_blocking(__lp->mu); "
+                } else if is_read {
+                    "crips_rwlock_read_lock_blocking(__lp->rw); "
+                } else {
+                    "crips_rwlock_write_lock_blocking(__lp->rw); "
+                };
+                let unlock_stmt = if is_mutex {
+                    "pthread_mutex_unlock(__lp->mu); "
+                } else {
+                    "pthread_rwlock_unlock(__lp->rw); "
+                };
+                format!(
+                    "({{ {lct}* __lp = {ptr}; {lock}{cct} __f = {fcode}; {rct} __res = __f.fn(__f.env, {arg}); {unlock}__res; }})",
+                    lct = lct, ptr = ptr_code, lock = lock_stmt, cct = cct, fcode = fcode, rct = rct, arg = arg_expr, unlock = unlock_stmt
                 )
             }
             "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i"
@@ -6088,6 +6584,9 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         } else {
             String::new()
         };
+        for (canon, is_static) in self.prog.decl_eval_order.clone() {
+            let _ = self.request_const(&canon, is_static);
+        }
         self.process_jobs();
         // Ensure all helpers/types needed by jobs and lists are complete.
         self.complete_types();
@@ -6332,6 +6831,13 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             let lname = self.list_types[&m].clone();
             c.push_str(&format!("typedef struct {} {};\n", lname, lname));
         }
+        // Task handles are shared pointers to a runtime task core and must be
+        // visible before named structs/containers that store them.
+        for m in self.task_order.clone() {
+            if let Some((n, _)) = self.task_types.get(&m) {
+                c.push_str(&format!("typedef crips_task_core* {};\n", n));
+            }
+        }
         for m in self.list_order.clone() {
             let lname = self.list_types[&m].clone();
             let elem = self.list_elem_types[&m].clone();
@@ -6363,12 +6869,35 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             self.emit_named_def(&key, &mut done, &mut defs);
         }
         c.push_str(&defs);
+        // Emit lock structs before other generic containers so Shared<Mutex<T>>
+        // and Shared<RwLock<T>> have complete inline value fields.
+        for key in self.builtin_order.clone() {
+            let inst = match self.builtin_types.get(&key) {
+                Some(i) => i.clone(),
+                None => continue,
+            };
+            let ect = self.ctype(&inst.elem);
+            if inst.kind == "Mutex" {
+                c.push_str(&format!(
+                    "struct {} {{ pthread_mutex_t* mu; {} value; }};\n",
+                    inst.c_name, ect
+                ));
+            } else if inst.kind == "RwLock" {
+                c.push_str(&format!(
+                    "struct {} {{ pthread_rwlock_t* rw; {} value; }};\n",
+                    inst.c_name, ect
+                ));
+            }
+        }
         // compiler-native generic container definitions
         for key in self.builtin_order.clone() {
             let inst = match self.builtin_types.get(&key) {
                 Some(i) => i.clone(),
                 None => continue,
             };
+            if inst.kind == "Mutex" || inst.kind == "RwLock" {
+                continue;
+            }
             let ect = self.ctype(&inst.elem);
             let def = match inst.kind.as_str() {
                 "Shared" => format!(
@@ -6408,6 +6937,14 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     "struct {} {{ {}* data; size_t len; }};\n",
                     inst.c_name, ect
                 ),
+                "Mutex" => format!(
+                    "struct {} {{ pthread_mutex_t* mu; {} value; }};\n",
+                    inst.c_name, ect
+                ),
+                "RwLock" => format!(
+                    "struct {} {{ pthread_rwlock_t* rw; {} value; }};\n",
+                    inst.c_name, ect
+                ),
                 _ => String::new(),
             };
             c.push_str(&def);
@@ -6415,13 +6952,6 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         // Any (dynamic contract) handles
         for n in self.any_order.clone() {
             c.push_str(&format!("typedef struct {{ int32_t tag; void* data; void* origin; }} {};\n", n));
-        }
-        // Task handles are shared pointers to a runtime task core so copying a
-        // handle, auto-join cleanup, and await all observe the same task.
-        for m in self.task_order.clone() {
-            if let Some((n, _)) = self.task_types.get(&m) {
-                c.push_str(&format!("typedef crips_task_core* {};\n", n));
-            }
         }
         // closure typedefs
         for key in self.cane_type_order.clone() {
@@ -6480,16 +7010,32 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             c.push_str(d);
             c.push('\n');
         }
+        // deterministic eager startup initialization and reverse-order exit drops
+        let mut init_calls = String::new();
+        for (canon, is_static) in &self.prog.decl_eval_order {
+            let kind = if *is_static { "static" } else { "const" };
+            init_calls.push_str(&format!("  crips_{}_{}_init();\n", kind, sanitize(canon)));
+        }
+        let mut drop_calls = String::new();
+        for (storage, h) in self.static_drops.clone().into_iter().rev() {
+            if !h.is_empty() {
+                drop_calls.push_str(&format!("  {}(&{});\n", h, storage));
+            }
+        }
+        c.push_str(&format!(
+            "static void crips_statics_init(void) {{\n  static int __done = 0;\n  if (__done) return;\n  __done = 1;\n{}}}\nstatic void crips_statics_shutdown(void) {{\n  static int __done = 0;\n  if (__done) return;\n  __done = 1;\n{}}}\n",
+            init_calls, drop_calls
+        ));
         // main
-        c.push_str("int main(int argc, char** argv) {\n  crips_argc = argc;\n  crips_argv = argv;\n");
+        c.push_str("int main(int argc, char** argv) {\n  crips_argc = argc;\n  crips_argv = argv;\n  crips_statics_init();\n");
         let ret = self.prog.resolve_ty(main_ret);
         match &ret {
             Ty::Unit | Ty::Never | Ty::Error => {
-                c.push_str(&format!("  (void){}();\n  crips_runtime_cleanup();\n  return 0;\n", main_fn));
+                c.push_str(&format!("  (void){}();\n  crips_statics_shutdown();\n  crips_runtime_cleanup();\n  return 0;\n", main_fn));
             }
             Ty::Int(_) => {
                 c.push_str(&format!(
-                    "  int __mc = (int){}();\n  crips_runtime_cleanup();\n  return __mc;\n",
+                    "  int __mc = (int){}();\n  crips_statics_shutdown();\n  crips_runtime_cleanup();\n  return __mc;\n",
                     main_fn
                 ));
             }
@@ -6497,7 +7043,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let _ = args;
             }
             _ => {
-                c.push_str(&format!("  (void){}();\n  crips_runtime_cleanup();\n  return 0;\n", main_fn));
+                c.push_str(&format!("  (void){}();\n  crips_statics_shutdown();\n  crips_runtime_cleanup();\n  return 0;\n", main_fn));
             }
         }
         if let Ty::Named(n, args) = &ret {
@@ -6505,13 +7051,13 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let rcty = self.ctype(&ret);
                 c.push_str(&format!("  {} r = {}();\n  if (r.tag == 0) {{\n", rcty, main_fn));
                 match &args[0] {
-                    Ty::Int(_) => c.push_str("    int __mc = (int)r.u.c_Ok.f_value;\n    crips_runtime_cleanup();\n    return __mc;\n  }\n"),
-                    _ => c.push_str("    crips_runtime_cleanup();\n    return 0;\n  }\n"),
+                    Ty::Int(_) => c.push_str("    int __mc = (int)r.u.c_Ok.f_value;\n    crips_statics_shutdown();\n    crips_runtime_cleanup();\n    return __mc;\n  }\n"),
+                    _ => c.push_str("    crips_statics_shutdown();\n    crips_runtime_cleanup();\n    return 0;\n  }\n"),
                 }
                 let err_ty = args[1].clone();
                 let h = self.ensure_helper("disp", &err_ty);
                 c.push_str(&format!(
-                    "  crips_eprintln_str(crips_str_concat(crips_str_lit(\"error: \", 7), {}(r.u.c_Err.f_error)));\n  crips_runtime_cleanup();\n  return 1;\n}}\n",
+                    "  crips_eprintln_str(crips_str_concat(crips_str_lit(\"error: \", 7), {}(r.u.c_Err.f_error)));\n  crips_statics_shutdown();\n  crips_runtime_cleanup();\n  return 1;\n}}\n",
                     h
                 ));
             }
@@ -6536,6 +7082,16 @@ fn int_min_macro(w: IntWidth) -> &'static str {
         IntWidth::U32 => "0",
         IntWidth::U64 => "0",
         IntWidth::Usize => "0",
+    }
+}
+
+fn int_unsigned_c_type(w: IntWidth) -> &'static str {
+    match w {
+        IntWidth::I8 | IntWidth::U8 => "uint8_t",
+        IntWidth::I16 | IntWidth::U16 => "uint16_t",
+        IntWidth::I32 | IntWidth::U32 => "uint32_t",
+        IntWidth::I64 | IntWidth::U64 => "uint64_t",
+        IntWidth::Isize | IntWidth::Usize => "uintptr_t",
     }
 }
 

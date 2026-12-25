@@ -1,0 +1,14 @@
+(set BorrowPrecisionClosureLive
+  (blueprint Fields
+    (x Text)
+    (y Text))
+
+  (cane view-fields ((p (view Fields))) -> (view Fields)
+    p)
+
+  (cane main () -> Int
+    (var p (Fields "left" "right"))
+    (let v (view-fields p))
+    (let f (cane () -> Text (get v x)))
+    (put! p x "next")
+    (text-len (f))))

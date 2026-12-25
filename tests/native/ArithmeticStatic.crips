@@ -1,14 +1,7 @@
 (set NativeArithmeticStatic
   (export main)
-  (static init-count (Cell Int) (cell-new 0))
-  (static cached Int
-    (do
-      (cell-set! init-count (+ (cell-get init-count) 1))
-      (+ 40 (cell-get init-count))))
-  (const cached-const Int
-    (do
-      (cell-set! init-count (+ (cell-get init-count) 1))
-      (cell-get init-count)))
+  (static cached Int (+ 40 1))
+  (const cached-const Int (+ 40 2))
   (static shared-rc (Rc Int) (rc-new 7))
   (static shared-cell (Cell Int) (cell-new 0))
   (static greeting Text (text-concat "he" "llo"))
@@ -53,7 +46,6 @@
                      (< (/ -1.0 0.0) -1.0e300)
                      (not (== (/ 0.0 0.0) (/ 0.0 0.0)))))
     (println (format "cached=~a:~a:~a:~a" cached cached cached-const cached-const))
-    (println (format "count=~a" (cell-get init-count)))
     (cell-set! shared-cell 5)
     (println (format "cell=~a:~a" (cell-get shared-cell) (cell-get shared-cell)))
     (println (format "text=~a:~a" greeting greeting))

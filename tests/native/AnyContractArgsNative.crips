@@ -1,0 +1,15 @@
+(set NativeAnyContractArgs
+  (contract (Tagged T)
+    (cane tag-value ((self (view Self))) -> T))
+
+  (blueprint Holder
+    (v Int))
+
+  (implement (Tagged Int) Holder
+    (cane tag-value ((self (view Holder))) -> Int
+      (get self v)))
+
+  (cane main () -> ()
+    (let h (Holder 5))
+    (let a (any Tagged Int) h)
+    (println (format "tagged=~a" (tag-value a)))))

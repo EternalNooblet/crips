@@ -3,6 +3,7 @@ mod ast;
 mod borrow;
 mod check;
 mod codegen;
+mod const_eval;
 mod expand;
 mod interp;
 mod loader;
@@ -91,6 +92,10 @@ fn compile_program(entry: &str) -> Result<check::ProgramInfo, i32> {
     if report_diagnostics(&prog) {
         return Err(1);
     }
+    const_eval::analyze(&mut prog);
+    if report_diagnostics(&prog) {
+        return Err(1);
+    }
     Ok(prog)
 }
 
@@ -149,6 +154,7 @@ fn native_build_with(
         "-flto".into(),
         "-fuse-ld=lld".into(),
         "-s".into(),
+        "-fno-stack-protector".into(),
         "-fno-asynchronous-unwind-tables".into(),
         "-fno-unwind-tables".into(),
         "-pthread".into(),

@@ -1,0 +1,9 @@
+(set CompileFail
+  (blueprint ErrA (m Text))
+  (blueprint ErrB (m Text))
+  (implement (Error-From ErrB) ErrA
+    (cane error-from ((self (view ErrA))) -> ErrB
+      (ErrB (get self m))))
+  (cane main () -> (Outcome Int ErrB)
+    (let v (? (Err (ErrA "x"))))
+    (Ok v)))

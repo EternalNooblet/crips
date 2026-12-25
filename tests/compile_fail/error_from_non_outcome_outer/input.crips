@@ -1,0 +1,4 @@
+(set CompileFail
+  (cane bad () -> Int
+    (let x (? (Ok 1)))
+    x))

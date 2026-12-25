@@ -1,0 +1,5 @@
+(set CompileFail
+  (use PrivacyHelper (make-secret))
+  (cane main () -> Int
+    (let b (make-secret 1 2))
+    (get b hidden)))

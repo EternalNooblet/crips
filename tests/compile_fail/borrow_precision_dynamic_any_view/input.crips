@@ -1,0 +1,22 @@
+(set BorrowPrecisionDynamicViewConflict
+  (contract Picker
+    (cane pick ((self (view Self)) (s (view Text)) (n (view Int))) -> (view Text)))
+
+  (blueprint Holder
+    (v Text))
+
+  (implement Picker Holder
+    (cane pick ((self (view Holder)) (s (view Text)) (n (view Int))) -> (view Text)
+      s))
+
+  (cane pick-dynamic ((h (view (any Picker))) (s (view Text)) (n (view Int))) -> (view Text)
+    (pick h s n))
+
+  (cane main () -> Int
+    (var s "left")
+    (var n 0)
+    (let h (Holder "holder"))
+    (let d (any Picker) h)
+    (let v (pick-dynamic d s n))
+    (put! s "changed")
+    (text-len v)))

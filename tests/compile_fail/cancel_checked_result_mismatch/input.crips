@@ -1,0 +1,5 @@
+(set CompileFail
+  (cane main () -> Int
+    (let t (spawn (cane () -> Int 1)))
+    (let v Int (await-checked t))
+    v))

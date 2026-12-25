@@ -1,0 +1,3 @@
+(set MacroHygieneUnboundCtorDefs
+  (macro uses-missing-ctor (x)
+    `(MissingCtor ,x)))

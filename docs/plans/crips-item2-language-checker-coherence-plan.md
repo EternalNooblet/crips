@@ -1,6 +1,7 @@
 # crips Item 2 Plan — Language, Checker, and Coherence
 
-**Status:** proposed execution plan  
+**Status:** completed (2026-12-24); see `docs/plans/crips-language-plan.md`,
+`docs/SPEC.md`, and `docs/ARCHITECTURE.md` §6 for final evidence.
 **Date:** 2026-12-24  
 **Scope:** complete item 2 of
 `docs/plans/crips-language-plan.md` ("Language, checker, and coherence") and
@@ -1382,36 +1383,36 @@ not comprehensive).
 
 ## 6. Close-out checklist (per gap)
 
-- [ ] **L1** associated types/bounds/dynamic handling; deterministic method
+- [x] **L1** associated types/bounds/dynamic handling; deterministic method
       resolution/qualification; orphan + overlap coherence; diagnostics; tests;
       SPEC §7/§17.
-- [ ] **L2** field/case privacy enforcement; per-blueprint constructor/field
+- [x] **L2** field/case privacy enforcement; per-blueprint constructor/field
       resolution; multi-set resolution tests; compile-fail privacy cases;
       SPEC §4.2/§6.
-- [ ] **L3** Prelude `Error-From` contract + Text→Problem impl; checker
+- [x] **L3** Prelude `Error-From` contract + Text→Problem impl; checker
       conversion resolution/side table; both backends conversion lowering;
       generic/bounded conversions; tests; SPEC §13/§17.
-- [ ] **L4** Prelude `Transfer`/`Share` marker contracts; gated unsafe impl;
+- [x] **L4** Prelude `Transfer`/`Share` marker contracts; gated unsafe impl;
       exhaustive bound-aware derivation table; safe Mutex/RwLock/guards;
       concurrency/sanitizer tests; SPEC §9.3/§12/§17.
-- [ ] **L5** task tokens + parent/child propagation + await propagation +
+- [x] **L5** task tokens + parent/child propagation + await propagation +
       Cancelled error/checked API; async helper integration; runtime/interp
       work; stress/TSan tests; SPEC §12/§13/§17.
-- [ ] **L6** place/loan/CFG dataflow; NLL/path/alias precision; closure/helper
+- [x] **L6** place/loan/CFG dataflow; NLL/path/alias precision; closure/helper
       last-use; contract/impl schemes; removed 64-pass caps; stress and
       counterexample tests; ARCHITECTURE formalization; SPEC §11/§17.
-- [ ] **L7** scope-set/definition-context syntax objects; free symbol
+- [x] **L7** scope-set/definition-context syntax objects; free symbol
       definition-site resolution; all binder shapes incl. typed let/var;
       cross-set macro tests/compile-fail; SPEC §10/§17.
-- [ ] **L8** CTFE evaluator/limits; const compile-time evaluation; static
+- [x] **L8** CTFE evaluator/limits; const compile-time evaluation; static
       eager deterministic init; dependency cycle diagnostics; static exit
       drops on orderly exit; both backends; tests/migration; SPEC §11.6/§17.
-- [ ] **L9** front-end infinite-size layout check with tests; `(Task T)`
+- [x] **L9** front-end infinite-size layout check with tests; `(Task T)`
       annotation support/tests; SPEC §5/§6/§12.
-- [ ] **L10** complete arithmetic/conversion semantics table; checked abs/shift/
+- [x] **L10** complete arithmetic/conversion semantics table; checked abs/shift/
       conversions in both backends; range analysis audit; conformance/native_fail
       tests; UBSan-clean; SPEC §5.4/§13/§17.
-- [ ] Cross-cutting: full test matrix (ASan+UBSan, TSan, interpreter/native,
+- [x] Cross-cutting: full test matrix (ASan+UBSan, TSan, interpreter/native,
       compiler fixed point), benchmarks refreshed/no regression, docs/README
       updated, §17 and ARCHITECTURE §6.2 trimmed honestly, item 2 marked done
       in `docs/plans/crips-language-plan.md`.

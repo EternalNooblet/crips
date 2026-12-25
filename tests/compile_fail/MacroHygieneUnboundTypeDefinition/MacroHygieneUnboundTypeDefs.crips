@@ -1,0 +1,3 @@
+(set MacroHygieneUnboundTypeDefs
+  (macro typed-missing (x)
+    `(let a MissingType ,x)))

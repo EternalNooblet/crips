@@ -1,0 +1,66 @@
+(set NativeCancellation
+  (static cancel-cancel-flag (Arc (Mutex Int)) (Arc (Mutex 0)))
+
+  (blueprint CancelDrop
+    (id Int))
+
+  (implement Release CancelDrop
+    (cane release ((self (edit CancelDrop))) -> ()
+      (println (format "cancel-drop~a" (get self id)))))
+
+  (cane cancelled-error () -> (Outcome Int Cancelled)
+    (Err (Cancelled)))
+
+  (cane convert-cancelled () -> (Outcome Int Problem)
+    (let v (? (cancelled-error)))
+    (Ok v))
+
+  (cane main () -> ()
+    (let tok (token-new))
+    (println (format "initial=~a" (token-cancelled? tok)))
+    (token-cancel! tok)
+    (println (format "after=~a" (token-cancelled? tok)))
+
+    (let t1 (spawn (cane () -> Int 42)))
+    (match (await-checked t1)
+      ((Ok v) (println (format "ok=~a" v)))
+      ((Err _) (println "ok=bad")))
+
+    (let t2 (spawn (cane () -> Int 7)))
+    (task-cancel! t2)
+    (match (await-checked t2)
+      ((Ok _) (println "canceled=bad"))
+      ((Err e)
+        (match e
+          ((Cancelled) (println "canceled=err")))))
+
+    (match (convert-cancelled)
+      ((Ok _) (println "convert=bad"))
+      ((Err p) (println (format "convert=~a" (get p message)))))
+
+    (let parent (spawn (cane () -> Bool
+      (let child (spawn (cane () -> Bool
+        (mutex-with cancel-cancel-flag (cane ((x (edit Int))) -> ()
+          (put! x 1)))
+        (while (not (token-cancelled? (current-token)))
+          ())
+        true)))
+      (await child))))
+    (while (== (mutex-with cancel-cancel-flag (cane ((x (view Int))) -> Int x)) 0)
+      ())
+    (task-cancel! parent)
+    (let got (await parent))
+    (println (format "propagated=~a" got))
+
+    (let tp (spawn (cane () -> Int 9)))
+    (task-cancel! tp)
+    (let pv (await tp))
+    (println (format "plain-await=~a" pv))
+
+    (let td (spawn (cane () -> CancelDrop (CancelDrop 3))))
+    (task-cancel! td)
+    (match (await-checked td)
+      ((Ok _) (println "drop-task=bad"))
+      ((Err e)
+        (match e
+          ((Cancelled) (println "drop-task=cancelled")))))))

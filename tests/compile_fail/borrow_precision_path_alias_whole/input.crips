@@ -1,0 +1,16 @@
+(set BorrowPrecisionPathAliasWhole
+  (blueprint Fields
+    (x Text)
+    (y Text))
+
+  (cane view-text ((n (view Text))) -> (view Text)
+    n)
+
+  (cane edit-fields ((p (edit Fields))) -> ()
+    (put! p x "whole"))
+
+  (cane main () -> Int
+    (var p (Fields "left" "right"))
+    (let v (view-text (get p x)))
+    (edit-fields p)
+    (text-len v)))

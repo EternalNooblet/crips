@@ -1,0 +1,1 @@
+field 'hidden' of blueprint 'SecretBox' is private to set 'PrivacyHelper'

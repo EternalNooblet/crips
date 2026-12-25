@@ -1,0 +1,5 @@
+(set MacroHygieneUnboundDefs
+  (macro uses-missing (x)
+    `(do
+       (let a ,x)
+       (+ a use-site-only))))

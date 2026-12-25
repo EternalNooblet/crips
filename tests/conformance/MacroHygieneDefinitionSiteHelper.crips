@@ -1,0 +1,42 @@
+(set MacroHygieneDefinitionSiteHelper
+  (use MacroHygieneImportBase as ImportAlias (base-val add-base))
+
+  (const secret 41)
+
+  (blueprint DefBox
+    (value Int))
+
+  (blueprint DefChoice
+    (case DefCase (value Int)))
+
+  (contract DefShow
+    (cane def-show ((self (view Self))) -> Int))
+
+  (implement DefShow DefBox
+    (cane def-show ((self (view DefBox))) -> Int
+      (get self value)))
+
+  (macro read-helper (x)
+    `(do
+       (let local Int (+ secret ,x))
+       (+ local (add-base base-val))))
+
+  (macro read-alias (x)
+    `(+ ImportAlias.base-val (ImportAlias.add-base ,x)))
+
+  (macro make-def-box (v)
+    `(DefBox ,v))
+
+  (macro value-of-def-box (b)
+    `(match ,b
+       ((DefBox value) value)))
+
+  (macro make-def-case (v)
+    `(DefChoice::DefCase ,v))
+
+  (macro unpack-def-case (c)
+    `(match ,c
+       ((DefChoice::DefCase value) value)))
+
+  (macro show-def (b)
+    `(def-show ,b)))

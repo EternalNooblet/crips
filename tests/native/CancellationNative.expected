@@ -1,0 +1,9 @@
+initial=false
+after=true
+ok=42
+canceled=err
+convert=cancelled
+propagated=true
+plain-await=9
+cancel-drop3
+drop-task=cancelled

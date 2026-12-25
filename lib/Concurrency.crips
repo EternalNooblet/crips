@@ -16,10 +16,11 @@
           tcp-listen tcp-local-port tcp-accept tcp-connect
           tcp-send! tcp-recv! tcp-close!)
 
+  (use Prelude (CancellationToken cancel-new cancel-request! cancel-requested?))
+
   (blueprint MutexHandle (handle Int))
   (blueprint RwLockHandle (handle Int))
   (blueprint AtomicInt (handle Int))
-  (blueprint CancellationToken (handle Int))
   (blueprint ChannelInt (handle Int))
   (blueprint ChannelText (handle Int))
   (blueprint TcpListener (handle Int))
@@ -59,9 +60,6 @@
   (extern "c" crips_cond_notify_all ((cond Int)) -> Bool)
   (extern "c" crips_barrier_new ((count Int)) -> Int)
   (extern "c" crips_barrier_wait ((handle Int)) -> Bool)
-  (extern "c" crips_cancel_new () -> Int)
-  (extern "c" crips_cancel_request ((handle Int)) -> Bool)
-  (extern "c" crips_cancel_is_cancelled ((handle Int)) -> Bool)
   (extern "c" crips_chan_int_new () -> Int)
   (extern "c" crips_chan_int_send ((handle Int) (value Int)) -> Bool)
   (extern "c" crips_chan_int_recv ((handle Int)) -> Int)
@@ -79,7 +77,6 @@
   (implement Copy MutexHandle)
   (implement Copy RwLockHandle)
   (implement Copy AtomicInt)
-  (implement Copy CancellationToken)
   (implement Copy ChannelInt)
   (implement Copy ChannelText)
   (implement Copy TcpListener)
@@ -173,15 +170,6 @@
 
   (cane barrier-wait ((b (view Barrier))) -> Bool
     (unsafe (crips_barrier_wait (get b handle))))
-
-  (cane cancel-new () -> CancellationToken
-    (CancellationToken (unsafe (crips_cancel_new))))
-
-  (cane cancel-request! ((t (view CancellationToken))) -> Bool
-    (unsafe (crips_cancel_request (get t handle))))
-
-  (cane cancel-requested? ((t (view CancellationToken))) -> Bool
-    (unsafe (crips_cancel_is_cancelled (get t handle))))
 
   (cane chan-int-new () -> ChannelInt
     (ChannelInt (unsafe (crips_chan_int_new))))

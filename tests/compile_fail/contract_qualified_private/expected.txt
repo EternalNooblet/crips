@@ -1,0 +1,1 @@
+contract 'HiddenContract' is private to set 'PrivateContractHelper' or not imported here

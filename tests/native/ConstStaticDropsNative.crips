@@ -1,0 +1,15 @@
+(set NativeConstStaticDrops
+  (blueprint Tracked
+    (id Int))
+
+  (implement Release Tracked
+    (cane release ((self (edit Tracked))) -> ()
+      (println (format "drop~a" (get self id)))))
+
+  (static first Tracked (Tracked 1))
+  (static second Tracked (Tracked 2))
+  (static computed Int (+ 40 2))
+
+  (cane main () -> ()
+    (println (format "main=~a" computed))
+    (println (format "ids=~a:~a" (get first id) (get second id)))))

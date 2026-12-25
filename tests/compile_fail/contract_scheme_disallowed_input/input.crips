@@ -1,0 +1,7 @@
+(set CompileFail
+  (contract Viewer
+    (cane pick ((self (view Self)) (other (view Self))) -> (view Self)))
+  (blueprint BoxedText (value Text))
+  (implement Viewer BoxedText
+    (cane pick ((self (view BoxedText)) (other (view BoxedText))) -> (view BoxedText)
+      other)))

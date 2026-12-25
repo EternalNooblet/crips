@@ -1,0 +1,5 @@
+(set ContractNotImported
+  (use PrivateContractHelper as H)
+  (cane main () -> Int
+    (let b (H.HelperBox 1))
+    (hidden-method b)))

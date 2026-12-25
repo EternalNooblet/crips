@@ -1,0 +1,21 @@
+(set NativeBorrowPrecisionContractDynamic
+  (contract Picker
+    (cane pick ((self (view Self)) (s (view Text)) (n (view Int))) -> (view Text)))
+
+  (blueprint Holder
+    (v Text))
+
+  (implement Picker Holder
+    (cane pick ((self (view Holder)) (s (view Text)) (n (view Int))) -> (view Text)
+      s))
+
+  (cane main () -> ()
+    (var s "left")
+    (var n 1)
+    (var h (Holder "holder"))
+    (let d (any Picker) h)
+    (let v (pick d s n))
+    (put! n 2)
+    (println (text-slice v 0 4))
+    (put! s "next")
+    (println (text-slice s 0 4))))

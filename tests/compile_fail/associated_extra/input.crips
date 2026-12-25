@@ -1,0 +1,10 @@
+(set CompileFail
+  (contract Container
+    (associated Item)
+    (cane get-item ((self (view Self))) -> Self::Item))
+  (blueprint Crate (value Int))
+  (implement Container Crate
+    (associated Item Int)
+    (associated Other Text)
+    (cane get-item ((self (view Crate))) -> Self::Item
+      (get self value))))

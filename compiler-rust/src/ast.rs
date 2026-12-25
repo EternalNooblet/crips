@@ -26,7 +26,8 @@ pub enum TypeExpr {
     Edit(Box<TypeExpr>),
     Take(Box<TypeExpr>),
     Cane(Vec<(Mode, TypeExpr)>, Box<TypeExpr>),
-    Any(String, Vec<TypeExpr>),
+    Any(String, Vec<TypeExpr>, Vec<(String, TypeExpr, Span)>),
+    Projection(String, String),
     Infer,
 }
 
@@ -58,7 +59,18 @@ impl TypeExpr {
                     .join(" ");
                 format!("(cane ({}) -> {})", ps, ret.name())
             }
-            TypeExpr::Any(c, args) => format!("(any {})", c),
+            TypeExpr::Any(c, args, assoc) => {
+                let mut parts: Vec<String> = args.iter().map(|a| a.name()).collect();
+                for (n, t, _) in assoc {
+                    parts.push(format!("(associated {} {})", n, t.name()));
+                }
+                if parts.is_empty() {
+                    format!("(any {})", c)
+                } else {
+                    format!("(any {} {})", c, parts.join(" "))
+                }
+            }
+            TypeExpr::Projection(owner, name) => format!("{}::{}", owner, name),
             TypeExpr::Infer => "_".to_string(),
         }
     }
@@ -74,6 +86,7 @@ pub struct TypeParam {
 pub struct FieldDef {
     pub name: String,
     pub ty: TypeExpr,
+    pub is_private: bool,
     pub span: Span,
 }
 
@@ -81,6 +94,7 @@ pub struct FieldDef {
 pub struct CaseDef {
     pub name: String,
     pub fields: Vec<FieldDef>,
+    pub is_private: bool,
     pub span: Span,
 }
 
@@ -126,19 +140,36 @@ pub struct CaneDef {
 }
 
 #[derive(Clone, Debug)]
+pub struct AssociatedDecl {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct ContractDef {
     pub name: String,
     pub type_params: Vec<String>,
+    pub associated: Vec<AssociatedDecl>,
     pub methods: Vec<CaneDef>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct AssociatedBinding {
+    pub name: String,
+    pub ty: TypeExpr,
     pub span: Span,
 }
 
 #[derive(Clone, Debug)]
 pub struct ImplementDef {
     pub contract: String,
+    pub contract_args: Vec<TypeExpr>,
     pub ty: TypeExpr,
+    pub associated: Vec<AssociatedBinding>,
     pub wheres: Vec<Bound>,
     pub methods: Vec<CaneDef>,
+    pub is_unsafe: bool,
     pub span: Span,
 }
 
@@ -291,6 +322,11 @@ pub fn parse_type(se: &Sexp, file: &str) -> Result<TypeExpr, String> {
         SexpKind::Atom(a) => {
             if a == "_" {
                 Ok(TypeExpr::Infer)
+            } else if let Some((owner, name)) = a.split_once("::") {
+                if owner.is_empty() || name.is_empty() || name.contains("::") {
+                    return err(file, se.span, format!("malformed associated type projection '{}'", a));
+                }
+                Ok(TypeExpr::Projection(owner.to_string(), name.to_string()))
             } else {
                 Ok(TypeExpr::Named(a.clone(), vec![]))
             }
@@ -325,10 +361,35 @@ pub fn parse_type(se: &Sexp, file: &str) -> Result<TypeExpr, String> {
                     }
                     let name = items[1].as_atom().unwrap().to_string();
                     let mut args = Vec::new();
+                    let mut assoc = Vec::new();
                     for it in &items[2..] {
-                        args.push(parse_type(it, file)?);
+                        if it.head_atom() == Some("associated") {
+                            let ai = it
+                                .items()
+                                .ok_or_else(|| format!("{}:{}: associated binding expects a list", file, it.span))?;
+                            if ai.len() != 3 {
+                                return err(file, it.span, "(associated Name Type) expects two arguments");
+                            }
+                            let an = ai[1]
+                                .as_atom()
+                                .ok_or_else(|| format!("{}:{}: associated name must be a symbol", file, ai[1].span))?
+                                .to_string();
+                            assoc.push((an, parse_type(&ai[2], file)?, it.span));
+                        } else {
+                            args.push(parse_type(it, file)?);
+                        }
                     }
-                    Ok(TypeExpr::Any(name, args))
+                    Ok(TypeExpr::Any(name, args, assoc))
+                }
+                h if h.contains("::") => {
+                    let (owner, name) = h.split_once("::").unwrap();
+                    if owner.is_empty() || name.is_empty() || owner.contains("::") || name.contains("::") {
+                        return err(file, se.span, format!("malformed associated type projection '{}'", h));
+                    }
+                    if items.len() != 1 {
+                        return err(file, se.span, "associated type projection takes no type arguments");
+                    }
+                    Ok(TypeExpr::Projection(owner.to_string(), name.to_string()))
                 }
                 "cane" | "Cane" => {
                     // (cane (T (edit U)) -> R) possibly with -> omitted
@@ -836,6 +897,85 @@ fn parse_expr(se: &Sexp, file: &str, b: &mut Builder) -> Result<Expr, String> {
     }
 }
 
+fn clone_expr_fresh(e: &Expr) -> Expr {
+    let id = NEXT_EXPR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let kind = match &e.kind {
+        ExprKind::Unit => ExprKind::Unit,
+        ExprKind::Bool(b) => ExprKind::Bool(*b),
+        ExprKind::Int(v, s) => ExprKind::Int(*v, s.clone()),
+        ExprKind::Float(v, s) => ExprKind::Float(*v, s.clone()),
+        ExprKind::Char(c) => ExprKind::Char(*c),
+        ExprKind::Text(s) => ExprKind::Text(s.clone()),
+        ExprKind::Bytes(b) => ExprKind::Bytes(b.clone()),
+        ExprKind::Var(n) => ExprKind::Var(n.clone()),
+        ExprKind::Call(c, args) => ExprKind::Call(
+            Box::new(clone_expr_fresh(c)),
+            args.iter().map(clone_expr_fresh).collect(),
+        ),
+        ExprKind::Let { mutable, name, ty, value } => ExprKind::Let {
+            mutable: *mutable,
+            name: name.clone(),
+            ty: ty.clone(),
+            value: Box::new(clone_expr_fresh(value)),
+        },
+        ExprKind::Put { object, field, value } => ExprKind::Put {
+            object: object.clone(),
+            field: field.clone(),
+            value: Box::new(clone_expr_fresh(value)),
+        },
+        ExprKind::Get { object, field } => ExprKind::Get {
+            object: Box::new(clone_expr_fresh(object)),
+            field: field.clone(),
+        },
+        ExprKind::If { cond, then_branch, else_branch } => ExprKind::If {
+            cond: Box::new(clone_expr_fresh(cond)),
+            then_branch: Box::new(clone_expr_fresh(then_branch)),
+            else_branch: Box::new(clone_expr_fresh(else_branch)),
+        },
+        ExprKind::Do(body) => ExprKind::Do(body.iter().map(clone_expr_fresh).collect()),
+        ExprKind::Match { scrutinee, arms } => ExprKind::Match {
+            scrutinee: Box::new(clone_expr_fresh(scrutinee)),
+            arms: arms
+                .iter()
+                .map(|a| MatchArm {
+                    pattern: a.pattern.clone(),
+                    guard: a.guard.as_ref().map(clone_expr_fresh),
+                    body: a.body.iter().map(clone_expr_fresh).collect(),
+                    span: a.span,
+                })
+                .collect(),
+        },
+        ExprKind::While { cond, body } => ExprKind::While {
+            cond: Box::new(clone_expr_fresh(cond)),
+            body: body.iter().map(clone_expr_fresh).collect(),
+        },
+        ExprKind::Loop { body } => ExprKind::Loop { body: body.iter().map(clone_expr_fresh).collect() },
+        ExprKind::For { pattern, iter, body } => ExprKind::For {
+            pattern: pattern.clone(),
+            iter: Box::new(clone_expr_fresh(iter)),
+            body: body.iter().map(clone_expr_fresh).collect(),
+        },
+        ExprKind::Break(v) => ExprKind::Break(v.as_ref().map(|x| Box::new(clone_expr_fresh(x)))),
+        ExprKind::Continue => ExprKind::Continue,
+        ExprKind::Return(v) => ExprKind::Return(v.as_ref().map(|x| Box::new(clone_expr_fresh(x)))),
+        ExprKind::Lambda { params, ret, wheres, body } => ExprKind::Lambda {
+            params: params.clone(),
+            ret: ret.clone(),
+            wheres: wheres.clone(),
+            body: body.iter().map(clone_expr_fresh).collect(),
+        },
+        ExprKind::Try(v) => ExprKind::Try(Box::new(clone_expr_fresh(v))),
+        ExprKind::Unsafe(body) => ExprKind::Unsafe(body.iter().map(clone_expr_fresh).collect()),
+        ExprKind::Spawn(v) => ExprKind::Spawn(Box::new(clone_expr_fresh(v))),
+        ExprKind::Await(v) => ExprKind::Await(Box::new(clone_expr_fresh(v))),
+    };
+    Expr { id, span: e.span, kind }
+}
+
+pub fn clone_body_fresh(body: &[Expr]) -> Vec<Expr> {
+    body.iter().map(clone_expr_fresh).collect()
+}
+
 fn parse_cane(se: &Sexp, items: &[Sexp], file: &str, b: &mut Builder, allow_body: bool) -> Result<CaneDef, String> {
     // items: ["cane", name-or-(name T...), params, "->", ret, [top-level where...], body...]
     // Contract methods may omit the body.
@@ -868,13 +1008,25 @@ fn parse_cane(se: &Sexp, items: &[Sexp], file: &str, b: &mut Builder, allow_body
     Ok(CaneDef { name, type_params, params, ret, wheres, body, is_unsafe: false, span: se.span })
 }
 
+fn is_case_clause(c: &Sexp) -> bool {
+    if c.head_atom() == Some("case") {
+        return true;
+    }
+    if let Some(items) = c.items() {
+        if items.len() >= 2 && items[0].is_atom("private") && items[1].is_atom("case") {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_blueprint(se: &Sexp, items: &[Sexp], file: &str) -> Result<BlueprintDef, String> {
     if items.len() < 2 {
         return err(file, se.span, "blueprint expects a name");
     }
     let (name, type_params) = parse_type_param_list(&items[1], file)?;
     let clauses = &items[2..];
-    let is_choice = clauses.first().and_then(|c| c.head_atom()) == Some("case");
+    let is_choice = clauses.first().map(is_case_clause).unwrap_or(false);
     if is_choice {
         let mut cases = Vec::new();
         for c in clauses {
@@ -882,30 +1034,39 @@ fn parse_blueprint(se: &Sexp, items: &[Sexp], file: &str) -> Result<BlueprintDef
                 Some(x) => x,
                 None => return err(file, c.span, "blueprint clauses must be lists"),
             };
-            if ci.first().and_then(|x| x.as_atom()) != Some("case") {
+            let (case_private, start) = if ci.first().and_then(|x| x.as_atom()) == Some("case") {
+                (false, 1usize)
+            } else if ci.len() >= 2
+                && ci[0].is_atom("private")
+                && ci[1].is_atom("case")
+            {
+                (true, 2usize)
+            } else {
                 return err(file, c.span, "choices cannot mix fields and cases");
-            }
-            if ci.len() < 2 {
+            };
+            if ci.len() < start + 1 {
                 return err(file, c.span, "case expects a name");
             }
-            let cname = ci[1]
+            let cname = ci[start]
                 .as_atom()
                 .ok_or_else(|| format!("{}:{}: case name must be a symbol", file, c.span))?
                 .to_string();
             let mut fields = Vec::new();
-            for f in &ci[2..] {
-                fields.push(parse_field(f, file)?);
+            for f in &ci[start + 1..] {
+                let fd = parse_field(f, file)?;
+                if fd.is_private {
+                    return err(file, f.span, "per-field visibility inside a choice case is not supported");
+                }
+                fields.push(fd);
             }
-            cases.push(CaseDef { name: cname, fields, span: c.span });
+            cases.push(CaseDef { name: cname, fields, is_private: case_private, span: c.span });
         }
         Ok(BlueprintDef { name, type_params, kind: BlueprintKind::Choice(cases), span: se.span })
     } else {
         let mut fields = Vec::new();
         for f in clauses {
-            if let Some(inner) = f.items() {
-                if inner.first().and_then(|x| x.as_atom()) == Some("case") {
-                    return err(file, f.span, "records cannot mix fields and cases");
-                }
+            if is_case_clause(f) {
+                return err(file, f.span, "records cannot mix fields and cases");
             }
             fields.push(parse_field(f, file)?);
         }
@@ -915,15 +1076,17 @@ fn parse_blueprint(se: &Sexp, items: &[Sexp], file: &str) -> Result<BlueprintDef
 
 fn parse_field(f: &Sexp, file: &str) -> Result<FieldDef, String> {
     let fi = match f.items() {
-        Some(x) if x.len() == 2 => x,
-        _ => return err(file, f.span, "field must be (name Type)"),
+        Some(x) if x.len() == 2 => (x, false),
+        Some(x) if x.len() == 3 && x[0].is_atom("private") => (&x[1..], true),
+        _ => return err(file, f.span, "field must be (name Type) or (private name Type)"),
     };
-    let name = fi[0]
+    let (x, is_private) = fi;
+    let name = x[0]
         .as_atom()
         .ok_or_else(|| format!("{}:{}: field name must be a symbol", file, f.span))?
         .to_string();
-    let ty = parse_type(&fi[1], file)?;
-    Ok(FieldDef { name, ty, span: f.span })
+    let ty = parse_type(&x[1], file)?;
+    Ok(FieldDef { name, ty, is_private, span: f.span })
 }
 
 fn parse_contract_method(se: &Sexp, file: &str, b: &mut Builder) -> Result<CaneDef, String> {
@@ -936,20 +1099,50 @@ fn parse_contract_method(se: &Sexp, file: &str, b: &mut Builder) -> Result<CaneD
     parse_cane(se, items, file, b, true)
 }
 
-fn parse_implement(se: &Sexp, items: &[Sexp], file: &str, b: &mut Builder) -> Result<ImplementDef, String> {
+fn parse_implement(se: &Sexp, items: &[Sexp], file: &str, b: &mut Builder, is_unsafe: bool) -> Result<ImplementDef, String> {
     if items.len() < 3 {
         return err(file, se.span, "implement expects (implement Contract Type ...)");
     }
-    let contract = items[1]
-        .as_atom()
-        .ok_or_else(|| format!("{}:{}: contract name expected", file, items[1].span))?
-        .to_string();
+    let (contract, contract_args) = match &items[1].kind {
+        SexpKind::Atom(a) => (a.clone(), Vec::new()),
+        SexpKind::List(inner) if !inner.is_empty() => {
+            let cname = inner[0]
+                .as_atom()
+                .ok_or_else(|| format!("{}:{}: contract name expected", file, items[1].span))?
+                .to_string();
+            let mut cargs = Vec::new();
+            for a in &inner[1..] {
+                cargs.push(parse_type(a, file)?);
+            }
+            (cname, cargs)
+        }
+        _ => return err(file, items[1].span, "contract name expected"),
+    };
     let ty = parse_type(&items[2], file)?;
     let mut idx = 3;
     let mut wheres = Vec::new();
-    if idx < items.len() && items[idx].head_atom() == Some("where") {
-        wheres = parse_wheres(&items[idx], file)?;
-        idx += 1;
+    let mut associated = Vec::new();
+    while idx < items.len() {
+        match items[idx].head_atom() {
+            Some("associated") => {
+                let bi = items[idx].items().unwrap();
+                if bi.len() != 3 {
+                    return err(file, items[idx].span, "associated binding expects (associated Name Type)");
+                }
+                let name = bi[1]
+                    .as_atom()
+                    .ok_or_else(|| format!("{}:{}: associated name must be a symbol", file, bi[1].span))?
+                    .to_string();
+                let bty = parse_type(&bi[2], file)?;
+                associated.push(AssociatedBinding { name, ty: bty, span: items[idx].span });
+                idx += 1;
+            }
+            Some("where") => {
+                wheres = parse_wheres(&items[idx], file)?;
+                idx += 1;
+            }
+            _ => break,
+        }
     }
     let mut methods = Vec::new();
     for it in &items[idx..] {
@@ -968,7 +1161,7 @@ fn parse_implement(se: &Sexp, items: &[Sexp], file: &str, b: &mut Builder) -> Re
         c.is_unsafe = false;
         methods.push(c);
     }
-    Ok(ImplementDef { contract, ty, wheres, methods, span: se.span })
+    Ok(ImplementDef { contract, contract_args, ty, associated, wheres, methods, is_unsafe, span: se.span })
 }
 
 fn parse_use(se: &Sexp, items: &[Sexp], file: &str) -> Result<UseDecl, String> {
@@ -1045,17 +1238,34 @@ fn parse_decl(se: &Sexp, file: &str, b: &mut Builder) -> Result<Option<Item>, St
             }
             let (name, tps) = parse_type_param_list(&items[1], file)?;
             let mut methods = Vec::new();
+            let mut associated = Vec::new();
             for m in &items[2..] {
-                methods.push(parse_contract_method(m, file, b)?);
+                if m.head_atom() == Some("associated") {
+                    let ai = m
+                        .items()
+                        .ok_or_else(|| format!("{}:{}: considered associated declaration malformed", file, m.span))?;
+                    if ai.len() != 2 {
+                        return err(file, m.span, "associated declaration expects (associated Name)");
+                    }
+                    let aname = ai[1]
+                        .as_atom()
+                        .ok_or_else(|| format!("{}:{}: associated name must be a symbol", file, ai[1].span))?
+                        .to_string();
+                    associated.push(AssociatedDecl { name: aname, span: m.span });
+                } else {
+                    methods.push(parse_contract_method(m, file, b)?);
+                }
             }
             Ok(Some(Item::Contract(ContractDef {
                 name,
                 type_params: tps.into_iter().map(|t| t.name).collect(),
+                associated,
                 methods,
                 span: se.span,
             })))
         }
-        "implement" => Ok(Some(Item::Implement(parse_implement(se, items, file, b)?))),
+        "implement" => Ok(Some(Item::Implement(parse_implement(se, items, file, b, false)?))),
+        "unsafe-implement" => Ok(Some(Item::Implement(parse_implement(se, items, file, b, true)?))),
         "const" | "static" => {
             if head == "const" {
                 if items.len() != 3 && items.len() != 4 {

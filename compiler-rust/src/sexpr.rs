@@ -20,12 +20,108 @@ impl fmt::Display for Span {
     }
 }
 
+/// Syntactic definition-site environment captured when a macro is collected.
+///
+/// This is attached to every template-introduced syntax node through
+/// `Hygiene::def`.  It records the defining set/file plus the syntactic
+/// item/import/alias environment visible at the definition point so free
+/// template identifiers can be resolved there even when the macro is used
+/// from another set.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DefContext {
+    /// Defining set name ("Main" for implicit-set files).
+    pub set: String,
+    /// Display name of the defining source file.
+    pub file: String,
+    /// Unqualified spellings visible at the definition point mapped to their
+    /// canonical qualified item names `Set.name` (local declarations,
+    /// selective imports, and Prelude exports).
+    pub names: Vec<(String, String)>,
+    /// Namespace/alias spellings visible at the definition point mapped to
+    /// target set names (`use Set`, `use Set as Alias`, etc.).
+    pub namespaces: Vec<(String, String)>,
+    /// Item names declared in the defining set (private and exported).
+    pub local_decls: Vec<String>,
+    /// Names exported by the defining set.
+    pub exports: Vec<String>,
+    /// Template constructor/case spellings (case name -> hidden qualified
+    /// blueprint identifier such as `@crips:Set:Blueprint` or
+    /// `@crips-import:Set:Blueprint`).
+    pub constructors: Vec<(String, String)>,
+    /// Template contract-method spellings (method name -> hidden qualified
+    /// contract identifier).
+    pub contract_methods: Vec<(String, String)>,
+}
+
+/// Classification attached to syntax nodes during macro hygiene processing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HygieneTag {
+    /// Ordinary user/source syntax.
+    User,
+    /// Syntax introduced by a macro template (scope/context attached).
+    Template,
+    /// Alpha-renamed template binder or reference to one.
+    Binder,
+    /// Template free identifier canonicalized to a definition-set local item
+    /// (`@crips:<Set>:<name>`).
+    CanonicalLocal,
+    /// Template free identifier canonicalized to an imported/prelude item
+    /// (`@crips-import:<Set>:<name>`).
+    CanonicalImport,
+    /// Builtin/keyword/literal/type spelling left unchanged.
+    Builtin,
+    /// Program-wide global symbol (constructor, contract method, macro name).
+    Global,
+    /// Free template identifier found unbound at the definition site.
+    Unbound,
+}
+
+impl Default for HygieneTag {
+    fn default() -> Self {
+        HygieneTag::User
+    }
+}
+
+/// Hygiene metadata carried by every syntax object.
+#[derive(Clone, Debug, Default)]
+pub struct Hygiene {
+    /// Macro introduction scopes covering this node, outermost first.
+    pub scopes: Vec<u32>,
+    /// Definition-site context for macro-template-introduced nodes.
+    pub def: Option<DefContext>,
+    /// Classification of this node.
+    pub tag: HygieneTag,
+    /// Canonical `Set.name` target for canonicalized identifiers.
+    pub canonical: Option<String>,
+}
+
+impl Hygiene {
+    pub fn has_scope(&self, scope: u32) -> bool {
+        self.scopes.iter().any(|&s| s == scope)
+    }
+
+    pub fn add_scope(&mut self, scope: u32) {
+        if scope != 0 && !self.has_scope(scope) {
+            self.scopes.push(scope);
+        }
+    }
+
+    pub fn template(scope: u32, def: &DefContext) -> Hygiene {
+        Hygiene {
+            scopes: vec![scope],
+            def: Some(def.clone()),
+            tag: HygieneTag::Template,
+            canonical: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Sexp {
     pub kind: SexpKind,
     pub span: Span,
-    /// Hygiene mark assigned by macro expansion. 0 = user syntax.
-    pub mark: u32,
+    /// Hygiene metadata: introduction scopes and definition-site context.
+    pub hygiene: Hygiene,
 }
 
 #[derive(Clone, Debug)]
@@ -39,10 +135,17 @@ pub enum SexpKind {
 
 impl Sexp {
     pub fn atom(s: &str, span: Span) -> Sexp {
-        Sexp { kind: SexpKind::Atom(s.to_string()), span, mark: 0 }
+        Sexp { kind: SexpKind::Atom(s.to_string()), span, hygiene: Hygiene::default() }
     }
     pub fn list(items: Vec<Sexp>, span: Span) -> Sexp {
-        Sexp { kind: SexpKind::List(items), span, mark: 0 }
+        Sexp { kind: SexpKind::List(items), span, hygiene: Hygiene::default() }
+    }
+    pub fn with_hygiene(mut self, hygiene: Hygiene) -> Sexp {
+        self.hygiene = hygiene;
+        self
+    }
+    pub fn has_scope(&self, scope: u32) -> bool {
+        self.hygiene.has_scope(scope)
     }
     pub fn as_atom(&self) -> Option<&str> {
         match &self.kind {
@@ -410,8 +513,8 @@ fn parse_one(toks: &[LTok], pos: &mut usize, file: &str) -> Result<Sexp, String>
             Ok(Sexp::list(vec![Sexp::atom("unquote-splicing", sp), x], sp))
         }
         Tok::Atom(s) => Ok(Sexp::atom(&s, t.span)),
-        Tok::Text(s) => Ok(Sexp { kind: SexpKind::Text(s), span: t.span, mark: 0 }),
-        Tok::Bytes(b) => Ok(Sexp { kind: SexpKind::Bytes(b), span: t.span, mark: 0 }),
-        Tok::Char(c) => Ok(Sexp { kind: SexpKind::Char(c), span: t.span, mark: 0 }),
+        Tok::Text(s) => Ok(Sexp { kind: SexpKind::Text(s), span: t.span, hygiene: Hygiene::default() }),
+        Tok::Bytes(b) => Ok(Sexp { kind: SexpKind::Bytes(b), span: t.span, hygiene: Hygiene::default() }),
+        Tok::Char(c) => Ok(Sexp { kind: SexpKind::Char(c), span: t.span, hygiene: Hygiene::default() }),
     }
 }

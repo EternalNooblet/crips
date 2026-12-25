@@ -1,0 +1,2 @@
+(set CompileFail
+  (const x Int (/ 1 0)))

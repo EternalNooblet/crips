@@ -1,0 +1,36 @@
+(set MacroHygieneDefinitionSite
+  (use MacroHygieneDefinitionSiteHelper)
+  (use VisibilityA as ImportAlias)
+
+  (const secret 1000)
+  (const base-val 500)
+
+  (blueprint DefBox
+    (other Int))
+
+  (blueprint DefChoice
+    (case DefCase))
+
+  (contract CallerShow
+    (cane def-show ((self (view Self))) -> Int))
+
+  (implement CallerShow DefBox
+    (cane def-show ((self (view DefBox))) -> Int
+      (get self other)))
+
+  (cane add-base ((n Int)) -> Int
+    (+ n 1000))
+
+  (test "macro template resolves private, local, and imported definitions"
+    (let secret 9)
+    (let local 88)
+    (assert (== (read-helper 5) 79))
+    (assert (== (read-alias 4) 37))
+    (assert (== secret 9))
+    (assert (== local 88))
+    (assert (== base-val 500))
+    (let b (make-def-box 6))
+    (assert (== (value-of-def-box b) 6))
+    (assert (== (unpack-def-case (make-def-case 8)) 8))
+    (assert (== (show-def b) 6))
+    (assert (== (def-show (DefBox 11)) 11))))

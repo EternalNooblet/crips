@@ -1,0 +1,9 @@
+(set CfGuardNotCopy
+  (cane (copy-value T) ((x T)) -> T
+    (where (Copy T))
+    x)
+  (cane main () -> ()
+    (let m (Mutex 1))
+    (let g (mutex-lock m))
+    (copy-value g)
+    ()))

@@ -1,0 +1,8 @@
+(set Foreign
+  (export ForeignContract ForeignType)
+
+  (contract ForeignContract
+    (cane foreign-method ((self (view Self))) -> Int))
+
+  (blueprint ForeignType
+    (value Int)))

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 pub const PRELUDE_SRC: &str = include_str!("../../lib/Prelude.crips");
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetItem {
     Blueprint(String),
     Cane(String),
@@ -31,6 +31,15 @@ pub struct ConstInfo {
     pub set: String,
     pub ty: Ty,
     pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct TryConversion {
+    pub impl_idx: Option<usize>,
+    pub subst: HashMap<String, Ty>,
+    pub source: Ty,
+    pub target: Ty,
 }
 
 #[derive(Clone, Debug)]
@@ -96,14 +105,17 @@ pub struct ProgramInfo {
     pub impls: Vec<ImplInfo>,
     pub consts: HashMap<String, ConstInfo>,
     pub statics: HashMap<String, ConstInfo>,
+    pub decl_eval_order: Vec<(String, bool)>,
+    pub static_init_order: Vec<String>,
     pub tests: Vec<TestInfo>,
-    pub constructors: HashMap<String, ConstructorInfo>,
+    pub constructors: HashMap<String, Vec<ConstructorInfo>>,
     pub asm_calls: HashMap<u32, AsmInfo>,
     pub expr_ty: HashMap<u32, Ty>,
     pub resolved: HashMap<u32, Resolve>,
     pub call_modes: HashMap<u32, Vec<Mode>>,
     pub call_impls: HashMap<u32, usize>,
     pub call_substs: HashMap<u32, HashMap<String, Ty>>,
+    pub try_conversions: HashMap<u32, TryConversion>,
     pub let_decl_ty: HashMap<u32, Ty>,
     pub let_decl_ids: HashMap<u32, u32>,
     pub put_decl_ids: HashMap<u32, u32>,
@@ -129,6 +141,27 @@ impl ProgramInfo {
                 }
             }
             Ty::Named(n, args) => Ty::Named(n.clone(), args.iter().map(|a| self.resolve_ty(a)).collect()),
+            Ty::Assoc { contract, self_ty, name } => {
+                let st = self.resolve_ty(self_ty);
+                for imp in &self.impls {
+                    if imp.contract_canon != *contract {
+                        continue;
+                    }
+                    let binding = match imp.associated.get(name) {
+                        Some(b) => b.clone(),
+                        None => continue,
+                    };
+                    let mut m = HashMap::new();
+                    if match_impl_ty(&imp.ty, &st, &mut m) {
+                        return self.resolve_ty(&subst_ty(&binding, &m));
+                    }
+                }
+                Ty::Assoc {
+                    contract: contract.clone(),
+                    self_ty: Box::new(st),
+                    name: name.clone(),
+                }
+            }
             Ty::View(t) => Ty::View(Box::new(self.resolve_ty(t))),
             Ty::Edit(t) => Ty::Edit(Box::new(self.resolve_ty(t))),
             Ty::Any(c, args) => Ty::Any(c.clone(), args.iter().map(|a| self.resolve_ty(a)).collect()),
@@ -169,6 +202,31 @@ impl ProgramInfo {
             let mut map = HashMap::new();
             match_impl_ty(&imp.ty, ty, &mut map)
         })
+    }
+
+    pub fn constructor_candidates(&self, name: &str) -> Vec<ConstructorInfo> {
+        self.constructors.get(name).cloned().unwrap_or_default()
+    }
+
+    pub fn find_constructor_for_bp(&self, name: &str, bp_canon: Option<&str>) -> Option<ConstructorInfo> {
+        let cands = self.constructors.get(name)?.clone();
+        if let Some(bp) = bp_canon {
+            if let Some(c) = cands.iter().find(|c| c.bp_canon == bp) {
+                return Some(c.clone());
+            }
+        }
+        if cands.len() == 1 {
+            return Some(cands[0].clone());
+        }
+        None
+    }
+
+    pub fn constructor_by_bp_case(&self, bp_canon: &str, case: &str) -> Option<ConstructorInfo> {
+        self.constructors
+            .values()
+            .flatten()
+            .find(|c| c.bp_canon == bp_canon && (c.case.as_deref() == Some(case) || c.bp_short == case))
+            .cloned()
     }
 }
 
@@ -264,12 +322,16 @@ pub struct Checker {
     cur_wheres: Vec<BoundInfo>,
     cur_type_params: Vec<String>,
     cur_self_ty: Option<Ty>,
+    cur_contract_canon: Option<String>,
+    cur_impl_assoc: HashMap<String, Ty>,
+    expected_type: Option<Ty>,
     unsafe_depth: u32,
     loop_stack: Vec<Ty>,
     break_types: Vec<Vec<Ty>>,
     in_generic_body: bool,
     pending_defaults: Vec<(u32, Ty)>,
     pending_array_lens: Vec<(u32, Span)>,
+    released_guards: HashSet<u32>,
 }
 
 fn is_builtin_name(name: &str) -> bool {
@@ -283,8 +345,9 @@ fn is_builtin_name(name: &str) -> bool {
             | "args" | "len" | "empty?" | "list" | "at" | "set-at!" | "push!" | "pop!" | "clear!"
             | "array" | "Array" | "array-new" | "array-filled" | "array-len" | "array-at" | "array-set-at!" | "array-is-empty?"
             | "box" | "clone" | "range" | "panic" | "assert" | "problem" | "with-context"
-            | "debug" | "concat" | "slice" | "bytes-zero" | "bytes-filled" | "to-i64" | "to-u64" | "to-usize"
-            | "to-u8" | "to-f64" | "to-f32" | "to-i32" | "to-u32" | "&" | "|" | "^" | "<<"
+            | "debug" | "concat" | "slice" | "bytes-zero" | "bytes-filled" | "to-i8" | "to-i16" | "to-i64"
+            | "to-isize" | "to-u8" | "to-u16" | "to-u32" | "to-u64" | "to-usize" | "to-f64" | "to-f32"
+            | "to-i32" | "to-char" | "to-bool" | "&" | "|" | "^" | "<<"
             | ">>" | "text-concat-many" | "read-text!" | "write-text!" | "system"
             | "ptr-null" | "ptr-from-int" | "ptr-to-int" | "ptr-add" | "ptr-sub" | "ptr-offset"
             | "ptr-diff" | "ptr-eq?" | "ptr-read" | "ptr-write!" | "ptr-copy!" | "ptr-addr" | "ptr-cast"
@@ -311,6 +374,15 @@ fn is_builtin_name(name: &str) -> bool {
             | "set-new" | "hash-set-new" | "ordered-set-new" | "set-insert!" | "set-contains?" | "set-remove!" | "set-len" | "set-clear!" | "set-at"
             | "deque-new" | "deque-push-back!" | "deque-push-front!" | "deque-pop-back" | "deque-pop-front"
             | "deque-peek-back" | "deque-peek-front" | "deque-len" | "deque-clear!" | "deque-at" | "deque-is-empty?"
+            | "Mutex" | "RwLock" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard"
+            | "mutex-guard-get" | "mutex-guard-set!"
+            | "rwlock-read-guard-get" | "rwlock-write-guard-get" | "rwlock-write-guard-set!"
+            | "mutex-lock" | "mutex-try-lock" | "mutex-with"
+            | "rwlock-read-lock" | "rwlock-read-try-lock" | "rwlock-read-with"
+            | "rwlock-write-lock" | "rwlock-write-try-lock" | "rwlock-write-with"
+            | "mutex-new" | "rwlock-new" | "guard-release!"
+            | "__token-new" | "__token-cancel!" | "__token-cancelled?"
+            | "current-token" | "task-token" | "task-cancel!" | "task-cancel" | "await-checked"
             | "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i"
             | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32"
             | "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16"
@@ -360,6 +432,9 @@ fn canonical_container_name(n: &str) -> &'static str {
         "RefCell" => "RefCell",
         "Mutex" => "Mutex",
         "RwLock" => "RwLock",
+        "MutexGuard" => "MutexGuard",
+        "RwLockReadGuard" => "RwLockReadGuard",
+        "RwLockWriteGuard" => "RwLockWriteGuard",
         "Arena" => "Arena",
         "Deque" => "Deque",
         "RawPtr" | "Ptr" => "RawPtr",
@@ -538,6 +613,8 @@ impl Checker {
             impls: Vec::new(),
             consts: HashMap::new(),
             statics: HashMap::new(),
+            decl_eval_order: Vec::new(),
+            static_init_order: Vec::new(),
             tests: Vec::new(),
             constructors: HashMap::new(),
             asm_calls: HashMap::new(),
@@ -546,6 +623,7 @@ impl Checker {
             call_modes: HashMap::new(),
             call_impls: HashMap::new(),
             call_substs: HashMap::new(),
+            try_conversions: HashMap::new(),
             let_decl_ty: HashMap::new(),
             let_decl_ids: HashMap::new(),
             put_decl_ids: HashMap::new(),
@@ -565,12 +643,16 @@ impl Checker {
             cur_wheres: Vec::new(),
             cur_type_params: Vec::new(),
             cur_self_ty: None,
+            cur_contract_canon: None,
+            cur_impl_assoc: HashMap::new(),
+            expected_type: None,
             unsafe_depth: 0,
             loop_stack: Vec::new(),
             break_types: Vec::new(),
             in_generic_body: false,
             pending_defaults: Vec::new(),
             pending_array_lens: Vec::new(),
+            released_guards: HashSet::new(),
         }
     }
 
@@ -610,9 +692,12 @@ impl Checker {
 
     pub fn check(mut self) -> ProgramInfo {
         self.register_sets();
+        self.resolve_reexports_pre_context();
         self.build_contexts();
+        self.resolve_reexports();
         self.register_blueprint_shells();
         self.resolve_blueprints();
+        self.check_recursive_layouts();
         self.register_contracts();
         self.register_canes();
         self.register_impls();
@@ -767,11 +852,6 @@ impl Checker {
                 items.insert(name, kind);
             }
             let exports: HashSet<String> = file.exports.iter().cloned().collect();
-            for e in &file.exports {
-                if !items.contains_key(e) {
-                    self.err_at(&file.file, Span::new(1, 1), format!("export of unknown item '{}'", e));
-                }
-            }
             self.prog.sets.insert(
                 file.set_name.clone(),
                 SetInfo { name: file.set_name.clone(), exports, items },
@@ -836,9 +916,16 @@ impl Checker {
             }
             // imports colliding with local items are errors
             if let Some(set) = sets.get(&file.set_name) {
-                for name in imports.keys() {
-                    if set.items.contains_key(name) {
-                        self.err_at(&file.file, Span::new(1, 1), format!("imported name '{}' collides with a declaration in set '{}'", name, file.set_name));
+                for (name, (imp_set, imp_item)) in &imports {
+                    if let Some(local) = set.items.get(name) {
+                        let same_reexport = sets
+                            .get(imp_set)
+                            .and_then(|s| s.items.get(imp_item))
+                            .map(|it| it == local)
+                            .unwrap_or(false);
+                        if !same_reexport {
+                            self.err_at(&file.file, Span::new(1, 1), format!("imported name '{}' collides with a declaration in set '{}'", name, file.set_name));
+                        }
                     }
                 }
             }
@@ -851,6 +938,96 @@ impl Checker {
             });
         }
         self.prog.contexts = contexts;
+    }
+
+    fn resolve_reexports_pre_context(&mut self) {
+        let files = self.prog.files.clone();
+        for file in &files {
+            let local_items: HashSet<String> = self
+                .prog
+                .sets
+                .get(&file.set_name)
+                .map(|s| s.items.keys().cloned().collect())
+                .unwrap_or_default();
+            for e in &file.exports {
+                if local_items.contains(e) {
+                    continue;
+                }
+                let mut found: Option<SetItem> = None;
+                for u in &file.uses {
+                    if u.set == file.set_name {
+                        continue;
+                    }
+                    let target = match self.prog.sets.get(&u.set) {
+                        Some(s) => s,
+                        None => continue,
+                    };
+                    let wants = match &u.items {
+                        Some(items) => items.iter().any(|n| n == e),
+                        None => target.items.contains_key(e),
+                    };
+                    if !wants {
+                        continue;
+                    }
+                    if target.exports.contains(e) || u.set == "Prelude" {
+                        if let Some(it) = target.items.get(e) {
+                            found = Some(it.clone());
+                            break;
+                        }
+                    }
+                }
+                if let Some(item) = found {
+                    if let Some(si) = self.prog.sets.get_mut(&file.set_name) {
+                        si.items.insert(e.clone(), item);
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_reexports(&mut self) {
+        let files = self.prog.files.clone();
+        for (fi, file) in files.iter().enumerate() {
+            let ctx = match self.prog.contexts.get(fi).cloned() {
+                Some(c) => c,
+                None => continue,
+            };
+            let local_items: HashSet<String> = self
+                .prog
+                .sets
+                .get(&file.set_name)
+                .map(|s| s.items.keys().cloned().collect())
+                .unwrap_or_default();
+            for e in &file.exports {
+                if local_items.contains(e) {
+                    continue;
+                }
+                let imported = ctx.imports.get(e).cloned();
+                let mut resolved: Option<SetItem> = None;
+                if let Some((set, item)) = imported {
+                    if let Some(si) = self.prog.sets.get(&set) {
+                        resolved = si.items.get(&item).cloned();
+                    }
+                }
+                if resolved.is_none() {
+                    if let Some((set, item)) = self.prelude_map().get(e).cloned() {
+                        if let Some(si) = self.prog.sets.get(&set) {
+                            resolved = si.items.get(&item).cloned();
+                        }
+                    }
+                }
+                match resolved {
+                    Some(item) => {
+                        if let Some(si) = self.prog.sets.get_mut(&file.set_name) {
+                            si.items.insert(e.clone(), item);
+                        }
+                    }
+                    None => {
+                        self.err_at(&file.file, Span::new(1, 1), format!("export of unknown item '{}'", e));
+                    }
+                }
+            }
+        }
     }
 
     fn prelude_map(&self) -> HashMap<String, (String, String)> {
@@ -887,6 +1064,39 @@ impl Checker {
     }
 
     fn resolve_named_item(&mut self, name: &str, span: Span) -> Option<(String, SetItem)> {
+        if let Some(rest) = name.strip_prefix("@crips:") {
+            if let Some((set, item)) = rest.rsplit_once(':') {
+                let si = match self.prog.sets.get(set) {
+                    Some(s) => s,
+                    None => {
+                        self.err(span, format!("macro definition-site set '{}' is not loaded", set));
+                        return None;
+                    }
+                };
+                return match si.items.get(item) {
+                    Some(it) => Some((format!("{}.{}", set, item), it.clone())),
+                    None => {
+                        self.err(
+                            span,
+                            format!("macro definition-site set '{}' has no item '{}'", set, item),
+                        );
+                        None
+                    }
+                };
+            }
+        }
+        if let Some(rest) = name.strip_prefix("@crips-import:") {
+            if let Some((set, item)) = rest.rsplit_once(':') {
+                if !self.prog.sets.contains_key(set) {
+                    self.err(span, format!("macro definition-site set '{}' is not loaded", set));
+                    return None;
+                }
+                return match self.set_item_lookup(set, item, span, false, "item") {
+                    Some(it) => Some((format!("{}.{}", set, item), it)),
+                    None => None,
+                };
+            }
+        }
         // Returns (canonical item name, item) honoring local set, imports, prelude and namespace qualifiers.
         let ctx = self.prog.contexts[self.cur_file_idx].clone();
         if let Some(dot) = name.rfind('.') {
@@ -937,6 +1147,9 @@ impl Checker {
             ("RefCell", vec!["T"]),
             ("Mutex", vec!["T"]),
             ("RwLock", vec!["T"]),
+            ("MutexGuard", vec!["T"]),
+            ("RwLockReadGuard", vec!["T"]),
+            ("RwLockWriteGuard", vec!["T"]),
             ("Arena", vec!["T"]),
             ("Deque", vec!["T"]),
             ("RawPtr", vec!["T"]),
@@ -948,6 +1161,7 @@ impl Checker {
                     canon: canon.clone(),
                     short: short.to_string(),
                     set: "Prelude".into(),
+                    span: Span::new(1, 1),
                     type_params: params.iter().map(|s| s.to_string()).collect(),
                     defaults: vec![None; params.len()],
                     kind: BlueprintKindInfo::Record(vec![]),
@@ -960,12 +1174,8 @@ impl Checker {
         for (fi, file) in files.iter().enumerate() {
             for it in &file.items {
                 if let Item::Blueprint(bp) = it {
-                    if self.prog.bp_by_short.contains_key(&bp.name) {
-                        self.err_at(&file.file, bp.span, format!("duplicate blueprint name '{}'", bp.name));
-                        continue;
-                    }
                     let canon = format!("{}.{}", file.set_name, bp.name);
-                    self.prog.bp_by_short.insert(bp.name.clone(), canon.clone());
+                    self.prog.bp_by_short.entry(bp.name.clone()).or_insert(canon.clone());
                     self.prog.blueprints.insert(
                         canon.clone(),
                         BlueprintInfo {
@@ -976,6 +1186,7 @@ impl Checker {
                             defaults: vec![None; bp.type_params.len()],
                             kind: BlueprintKindInfo::Record(vec![]),
                             is_copy: false,
+                            span: bp.span,
                         },
                     );
                     let _ = fi;
@@ -984,8 +1195,173 @@ impl Checker {
         }
     }
 
+    fn resolve_projection(&mut self, owner: &str, name: &str, tparams: &HashMap<String, Ty>) -> Ty {
+        let owner_ty = if owner == "Self" {
+            match tparams.get("Self") {
+                Some(t) => t.clone(),
+                None => {
+                    match &self.cur_self_ty {
+                        Some(t) => t.clone(),
+                        None => {
+                            self.err(Span::new(1, 1), "'Self' is only valid inside contracts and implementations");
+                            return Ty::Error;
+                        }
+                    }
+                }
+            }
+        } else if let Some(t) = tparams.get(owner) {
+            t.clone()
+        } else if let Some(canon) = self.lookup_blueprint(owner) {
+            Ty::Named(canon, vec![])
+        } else {
+            self.err(Span::new(1, 1), format!("unknown projection owner '{}'", owner));
+            return Ty::Error;
+        };
+        if owner == "Self" && self.cur_impl_assoc.contains_key(name) {
+            return self.cur_impl_assoc.get(name).cloned().unwrap_or(Ty::Error);
+        }
+        if let Some(cc) = self.cur_contract_canon.clone() {
+            if let Some(ci) = self.prog.contracts.get(&cc) {
+                if ci.associated.iter().any(|a| a == name) {
+                    return self.normalize_assoc_ty(&cc, &owner_ty, name);
+                }
+            }
+        }
+        // Find contracts that declare this associated name and match owner.
+        let owner_res = self.resolve(&owner_ty);
+        if let Ty::Any(cname, cargs) = &owner_res {
+            let ci = self
+                .prog
+                .contract_by_short
+                .get(cname)
+                .and_then(|c| self.prog.contracts.get(c))
+                .cloned()
+                .or_else(|| self.prog.contracts.get(cname).cloned());
+            if let Some(ci) = ci {
+                if let Some(pos) = ci.associated.iter().position(|a| a == name) {
+                    let idx = ci.type_params.len() + pos;
+                    if let Some(t) = cargs.get(idx) {
+                        return t.clone();
+                    }
+                    self.err(
+                        Span::new(1, 1),
+                        format!("dynamic handle for contract '{}' does not fix associated type '{}'", contract_name_short(&ci), name),
+                    );
+                    return Ty::Error;
+                }
+            }
+        }
+        let mut candidate_contracts: Vec<String> = Vec::new();
+        if let Ty::Gen(g) = &owner_res {
+            for b in &self.cur_wheres {
+                if let Some(cc) = self.prog.contract_by_short.get(&b.contract).cloned() {
+                    if let Some(ci) = self.prog.contracts.get(&cc) {
+                        if ci.associated.iter().any(|a| a == name)
+                            && b.args.iter().any(|a| matches!(a, Ty::Gen(x) if x == g) || a == &owner_res)
+                        {
+                            if !candidate_contracts.contains(&cc) {
+                                candidate_contracts.push(cc);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let impls = self.prog.impls.clone();
+            for imp in &impls {
+                if !imp.associated.contains_key(name) {
+                    continue;
+                }
+                let mut m = HashMap::new();
+                if match_impl_ty(&imp.ty, &owner_res, &mut m) {
+                    if !candidate_contracts.contains(&imp.contract_canon) {
+                        candidate_contracts.push(imp.contract_canon.clone());
+                    }
+                }
+            }
+        }
+        if candidate_contracts.is_empty() {
+            self.err(
+                Span::new(1, 1),
+                format!(
+                    "associated type projection '{}::{}' is outside any matching contract bound or concrete implementation",
+                    owner, name
+                ),
+            );
+            return Ty::Error;
+        }
+        if candidate_contracts.len() > 1 {
+            let names: Vec<String> = candidate_contracts
+                .iter()
+                .filter_map(|c| self.prog.contracts.get(c).map(|x| x.short.clone()))
+                .collect();
+            self.err(
+                Span::new(1, 1),
+                format!("ambiguous associated type projection '{}::{}' (candidates: {})", owner, name, names.join(", ")),
+            );
+            return Ty::Error;
+        }
+        self.normalize_assoc_ty(&candidate_contracts[0], &owner_res, name)
+    }
+
+    fn normalize_assoc_ty(&mut self, contract_canon: &str, self_ty: &Ty, name: &str) -> Ty {
+        let resolved_self = self.resolve(self_ty);
+        if let Ty::Assoc { .. } = &resolved_self {
+            return resolved_self;
+        }
+        if let Ty::Any(cname, cargs) = &resolved_self {
+            let ci = self
+                .prog
+                .contracts
+                .get(contract_canon)
+                .cloned()
+                .or_else(|| {
+                    self.prog
+                        .contract_by_short
+                        .get(cname)
+                        .and_then(|c| self.prog.contracts.get(c))
+                        .cloned()
+                });
+            if let Some(ci) = ci {
+                if let Some(pos) = ci.associated.iter().position(|a| a == name) {
+                    if let Some(t) = cargs.get(ci.type_params.len() + pos) {
+                        return t.clone();
+                    }
+                }
+            }
+        }
+        let impls = self.prog.impls.clone();
+        for imp in &impls {
+            if imp.contract_canon != contract_canon {
+                continue;
+            }
+            let binding = match imp.associated.get(name) {
+                Some(b) => b.clone(),
+                None => continue,
+            };
+            let mut m = HashMap::new();
+            if match_impl_ty(&imp.ty, &resolved_self, &mut m) {
+                let concrete = subst_ty(&binding, &m);
+                let r = self.resolve(&concrete);
+                if let Ty::Assoc { ref contract, ref self_ty, name: ref nm } = r {
+                    if contract == contract_canon && self.resolve(self_ty) == resolved_self && nm == name {
+                        self.err(Span::new(1, 1), format!("recursive associated type binding for '{}'", name));
+                        return Ty::Error;
+                    }
+                }
+                return self.resolve(&r);
+            }
+        }
+        Ty::Assoc {
+            contract: contract_canon.to_string(),
+            self_ty: Box::new(resolved_self),
+            name: name.to_string(),
+        }
+    }
+
     fn resolve_type(&mut self, te: &TypeExpr, tparams: &HashMap<String, Ty>) -> Ty {
         match te {
+            TypeExpr::Projection(owner, name) => self.resolve_projection(owner, name, tparams),
             TypeExpr::Infer => self.fresh_var(),
             TypeExpr::Named(n, args) => {
                 if args.is_empty() {
@@ -1024,6 +1400,18 @@ impl Checker {
                         "U8x32" => return Ty::Named("Prelude.U8x32".into(), vec![]),
                         _ => {}
                     }
+                }
+                if n == "Task" {
+                    let span = Span::new(1, 1);
+                    if args.len() != 1 {
+                        self.err(span, format!("Task expects 1 type argument, got {}", args.len()));
+                        for a in args {
+                            let _ = self.resolve_type(a, tparams);
+                        }
+                        return Ty::Error;
+                    }
+                    let inner = self.resolve_type(&args[0], tparams);
+                    return Ty::Task(Box::new(inner));
                 }
                 if n == "Array" {
                     let span = Span::new(1, 1);
@@ -1109,23 +1497,70 @@ impl Checker {
                 self.err(span, "(take T) is only allowed as a parameter mode");
                 Ty::Error
             }
-            TypeExpr::Any(contract, args) => {
-                let canon = match self.prog.contract_by_short.get(contract) {
-                    Some(c) => c.clone(),
+            TypeExpr::Any(contract, args, assoc_bindings) => {
+                let ci_opt = self.resolve_contract_info(contract);
+                let ci = match ci_opt {
+                    Some(c) => c,
                     None => {
                         let span = Span::new(1, 1);
                         self.err(span, format!("unknown contract '{}'", contract));
                         return Ty::Error;
                     }
                 };
-                let targs: Vec<Ty> = args.iter().map(|a| self.resolve_type(a, tparams)).collect();
-                if let Some(ci) = self.prog.contracts.get(&canon) {
+                if !contract.starts_with("@crips") && !self.contract_accessible(&ci.canon) {
+                    let span = Span::new(1, 1);
+                    self.err(
+                        span,
+                        format!("contract '{}' is private to set '{}' or not imported here", ci.short, ci.set),
+                    );
+                }
+                let canon = ci.canon.clone();
+                let mut targs: Vec<Ty> = args.iter().map(|a| self.resolve_type(a, tparams)).collect();
+                if let Some(ci) = self.prog.contracts.get(&canon).cloned() {
                     if targs.len() != ci.type_params.len() {
                         let span = Span::new(1, 1);
                         self.err(span, format!("contract '{}' expects {} type argument(s), got {}", contract, ci.type_params.len(), targs.len()));
                     }
+                    if !ci.associated.is_empty() || !assoc_bindings.is_empty() {
+                        let mut bound: HashMap<String, Ty> = HashMap::new();
+                        for (an, aty, _asp) in assoc_bindings {
+                            if !ci.associated.iter().any(|x| x == an) {
+                                let span = Span::new(1, 1);
+                                self.err(span, format!("contract '{}' has no associated type '{}'", contract, an));
+                                continue;
+                            }
+                            if bound.contains_key(an) {
+                                let span = Span::new(1, 1);
+                                self.err(span, format!("duplicate associated binding '{}' in dynamic handle", an));
+                                continue;
+                            }
+                            let resolved = self.resolve_type(aty, tparams);
+                            bound.insert(an.clone(), resolved);
+                        }
+                        for an in &ci.associated {
+                            match bound.get(an) {
+                                Some(t) => targs.push(t.clone()),
+                                None => {
+                                    let span = Span::new(1, 1);
+                                    self.err(
+                                        span,
+                                        format!(
+                                            "dynamic handle for contract '{}' must fix associated type '{}' with (associated {} Type)",
+                                            contract, an, an
+                                        ),
+                                    );
+                                    targs.push(Ty::Error);
+                                }
+                            }
+                        }
+                    }
                 }
-                Ty::Any(contract.clone(), targs)
+                let stored_contract = if contract.starts_with("@crips") {
+                    ci.short.clone()
+                } else {
+                    contract.clone()
+                };
+                Ty::Any(stored_contract, targs)
             }
             TypeExpr::Cane(params, ret) => {
                 let mut ps = Vec::new();
@@ -1151,7 +1586,312 @@ impl Checker {
         }
     }
 
+    fn visit_layout_ty(
+        &mut self,
+        ty: &Ty,
+        active: &mut Vec<(String, String)>,
+        path: &str,
+        root_bp: &str,
+        root_span: Span,
+    ) -> bool {
+        match ty {
+            Ty::Named(canon, args) => {
+                if canon == "Prelude.Array" {
+                    if let Some(elem) = args.first() {
+                        return self.visit_layout_ty(elem, active, path, root_bp, root_span);
+                    }
+                    return false;
+                }
+                if is_indirection_canon(canon) {
+                    return false;
+                }
+                let bp = match self.prog.blueprints.get(canon) {
+                    Some(b) => b.clone(),
+                    None => return false,
+                };
+                if active.iter().any(|(c, _)| c == canon) {
+                    let mut cycle = active
+                        .iter()
+                        .map(|(_, p)| p.clone())
+                        .collect::<Vec<_>>();
+                    cycle.push(path.to_string());
+                    cycle.push(format!("{} (recursive)", bp.short));
+                    let ff = match self.prog.blueprints.get(root_bp) {
+                        Some(b) => self.prog.file_of_set.get(&b.set).copied().unwrap_or(0),
+                        None => 0,
+                    };
+                    let fname = self.prog.files.get(ff).map(|f| f.file.clone()).unwrap_or_else(|| "<input>".into());
+                    self.err_at(
+                        &fname,
+                        root_span,
+                        format!(
+                            "blueprint '{}' has infinite size via field path '{}'; use an indirection such as Box, Rc, Arc, List, or Map",
+                            root_bp.rsplit('.').next().unwrap_or(root_bp),
+                            cycle.join(" -> ")
+                        ),
+                    );
+                    return true;
+                }
+                active.push((canon.clone(), format!("{}.{}", bp.short, path)));
+                let mut map = HashMap::new();
+                for (i, tp) in bp.type_params.iter().enumerate() {
+                    map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Gen(tp.clone())));
+                }
+                let mut found = false;
+                match &bp.kind {
+                    BlueprintKindInfo::Record(fs) => {
+                        for f in fs {
+                            let ft = subst_ty(&f.ty, &map);
+                            let child_path = if path.is_empty() { f.name.clone() } else { format!("{}.{}", path, f.name) };
+                            if self.visit_layout_ty(&ft, active, &child_path, root_bp, root_span) {
+                                found = true;
+                            }
+                        }
+                    }
+                    BlueprintKindInfo::Choice(cs) => {
+                        for c in cs {
+                            for f in &c.fields {
+                                let ft = subst_ty(&f.ty, &map);
+                                let child_path = if path.is_empty() {
+                                    format!("{}.{}", c.name, f.name)
+                                } else {
+                                    format!("{}.{}.{}", path, c.name, f.name)
+                                };
+                                if self.visit_layout_ty(&ft, active, &child_path, root_bp, root_span) {
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                active.pop();
+                found
+            }
+            Ty::Var(_) | Ty::Gen(_) | Ty::ArrayLen(_) => false,
+            _ => false,
+        }
+    }
+
+    fn check_recursive_layouts(&mut self) {
+        let files = self.prog.files.clone();
+        for file in &files {
+            for it in &file.items {
+                if let Item::Blueprint(bp) = it {
+                    let canon = format!("{}.{}", file.set_name, bp.name);
+                    if !self.prog.blueprints.contains_key(&canon) {
+                        continue;
+                    }
+                    let mut active = Vec::new();
+                    let mut path = String::new();
+                    let root = self.prog.blueprints.get(&canon).cloned().unwrap();
+                    let root_span = root.span;
+                    let _ = &mut path;
+                    active.push((canon.clone(), canon.rsplit('.').next().unwrap_or(&canon).to_string()));
+                    match &root.kind {
+                        BlueprintKindInfo::Record(fs) => {
+                            let fs = fs.clone();
+                            for f in &fs {
+                                let ft = &f.ty;
+                                self.visit_layout_ty(ft, &mut active, &f.name, &canon, root_span);
+                            }
+                        }
+                        BlueprintKindInfo::Choice(cs) => {
+                            let cs = cs.clone();
+                            for c in &cs {
+                                for f in &c.fields {
+                                    let child = format!("{}.{}", c.name, f.name);
+                                    self.visit_layout_ty(&f.ty, &mut active, &child, &canon, root_span);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn current_set_name(&self) -> String {
+        self.prog
+            .contexts
+            .get(self.cur_file_idx)
+            .map(|c| c.set.clone())
+            .unwrap_or_default()
+    }
+
+    fn blueprint_accessible(&self, canon: &str) -> bool {
+        let bp = match self.prog.blueprints.get(canon) {
+            Some(b) => b,
+            None => return false,
+        };
+        let ctx = match self.prog.contexts.get(self.cur_file_idx) {
+            Some(c) => c,
+            None => return true,
+        };
+        if bp.set == ctx.set || bp.set == "Prelude" {
+            return true;
+        }
+        if let Some((set, item)) = ctx.imports.get(&bp.short) {
+            if set == &bp.set && item == &bp.short {
+                if let Some(si) = self.prog.sets.get(set) {
+                    return si.exports.contains(item);
+                }
+            }
+        }
+        false
+    }
+
+    fn expected_bp_canon(&mut self) -> Option<String> {
+        let exp = self.expected_type.clone()?;
+        match self.resolve(&exp) {
+            Ty::Named(c, _) => Some(c),
+            _ => None,
+        }
+    }
+
+    fn resolve_constructor_expected(
+        &mut self,
+        name: &str,
+        expected_bp: Option<&str>,
+        span: Span,
+    ) -> Option<ConstructorInfo> {
+        if let Some((qual, ctor)) = name.split_once("::") {
+            let canon = match self.lookup_blueprint(qual) {
+                Some(c) => c,
+                None => {
+                    self.err(span, format!("unknown blueprint '{}' in constructor '{}'", qual, name));
+                    return None;
+                }
+            };
+            if let Some(ci) = self.prog.constructor_by_bp_case(&canon, ctor) {
+                return Some(ci);
+            }
+            self.err(span, format!("blueprint '{}' has no constructor '{}'", qual, ctor));
+            return None;
+        }
+        let mut cands: Vec<ConstructorInfo> = self
+            .prog
+            .constructors
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| self.blueprint_accessible(&c.bp_canon))
+            .collect();
+        if let Some(eb) = expected_bp {
+            cands.retain(|c| c.bp_canon == eb);
+        }
+        if cands.is_empty() {
+            return None;
+        }
+        if cands.len() > 1 {
+            let mut names = Vec::new();
+            for c in &cands {
+                let bp = self.prog.blueprints.get(&c.bp_canon).cloned();
+                if let Some(bp) = bp {
+                    let fi = self.prog.file_of_set.get(&bp.set).copied().unwrap_or(0);
+                    let fp = self.prog.files.get(fi).map(|f| f.file.clone()).unwrap_or_else(|| bp.set.clone());
+                    names.push(format!("{} ({}:{}:{})", bp.short, fp, bp.span.line, bp.span.col));
+                }
+            }
+            self.err(
+                span,
+                format!(
+                    "ambiguous constructor '{}': candidates {}; qualify as (Blueprint::Constructor ...) or add a type annotation",
+                    name,
+                    names.join(", ")
+                ),
+            );
+            return None;
+        }
+        Some(cands.remove(0))
+    }
+
+    fn check_ctor_visibility(&mut self, ci: &ConstructorInfo, span: Span) -> bool {
+        let bp = match self.prog.blueprints.get(&ci.bp_canon).cloned() {
+            Some(b) => b,
+            None => return false,
+        };
+        let cur_set = self.current_set_name();
+        if bp.set == cur_set || bp.set == "Prelude" {
+            return true;
+        }
+        match &ci.case {
+            Some(cname) => {
+                if let BlueprintKindInfo::Choice(cases) = &bp.kind {
+                    if let Some(case) = cases.iter().find(|c| &c.name == cname) {
+                        if case.is_private {
+                            self.err(
+                                span,
+                                format!(
+                                    "case '{}' of blueprint '{}' is private to set '{}'",
+                                    cname, bp.short, bp.set
+                                ),
+                            );
+                            return false;
+                        }
+                    }
+                }
+            }
+            None => {
+                if let BlueprintKindInfo::Record(fields) = &bp.kind {
+                    if fields.iter().any(|f| f.is_private) {
+                        self.err(
+                            span,
+                            format!(
+                                "blueprint '{}' has private fields and cannot be constructed or pattern-matched outside set '{}'",
+                                bp.short, bp.set
+                            ),
+                        );
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn check_field_visibility(&mut self, bp: &BlueprintInfo, field: &str, span: Span, op: &str) {
+        if bp.set == self.current_set_name() || bp.set == "Prelude" {
+            return;
+        }
+        if let BlueprintKindInfo::Record(fields) = &bp.kind {
+            if let Some(f) = fields.iter().find(|f| f.name == field) {
+                if f.is_private {
+                    self.err(
+                        span,
+                        format!(
+                            "field '{}' of blueprint '{}' is private to set '{}' and cannot be accessed via {}",
+                            field, bp.short, bp.set, op
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     fn lookup_blueprint(&mut self, name: &str) -> Option<String> {
+        if let Some(rest) = name.strip_prefix("@crips:") {
+            if let Some((set, item)) = rest.rsplit_once(':') {
+                if let Some(si) = self.prog.sets.get(set) {
+                    if let Some(SetItem::Blueprint(canon)) = si.items.get(item) {
+                        return Some(canon.clone());
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some(rest) = name.strip_prefix("@crips-import:") {
+            if let Some((set, item)) = rest.rsplit_once(':') {
+                if let Some(si) = self.prog.sets.get(set) {
+                    if *&set == "Prelude" || si.exports.contains(item) {
+                        if let Some(SetItem::Blueprint(canon)) = si.items.get(item) {
+                            return Some(canon.clone());
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         let ctx = self.prog.contexts.get(self.cur_file_idx).cloned();
         if let Some(ctx) = ctx {
             if let Some(dot) = name.rfind('.') {
@@ -1166,29 +1906,42 @@ impl Checker {
                     }
                 }
             }
-        }
-        if let Some(c) = self.prog.bp_by_short.get(name) {
-            // If the blueprint comes from an unimported user set, require visibility.
-            let bp = self.prog.blueprints.get(c).cloned()?;
-            if bp.set == "Prelude" {
-                return Some(c.clone());
-            }
-            if let Some(ctx) = self.prog.contexts.get(self.cur_file_idx) {
-                let same_set = bp.set == ctx.set;
-                let imported = ctx
-                    .imports
-                    .get(name)
-                    .map(|(s, _)| s == &bp.set)
-                    .unwrap_or(false);
-                let prelude_exposed = self.prelude_map().contains_key(name) && bp.set == "Prelude";
-                if same_set || imported || prelude_exposed {
-                    return Some(c.clone());
+            if let Some(si) = self.prog.sets.get(&ctx.set) {
+                if let Some(SetItem::Blueprint(canon)) = si.items.get(name) {
+                    return Some(canon.clone());
                 }
-            } else {
-                return Some(c.clone());
             }
+            if let Some((set, item)) = ctx.imports.get(name) {
+                if let Some(si) = self.prog.sets.get(set) {
+                    if *set == ctx.set || set == "Prelude" || si.exports.contains(item) {
+                        if let Some(SetItem::Blueprint(canon)) = si.items.get(item) {
+                            return Some(canon.clone());
+                        }
+                    }
+                }
+            }
+            let pm = self.prelude_map();
+            if let Some((set, item)) = pm.get(name) {
+                if let Some(si) = self.prog.sets.get(set) {
+                    if let Some(SetItem::Blueprint(canon)) = si.items.get(item) {
+                        return Some(canon.clone());
+                    }
+                }
+            }
+            return None;
         }
-        None
+        let matches: Vec<String> = self
+            .prog
+            .blueprints
+            .values()
+            .filter(|b| b.short == name)
+            .map(|b| b.canon.clone())
+            .collect();
+        if matches.len() == 1 {
+            Some(matches[0].clone())
+        } else {
+            None
+        }
     }
 
     fn resolve_blueprints(&mut self) {
@@ -1218,34 +1971,33 @@ impl Checker {
                                 if fs.iter().any(|x: &FieldInfo| x.name == f.name) {
                                     self.err_at(&file.file, f.span, format!("duplicate field '{}'", f.name));
                                 }
-                                fs.push(FieldInfo { name: f.name.clone(), ty });
+                                fs.push(FieldInfo { name: f.name.clone(), ty, span: f.span, is_private: f.is_private });
                             }
                             BlueprintKindInfo::Record(fs)
                         }
                         BlueprintKind::Choice(cases) => {
                             let mut cs = Vec::new();
+                            let mut seen_case_names: HashSet<String> = HashSet::new();
                             for (tag, c) in cases.iter().enumerate() {
+                                if !seen_case_names.insert(c.name.clone()) {
+                                    self.err_at(&file.file, c.span, format!("duplicate case '{}'", c.name));
+                                }
                                 let mut fs = Vec::new();
                                 for f in &c.fields {
                                     let ty = self.resolve_type(&f.ty, &tparams);
                                     if fs.iter().any(|x: &FieldInfo| x.name == f.name) {
                                         self.err_at(&file.file, f.span, format!("duplicate field '{}' in case '{}'", f.name, c.name));
                                     }
-                                    fs.push(FieldInfo { name: f.name.clone(), ty });
+                                    fs.push(FieldInfo { name: f.name.clone(), ty, span: f.span, is_private: false });
                                 }
-                                if self.prog.constructors.contains_key(&c.name) || self.prog.bp_by_short.contains_key(&c.name) {
-                                    self.err_at(&file.file, c.span, format!("constructor name '{}' collides with another blueprint or case", c.name));
-                                }
-                                self.prog.constructors.insert(
-                                    c.name.clone(),
-                                    ConstructorInfo {
-                                        bp_canon: canon.clone(),
-                                        bp_short: bp.name.clone(),
-                                        case: Some(c.name.clone()),
-                                        tag,
-                                    },
-                                );
-                                cs.push(CaseInfo { name: c.name.clone(), fields: fs, tag });
+                                let ci = ConstructorInfo {
+                                    bp_canon: canon.clone(),
+                                    bp_short: bp.name.clone(),
+                                    case: Some(c.name.clone()),
+                                    tag,
+                                };
+                                self.prog.constructors.entry(c.name.clone()).or_default().push(ci);
+                                cs.push(CaseInfo { name: c.name.clone(), fields: fs, tag, span: c.span, is_private: c.is_private });
                             }
                             if cases.is_empty() {
                                 self.err_at(&file.file, bp.span, "a choice blueprint needs at least one case");
@@ -1261,21 +2013,23 @@ impl Checker {
                         defaults,
                         kind,
                         is_copy: false,
+                        span: bp.span,
                     };
                     if !bp.type_params.is_empty() && bp.type_params.iter().any(|t| t.default.is_some()) {
                         // defaults referencing later params are already resolved to Gen; fine
                     }
                     self.prog.blueprints.insert(canon.clone(), bpinfo);
                     if matches!(bp.kind, BlueprintKind::Record(_)) {
-                        self.prog.constructors.insert(
-                            bp.name.clone(),
-                            ConstructorInfo {
+                        self.prog
+                            .constructors
+                            .entry(bp.name.clone())
+                            .or_default()
+                            .push(ConstructorInfo {
                                 bp_canon: canon.clone(),
                                 bp_short: bp.name.clone(),
                                 case: None,
                                 tag: 0,
-                            },
-                        );
+                            });
                     }
                 }
             }
@@ -1317,6 +2071,15 @@ impl Checker {
                         continue;
                     }
                     let canon = format!("{}.{}", file.set_name, c.name);
+                    let mut seen_assoc = HashSet::new();
+                    for a in &c.associated {
+                        if !seen_assoc.insert(a.name.clone()) {
+                            self.err_at(&file.file, a.span, format!("duplicate associated type '{}'", a.name));
+                        }
+                        if c.methods.iter().any(|m| m.name == a.name) {
+                            self.err_at(&file.file, a.span, format!("associated type '{}' collides with a method name", a.name));
+                        }
+                    }
                     self.prog.contract_by_short.insert(c.name.clone(), canon.clone());
                     self.prog.contracts.insert(
                         canon.clone(),
@@ -1325,7 +2088,9 @@ impl Checker {
                             short: c.name.clone(),
                             set: file.set_name.clone(),
                             type_params: c.type_params.clone(),
+                            associated: c.associated.iter().map(|a| a.name.clone()).collect(),
                             methods: vec![],
+                            span: c.span,
                         },
                     );
                 }
@@ -1338,6 +2103,8 @@ impl Checker {
             for it in &file.items {
                 if let Item::Contract(c) = it {
                     let canon = format!("{}.{}", file.set_name, c.name);
+                    self.cur_contract_canon = Some(canon.clone());
+                    self.cur_impl_assoc.clear();
                     let mut tparams = HashMap::new();
                     for tp in &c.type_params {
                         tparams.insert(tp.clone(), Ty::Gen(tp.clone()));
@@ -1349,9 +2116,11 @@ impl Checker {
                         for tp in &m.type_params {
                             mtparams.insert(tp.clone(), Ty::Gen(tp.clone()));
                         }
+                        let wheres = self.resolve_wheres(&m.wheres, &mtparams);
+                        let saved_wheres = std::mem::replace(&mut self.cur_wheres, wheres.clone());
                         let params = self.resolve_params(&m.params, &mtparams);
                         let ret = self.resolve_type(&m.ret, &mtparams);
-                        let wheres = self.resolve_wheres(&m.wheres, &mtparams);
+                        self.cur_wheres = saved_wheres;
                         if methods.iter().any(|x: &ContractMethodInfo| x.name == m.name) {
                             self.err_at(&file.file, m.span, format!("duplicate contract method '{}'", m.name));
                         }
@@ -1366,6 +2135,7 @@ impl Checker {
                     if let Some(ci) = self.prog.contracts.get_mut(&canon) {
                         ci.methods = methods;
                     }
+                    self.cur_contract_canon = None;
                 }
             }
         }
@@ -1383,9 +2153,18 @@ impl Checker {
                         for tp in &c.type_params {
                             tparams.insert(tp.clone(), Ty::Gen(tp.clone()));
                         }
+                        let wheres = self.resolve_wheres(&c.wheres, &tparams);
+                        let saved_wheres = std::mem::replace(&mut self.cur_wheres, wheres.clone());
                         let params = self.resolve_params(&c.params, &tparams);
                         let ret = self.resolve_type(&c.ret, &tparams);
-                        let wheres = self.resolve_wheres(&c.wheres, &tparams);
+                        if contains_lock_guard(&ret) {
+                            self.err_at(
+                                &file.file,
+                                c.span,
+                                "lock guard cannot escape a cane return; use mutex-with/rwlock-*-with or keep the guard in scope",
+                            );
+                        }
+                        self.cur_wheres = saved_wheres;
                         if c.ret.name() == "Self" {
                             self.err_at(&file.file, c.span, "Self is only valid inside contracts and implementations");
                         }
@@ -1450,11 +2229,12 @@ impl Checker {
                                 set: file.set_name.clone(),
                                 ty: resolved.unwrap_or(Ty::Error),
                                 value: value.clone(),
+                                span: *span,
                             },
                         );
                         let _ = span;
                     }
-                    Item::Static { name, ty, value, .. } => {
+                    Item::Static { name, ty, value, span } => {
                         let canon = format!("{}.{}", file.set_name, name);
                         let tparams = HashMap::new();
                         let resolved = self.resolve_type(ty, &tparams);
@@ -1466,6 +2246,7 @@ impl Checker {
                                 set: file.set_name.clone(),
                                 ty: resolved,
                                 value: value.clone(),
+                                span: *span,
                             },
                         );
                     }
@@ -1492,21 +2273,147 @@ impl Checker {
                     // collect implicit type params in impl type
                     let mut tparams: HashMap<String, Ty> = HashMap::new();
                     collect_impl_gens(&imp.ty, &mut tparams);
+                    for ca in &imp.contract_args {
+                        collect_impl_gens(ca, &mut tparams);
+                    }
                     // A short uppercase name that resolves to a declared blueprint is a type, not a generic param.
                     tparams.retain(|k, _| !self.prog.bp_by_short.contains_key(k));
                     let ty = self.resolve_type(&imp.ty, &tparams);
+                    let contract_args_resolved: Vec<Ty> = imp
+                        .contract_args
+                        .iter()
+                        .map(|t| self.resolve_type(t, &tparams))
+                        .collect();
+                    if !imp.contract_args.is_empty() && !contract.type_params.is_empty() && contract_args_resolved.len() != contract.type_params.len() {
+                        self.err_at(
+                            &file.file,
+                            imp.span,
+                            format!(
+                                "contract '{}' expects {} type argument(s), got {}",
+                                imp.contract,
+                                contract.type_params.len(),
+                                contract_args_resolved.len()
+                            ),
+                        );
+                    }
+                    // Orphan/local coherence check.
+                    let contract_set = contract.set.clone();
+                    let type_set = impl_owner_set(&self.prog, &ty);
+                    if file.set_name != contract_set && file.set_name != type_set {
+                        let req = if contract_set == type_set {
+                            format!("set '{}'", contract_set)
+                        } else {
+                            format!("set '{}' or set '{}'", contract_set, type_set)
+                        };
+                        self.err_at(
+                            &file.file,
+                            imp.span,
+                            format!(
+                                "orphan implementation of contract '{}' (set '{}') for type '{}' (set '{}'); implement it in {}",
+                                imp.contract,
+                                contract_set,
+                                ty_display(&ty),
+                                type_set,
+                                req
+                            ),
+                        );
+                    }
+                    if contract.short == "Transfer" || contract.short == "Share" {
+                        if !imp.is_unsafe {
+                            self.err_at(
+                                &file.file,
+                                imp.span,
+                                format!("{} marker implementation must use unsafe-implement", contract.short),
+                            );
+                        }
+                        if !imp.contract_args.is_empty() {
+                            self.err_at(
+                                &file.file,
+                                imp.span,
+                                format!("{} marker contract takes no type arguments", contract.short),
+                            );
+                        }
+                        let local_ok = match &ty {
+                            Ty::Named(canon, _) => self
+                                .prog
+                                .blueprints
+                                .get(canon)
+                                .map(|bp| bp.set == file.set_name)
+                                .unwrap_or(false),
+                            _ => false,
+                        };
+                        if !local_ok {
+                            self.err_at(
+                                &file.file,
+                                imp.span,
+                                format!(
+                                    "{} can only be implemented for a local user blueprint with unsafe-implement",
+                                    contract.short
+                                ),
+                            );
+                        }
+                    }
+                    self.cur_contract_canon = Some(contract_canon.clone());
+                    self.cur_impl_assoc.clear();
+                    let wheres = self.resolve_wheres(&imp.wheres, &tparams);
+                    let saved_wheres_impl = std::mem::replace(&mut self.cur_wheres, wheres.clone());
+                    let mut assoc_map: HashMap<String, Ty> = HashMap::new();
+                    let mut seen_assoc: HashSet<String> = HashSet::new();
+                    for ab in &imp.associated {
+                        if !contract.associated.iter().any(|a| a == &ab.name) {
+                            self.err_at(
+                                &file.file,
+                                ab.span,
+                                format!("contract '{}' has no associated type '{}'", imp.contract, ab.name),
+                            );
+                            continue;
+                        }
+                        if !seen_assoc.insert(ab.name.clone()) {
+                            self.err_at(&file.file, ab.span, format!("duplicate associated binding '{}'", ab.name));
+                            continue;
+                        }
+                        let bty = self.resolve_type(&ab.ty, &tparams);
+                        assoc_map.insert(ab.name.clone(), bty);
+                        let resolved_bty = self.resolve(&assoc_map[&ab.name]);
+                        self.cur_impl_assoc.insert(ab.name.clone(), resolved_bty);
+                    }
+                    for an in &contract.associated {
+                        if !assoc_map.contains_key(an) {
+                            self.err_at(
+                                &file.file,
+                                imp.span,
+                                format!(
+                                    "implementation of '{}' for {} is missing associated type '{}'",
+                                    imp.contract,
+                                    ty_display(&ty),
+                                    an
+                                ),
+                            );
+                        }
+                    }
                     // Self in method types resolves to impl ty
                     let mut method_tparams = tparams.clone();
                     method_tparams.insert("Self".to_string(), ty.clone());
-                    let wheres = self.resolve_wheres(&imp.wheres, &tparams);
                     let mut methods: HashMap<String, ImplMethod> = HashMap::new();
                     for m in &imp.methods {
                         let mut mt = method_tparams.clone();
                         for tp in &m.type_params {
                             mt.insert(tp.clone(), Ty::Gen(tp.clone()));
                         }
+                        let mw = self.resolve_wheres(&m.wheres, &mt);
+                        let mut all_w = wheres.clone();
+                        all_w.extend(mw);
+                        let saved_mw = std::mem::replace(&mut self.cur_wheres, all_w);
                         let params = self.resolve_params(&m.params, &mt);
                         let ret = self.resolve_type(&m.ret, &mt);
+                        if contains_lock_guard(&ret) {
+                            self.err_at(
+                                &file.file,
+                                m.span,
+                                "lock guard cannot escape a cane return; use mutex-with/rwlock-*-with or keep the guard in scope",
+                            );
+                        }
+                        self.cur_wheres = saved_mw;
                         if !contract.methods.iter().any(|cm| cm.name == m.name) {
                             self.err_at(&file.file, m.span, format!("contract '{}' has no method '{}'", imp.contract, m.name));
                             continue;
@@ -1530,15 +2437,40 @@ impl Checker {
                                     params: vec![],
                                     ret: TypeExpr::Infer,
                                     wheres: vec![],
-                                    body: cm.body.clone(),
+                                    body: clone_body_fresh(&cm.body),
                                     is_unsafe: false,
                                     span: imp.span,
+                                };
+                                let mut smap = HashMap::new();
+                                smap.insert("Self".to_string(), ty.clone());
+                                let sig = FnSig {
+                                    params: cm
+                                        .sig
+                                        .params
+                                        .iter()
+                                        .map(|p| ParamInfo {
+                                            name: p.name.clone(),
+                                            mode: p.mode,
+                                            ty: rewrite_assoc_for_impl(
+                                                &subst_ty(&p.ty, &smap),
+                                                &ty,
+                                                &contract_canon,
+                                                &assoc_map,
+                                            ),
+                                        })
+                                        .collect(),
+                                    ret: rewrite_assoc_for_impl(
+                                        &subst_ty(&cm.sig.ret, &smap),
+                                        &ty,
+                                        &contract_canon,
+                                        &assoc_map,
+                                    ),
                                 };
                                 methods.insert(
                                     cm.name.clone(),
                                     ImplMethod {
                                         def,
-                                        sig: cm.sig.clone(),
+                                        sig,
                                         type_params: vec![],
                                     },
                                 );
@@ -1547,6 +2479,9 @@ impl Checker {
                             }
                         }
                     }
+                    self.cur_contract_canon = None;
+                    self.cur_impl_assoc.clear();
+                    self.cur_wheres = saved_wheres_impl;
                     if imp.contract == "Release" {
                         for (mname, mm) in &methods {
                             if mname != "release" {
@@ -1565,11 +2500,83 @@ impl Checker {
                             }
                         }
                     }
+                    if contract.short == "Error-From" {
+                        if contract_args_resolved.len() != 1 {
+                            self.err_at(
+                                &file.file,
+                                imp.span,
+                                "Error-From implementation requires one target type argument, e.g. (implement (Error-From Problem) Text ...)",
+                            );
+                        }
+                        if let Some(mm) = methods.get("error-from") {
+                            let target_ok = if let Some(t) = contract_args_resolved.first() {
+                                self.resolve(&mm.sig.ret) == self.resolve(t)
+                            } else {
+                                true
+                            };
+                            let ok = mm.sig.params.len() == 1
+                                && mm.sig.params[0].mode == Mode::Take
+                                && self.resolve(&mm.sig.params[0].ty) == self.resolve(&ty)
+                                && target_ok;
+                            if !ok {
+                                self.err_at(
+                                    &file.file,
+                                    mm.def.span,
+                                    "Error-From cane must have signature ((self (take Self))) -> Target returning the target error type",
+                                );
+                            }
+                        }
+                    }
                     let mut tp_names: Vec<String> = tparams.keys().cloned().collect();
                     tp_names.sort();
-                    let key = format!("{}@{}", imp.contract, ty_display(&ty));
+                    let key = if contract_args_resolved.is_empty() {
+                        format!("{}@{}", imp.contract, ty_display(&ty))
+                    } else {
+                        format!(
+                            "{}<{}>@{}",
+                            imp.contract,
+                            contract_args_resolved
+                                .iter()
+                                .map(ty_display)
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            ty_display(&ty)
+                        )
+                    };
                     if self.prog.impls.iter().any(|x| x.key == key) {
                         self.err_at(&file.file, imp.span, format!("overlapping implementation {}", key));
+                        continue;
+                    }
+                    let mut overlap_with: Option<usize> = None;
+                    for (idx, prev) in self.prog.impls.iter().enumerate() {
+                        if prev.contract_canon == contract_canon
+                            && impl_heads_overlap(
+                                &prev.ty,
+                                &prev.contract_args,
+                                &ty,
+                                &contract_args_resolved,
+                            )
+                        {
+                            overlap_with = Some(idx);
+                            break;
+                        }
+                    }
+                    if let Some(idx) = overlap_with {
+                        let prev = &self.prog.impls[idx];
+                        let pf = self.prog.file_of_set.get(&prev.set).copied().unwrap_or(0);
+                        let pfile = self.prog.files.get(pf).map(|f| f.file.clone()).unwrap_or_else(|| prev.set.clone());
+                        self.err_at(
+                            &file.file,
+                            imp.span,
+                            format!(
+                                "overlapping implementation of '{}' for {}; previous implementation at {}:{}:{}",
+                                imp.contract,
+                                ty_display(&ty),
+                                pfile,
+                                prev.span.line,
+                                prev.span.col
+                            ),
+                        );
                         continue;
                     }
                     if imp.contract == "Copy" {
@@ -1585,11 +2592,15 @@ impl Checker {
                         key,
                         contract: imp.contract.clone(),
                         contract_canon,
+                        contract_args: contract_args_resolved,
                         ty,
                         type_params: tp_names,
                         wheres,
+                        associated: assoc_map,
                         methods,
                         set: file.set_name.clone(),
+                        span: imp.span,
+                        is_unsafe: imp.is_unsafe,
                     });
                 }
             }
@@ -1807,7 +2818,7 @@ impl Checker {
         if def.is_unsafe {
             self.unsafe_depth += 1;
         }
-        let body_ty = self.check_body(&def.body);
+        let body_ty = self.check_body_with_expected(&def.body, Some(sig.ret.clone()));
         if !self.coerce_body(&def.body, body_ty, sig.ret.clone(), def.span) {
             self.err(def.span, format!("cane '{}' body type does not match return type {}", def.name, ty_display(&sig.ret)));
         }
@@ -1837,7 +2848,15 @@ impl Checker {
             span: Span::new(1, 1),
         };
         def.name = m.name.clone();
-        self.check_cane_def(&def, &sig, &m.wheres, &tps, Some(Ty::Gen("Self".into())), None);
+        self.cur_contract_canon = Some(contract.canon.clone());
+        self.cur_impl_assoc.clear();
+        let mut ws = m.wheres.clone();
+        let mut bound_args: Vec<Ty> = contract.type_params.iter().map(|tp| Ty::Gen(tp.clone())).collect();
+        bound_args.push(Ty::Gen("Self".into()));
+        ws.push(BoundInfo { contract: contract.short.clone(), args: bound_args });
+        self.check_cane_def(&def, &sig, &ws, &tps, Some(Ty::Gen("Self".into())), None);
+        self.cur_contract_canon = None;
+        self.cur_impl_assoc.clear();
     }
 
     fn check_impl_method(&mut self, imp: &ImplInfo, _contract: &ContractInfo, mname: &str, m: &ImplMethod) {
@@ -1858,7 +2877,11 @@ impl Checker {
             is_unsafe: m.def.is_unsafe,
             span: m.def.span,
         };
+        self.cur_contract_canon = Some(imp.contract_canon.clone());
+        self.cur_impl_assoc = imp.associated.clone();
         self.check_cane_def(&def, &m.sig, &imp.wheres, &tps, Some(imp.ty.clone()), None);
+        self.cur_contract_canon = None;
+        self.cur_impl_assoc.clear();
     }
 
     fn coerce_body(&mut self, body: &[Expr], actual: Ty, expected: Ty, span: Span) -> bool {
@@ -1910,6 +2933,10 @@ impl Checker {
                 }
             }
             Ty::Named(n, args) => Ty::Named(n.clone(), args.iter().map(|a| self.resolve(a)).collect()),
+            Ty::Assoc { contract, self_ty, name } => {
+                let st = self.resolve(self_ty);
+                self.normalize_assoc_ty(contract, &st, name)
+            }
             Ty::View(t) => Ty::View(Box::new(self.resolve(t))),
             Ty::Edit(t) => Ty::Edit(Box::new(self.resolve(t))),
             Ty::Any(c, args) => Ty::Any(c.clone(), args.iter().map(|a| self.resolve(a)).collect()),
@@ -1929,6 +2956,7 @@ impl Checker {
             Ty::Named(_, args) | Ty::Any(_, args) => {
                 args.iter().any(|a| self.occurs(v, a))
             }
+            Ty::Assoc { self_ty, .. } => self.occurs(v, self_ty.as_ref()),
             Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => self.occurs(v, &t),
             Ty::Cane(ps, r) => ps.iter().any(|(_, t)| self.occurs(v, t)) || self.occurs(v, &r),
             _ => false,
@@ -1972,6 +3000,9 @@ impl Checker {
             }
             (Ty::Int(w1), Ty::Int(w2)) => w1 == w2,
             (Ty::Float(w1), Ty::Float(w2)) => w1 == w2,
+            (Ty::Assoc { contract: c1, self_ty: s1, name: n1 }, Ty::Assoc { contract: c2, self_ty: s2, name: n2 }) => {
+                c1 == c2 && n1 == n2 && self.unify(s1, s2)
+            }
             (Ty::View(x), Ty::View(y)) | (Ty::Edit(x), Ty::Edit(y)) => self.unify(x, y),
             (Ty::Task(x), Ty::Task(y)) => self.unify(x, y),
             (Ty::Range(x), Ty::Range(y)) => self.unify(x, y),
@@ -2070,9 +3101,45 @@ impl Checker {
             }
         }
         // Concrete value coerced to a dynamic contract handle (any Contract).
-        if let Ty::Any(contract, _) = &exp {
-            let inner = act.deref().clone();
-            if self.impl_exists(contract, &inner) || inner.is_any() {
+        if let Ty::Any(contract, exp_args) = &exp {
+            let exp_args: Vec<Ty> = exp_args.iter().map(|a| self.resolve(a)).collect();
+            let inner = self.resolve(act.deref());
+            if let Ty::Any(actual_contract, actual_args) = &inner {
+                if self.same_contract(contract, actual_contract)
+                    && actual_args.len() == exp_args.len()
+                {
+                    let mut ok = true;
+                    for (a, b) in actual_args.iter().zip(exp_args.iter()) {
+                        let ar = self.resolve(a);
+                        let br = self.resolve(b);
+                        if matches!(ar, Ty::Error) || matches!(br, Ty::Error) {
+                            continue;
+                        }
+                        if ar != br && !self.unify(&ar, &br) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            let ci = match self.resolve_contract_info(contract) {
+                Some(c) => c,
+                None => return false,
+            };
+            let total = ci.type_params.len() + ci.associated.len();
+            if exp_args.len() != total && !exp_args.iter().any(|t| matches!(t, Ty::Error)) {
+                return false;
+            }
+            let targs: Vec<Ty> = exp_args.iter().take(ci.type_params.len()).cloned().collect();
+            let assoc: Vec<Ty> = exp_args.iter().skip(ci.type_params.len()).cloned().collect();
+            if self
+                .impl_matches_contract_args(contract, &inner, &targs, Some(&assoc))
+                .is_some()
+            {
                 return true;
             }
         }
@@ -2116,6 +3183,111 @@ impl Checker {
         self.set_ty(e, ty)
     }
 
+    fn find_error_from(&mut self, source: &Ty, target: &Ty, span: Span) -> Option<TryConversion> {
+        let contract_canon = match self.prog.contract_by_short.get("Error-From") {
+            Some(c) => c.clone(),
+            None => return None,
+        };
+        let mut matches: Vec<(usize, HashMap<String, Ty>)> = Vec::new();
+        let impls = self.prog.impls.clone();
+        for (idx, imp) in impls.iter().enumerate() {
+            if imp.contract_canon != contract_canon {
+                continue;
+            }
+            let mut m = HashMap::new();
+            if !match_impl_ty(&imp.ty, source, &mut m) {
+                continue;
+            }
+            let target_ty = if let Some(a) = imp.contract_args.first() {
+                subst_ty(a, &m)
+            } else if let Some(mm) = imp.methods.get("error-from") {
+                subst_ty(&mm.sig.ret, &m)
+            } else {
+                Ty::Error
+            };
+            let target_r = self.resolve(&target_ty);
+            let target_r = self.resolve(&target_r);
+            if target_r == *target || self.unify(&target_r, target) {
+                matches.push((idx, m));
+            }
+        }
+        if matches.len() == 1 {
+            let (idx, subst) = matches.remove(0);
+            return Some(TryConversion {
+                impl_idx: Some(idx),
+                subst,
+                source: source.clone(),
+                target: target.clone(),
+            });
+        }
+        if matches.len() > 1 {
+            let mut names = Vec::new();
+            for (idx, _) in &matches {
+                let imp = &self.prog.impls[*idx];
+                names.push(format!("{} for {}", imp.contract, ty_display(&imp.ty)));
+            }
+            self.err(
+                span,
+                format!(
+                    "ambiguous Error-From conversion from {} to {}: candidates {}",
+                    ty_display(source),
+                    ty_display(target),
+                    names.join(", ")
+                ),
+            );
+            return None;
+        }
+        // Generic contexts: accept a matching `(where (Error-From Target Source))` bound.
+        let st = self.resolve(source);
+        let tt = self.resolve(target);
+        for b in self.cur_wheres.clone() {
+            let bcanon = self
+                .prog
+                .contract_by_short
+                .get(&b.contract)
+                .cloned()
+                .unwrap_or_else(|| b.contract.clone());
+            if bcanon != contract_canon {
+                continue;
+            }
+            if b.args.len() >= 2 {
+                let bt = self.resolve(&b.args[0]);
+                let bs = self.resolve(&b.args[1]);
+                if bt == tt && bs == st {
+                    return Some(TryConversion {
+                        impl_idx: None,
+                        subst: HashMap::new(),
+                        source: source.clone(),
+                        target: target.clone(),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn check_expr_with_expected(&mut self, e: &Expr, expected: Option<Ty>) -> Ty {
+        let prev = std::mem::replace(&mut self.expected_type, expected);
+        let ty = self.check_expr(e);
+        self.expected_type = prev;
+        ty
+    }
+
+    fn check_body_with_expected(&mut self, body: &[Expr], expected: Option<Ty>) -> Ty {
+        if body.is_empty() {
+            return Ty::Unit;
+        }
+        let mut last = Ty::Unit;
+        for (i, e) in body.iter().enumerate() {
+            if i + 1 == body.len() {
+                last = self.check_expr_with_expected(e, expected.clone());
+            } else {
+                last = self.check_expr(e);
+            }
+        }
+        last
+    }
+
     fn resolve_forced(&mut self, t: Ty) -> Ty {
         self.resolve(&t)
     }
@@ -2144,7 +3316,6 @@ impl Checker {
             ExprKind::Var(name) => self.check_var(e, name),
             ExprKind::Call(callee, args) => self.check_call(e, callee, args),
             ExprKind::Let { mutable, name, ty, value } => {
-                let vt = self.check_expr(value);
                 let declared = ty.as_ref().map(|t| {
                     let mut tparams = HashMap::new();
                     for tp in &self.cur_type_params {
@@ -2155,6 +3326,11 @@ impl Checker {
                     }
                     self.resolve_type(t, &tparams)
                 });
+                let vt = if let Some(dt) = &declared {
+                    self.check_expr_with_expected(value, Some(dt.clone()))
+                } else {
+                    self.check_expr(value)
+                };
                 let bind_ty = if let Some(dt) = declared {
                     if !self.coerce(value, vt.clone(), dt.clone()) {
                         let a = self.resolve(&vt);
@@ -2219,6 +3395,7 @@ impl Checker {
                                         for (i, tp) in b.type_params.iter().enumerate() {
                                             map.insert(tp.clone(), targs.get(i).cloned().unwrap_or(Ty::Error));
                                         }
+                                        self.check_field_visibility(&b, fname, e.span, "put!");
                                         let fty = subst_ty(&f.ty, &map);
                                         if !self.coerce(value, vt, fty) {
                                             self.err(e.span, format!("put! value does not match field '{}'", fname));
@@ -2255,6 +3432,7 @@ impl Checker {
                         };
                         match fields.iter().find(|f| &f.name == field) {
                             Some(f) => {
+                                self.check_field_visibility(&bp, field, e.span, "get");
                                 let mut map = HashMap::new();
                                 for (i, tp) in bp.type_params.iter().enumerate() {
                                     map.insert(tp.clone(), targs.get(i).cloned().unwrap_or(Ty::Error));
@@ -2478,8 +3656,8 @@ impl Checker {
             ExprKind::Return(v) => {
                 let vt = match v {
                     Some(v) => {
-                        let t = self.check_expr(v);
                         let expected = self.cur_cane_ret.clone().unwrap_or(Ty::Unit);
+                        let t = self.check_expr_with_expected(v, Some(expected.clone()));
                         let exp_r = self.resolve(&expected);
                         if !self.coerce(v, t.clone(), expected) {
                             let t_r = self.resolve(&t);
@@ -2509,6 +3687,8 @@ impl Checker {
                     tparams.insert("Self".to_string(), s.clone());
                 }
                 let mut pinfos = Vec::new();
+                let wbounds = self.resolve_wheres(wheres, &tparams);
+                let saved_wheres_res = std::mem::replace(&mut self.cur_wheres, wbounds.clone());
                 for p in params {
                     let ty = match &p.ty {
                         TypeExpr::Infer => self.fresh_var(),
@@ -2520,7 +3700,7 @@ impl Checker {
                     TypeExpr::Infer => self.fresh_var(),
                     _ => self.resolve_type(ret, &tparams),
                 };
-                let wbounds = self.resolve_wheres(wheres, &tparams);
+                self.cur_wheres = saved_wheres_res;
                 // check closure body in a nested function context, keeping outer scopes visible for captures
                 let saved_ret = self.cur_cane_ret.clone();
                 let saved_wheres = std::mem::replace(&mut self.cur_wheres, wbounds.clone());
@@ -2529,7 +3709,7 @@ impl Checker {
                 let saved_tps = self.cur_type_params.clone();
                 self.setup_capture_scopes(&pinfos);
                 self.cur_cane_ret = Some(rty.clone());
-                let body_ty = self.check_body(body);
+                let body_ty = self.check_body_with_expected(body, Some(rty.clone()));
                 if let Some(last) = body.last() {
                     if !self.coerce(last, body_ty.clone(), rty.clone()) {
                         let r = self.resolve(&rty);
@@ -2566,13 +3746,16 @@ impl Checker {
                         let e2 = args[1].clone();
                         let er = self.resolve(&err_ty);
                         let e2r = self.resolve(&e2);
-                        if !self.unify(&er, &e2r) {
-                            // Error-From conversions
-                            let ok_conv = (er == Ty::Text && e2r == Ty::Named("Prelude.Problem".into(), vec![]))
-                                || self.impl_exists("Error-From", &er)
-                                || self.impl_exists("Error-From", &e2r);
-                            if !ok_conv {
-                                self.err(e.span, format!("? cannot convert error {} into {}", ty_display(&er), ty_display(&e2r)));
+                        if er != e2r && !self.unify(&er, &e2r) {
+                            match self.find_error_from(&er, &e2r, e.span) {
+                                Some(conv) => {
+                                    self.prog.try_conversions.insert(e.id, conv);
+                                }
+                                None => {
+                                    if er != Ty::Error && e2r != Ty::Error {
+                                        self.err(e.span, format!("? cannot convert error {} into {}", ty_display(&er), ty_display(&e2r)));
+                                    }
+                                }
                             }
                         }
                     }
@@ -2602,6 +3785,28 @@ impl Checker {
                 }
             }
             ExprKind::Await(inner) => {
+                let held_guards: Vec<String> = self
+                    .scopes
+                    .iter()
+                    .flat_map(|scope| scope.iter())
+                    .filter_map(|(name, b)| {
+                        let ty = self.prog.resolve_ty(&b.ty);
+                        if contains_lock_guard(&ty) && !self.released_guards.contains(&b.decl_id) {
+                            Some(name.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for name in held_guards {
+                    self.err(
+                        e.span,
+                        format!(
+                            "cannot await while holding lock guard `{}`; use mutex-with/rwlock-*-with or release the guard first",
+                            name
+                        ),
+                    );
+                }
                 let it = self.check_expr(inner);
                 let ir = self.resolve(&it);
                 match ir {
@@ -2643,17 +3848,182 @@ impl Checker {
         }
     }
 
-    fn impl_exists(&self, contract: &str, ty: &Ty) -> bool {
-        self.prog.impls.iter().any(|imp| {
-            if imp.contract != contract {
-                return false;
+    fn resolve_contract_info(&self, selector: &str) -> Option<ContractInfo> {
+        if let Some(rest) = selector.strip_prefix("@crips:") {
+            if let Some((set, item)) = rest.rsplit_once(':') {
+                if let Some(si) = self.prog.sets.get(set) {
+                    if let Some(SetItem::Contract(canon)) = si.items.get(item) {
+                        return self.prog.contracts.get(canon).cloned();
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some(rest) = selector.strip_prefix("@crips-import:") {
+            if let Some((set, item)) = rest.rsplit_once(':') {
+                if let Some(si) = self.prog.sets.get(set) {
+                    if set != "Prelude" && !si.exports.contains(item) {
+                        return None;
+                    }
+                    if let Some(SetItem::Contract(canon)) = si.items.get(item) {
+                        return self.prog.contracts.get(canon).cloned();
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some(ci) = self.prog.contracts.get(selector) {
+            return Some(ci.clone());
+        }
+        let short = selector.rsplit('.').next().unwrap_or(selector);
+        self.prog
+            .contract_by_short
+            .get(short)
+            .or_else(|| self.prog.contract_by_short.get(selector))
+            .and_then(|c| self.prog.contracts.get(c))
+            .cloned()
+    }
+
+    fn contract_accessible(&self, canon: &str) -> bool {
+        let ci = match self.prog.contracts.get(canon) {
+            Some(c) => c,
+            None => return false,
+        };
+        let ctx = match self.prog.contexts.get(self.cur_file_idx) {
+            Some(c) => c,
+            None => return true,
+        };
+        if ci.set == ctx.set || ci.set == "Prelude" {
+            return true;
+        }
+        if let Some((set, item)) = ctx.imports.get(&ci.short) {
+            if set == &ci.set && item == &ci.short {
+                if let Some(si) = self.prog.sets.get(set) {
+                    return si.exports.contains(item);
+                }
+            }
+        }
+        false
+    }
+
+    fn same_contract(&self, a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        match (self.resolve_contract_info(a), self.resolve_contract_info(b)) {
+            (Some(ca), Some(cb)) => ca.canon == cb.canon,
+            _ => {
+                let sa = a.rsplit('.').next().unwrap_or(a);
+                let sb = b.rsplit('.').next().unwrap_or(b);
+                sa == sb
+            }
+        }
+    }
+
+    fn impl_matches_contract_args(
+        &self,
+        contract: &str,
+        ty: &Ty,
+        contract_args: &[Ty],
+        assoc_args: Option<&[Ty]>,
+    ) -> Option<(usize, HashMap<String, Ty>)> {
+        let short = contract.rsplit('.').next().unwrap_or(contract);
+        if short == "Transfer" {
+            if crate::ty::is_transfer_ctx(ty, &self.prog.blueprints, &self.prog.impls, &self.cur_wheres) {
+                return Some((usize::MAX, HashMap::new()));
+            }
+            return None;
+        }
+        if short == "Share" {
+            if crate::ty::is_share_ctx(ty, &self.prog.blueprints, &self.prog.impls, &self.cur_wheres) {
+                return Some((usize::MAX, HashMap::new()));
+            }
+            return None;
+        }
+        let ci = self.resolve_contract_info(contract);
+        let resolvable_ty = |t: &Ty| {
+            matches!(t, Ty::Error | Ty::Var(_) | Ty::Gen(_))
+        };
+        for (idx, imp) in self.prog.impls.iter().enumerate() {
+            if let Some(c) = &ci {
+                if imp.contract_canon != c.canon {
+                    continue;
+                }
+            } else if imp.contract != contract && imp.contract_canon != contract && imp.contract != short {
+                continue;
             }
             let mut map = HashMap::new();
             if !match_impl_ty(&imp.ty, ty, &mut map) {
-                return false;
+                continue;
             }
-            true
-        })
+            if let Some(c) = &ci {
+                if contract_args.len() != c.type_params.len() {
+                    if !contract_args.iter().any(|t| matches!(t, Ty::Error)) {
+                        continue;
+                    }
+                }
+                if !c.type_params.is_empty() {
+                    if imp.contract_args.len() != c.type_params.len() {
+                        continue;
+                    }
+                    let mut ok = true;
+                    for (pat, actual) in imp.contract_args.iter().zip(contract_args.iter()) {
+                        if resolvable_ty(actual) {
+                            continue;
+                        }
+                        if !match_impl_ty(pat, actual, &mut map) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                }
+                if let Some(assoc_expected) = assoc_args {
+                    if assoc_expected.len() != c.associated.len() {
+                        if !assoc_expected.iter().any(|t| matches!(t, Ty::Error)) {
+                            continue;
+                        }
+                    }
+                    let mut ok = true;
+                    for (ai, an) in c.associated.iter().enumerate() {
+                        let actual = match assoc_expected.get(ai) {
+                            Some(t) => t,
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        };
+                        if resolvable_ty(actual) {
+                            continue;
+                        }
+                        let pat = match imp.associated.get(an) {
+                            Some(p) => p,
+                            None => {
+                                ok = false;
+                                break;
+                            }
+                        };
+                        if !match_impl_ty(pat, actual, &mut map) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                }
+            } else if !contract_args.is_empty() || assoc_args.is_some() {
+                continue;
+            }
+            return Some((idx, map));
+        }
+        None
+    }
+
+    fn impl_exists(&self, contract: &str, ty: &Ty) -> bool {
+        self.impl_matches_contract_args(contract, ty, &[], None).is_some()
     }
 
     fn ty_is_copy(&self, ty: &Ty) -> bool {
@@ -2722,7 +4092,12 @@ impl Checker {
                 }
             }
         }
-        if let Some(ci) = self.prog.constructors.get(name).cloned() {
+        let expected_bp = self.expected_bp_canon();
+        if let Some(ci) = self.resolve_constructor_expected(name, expected_bp.as_deref(), e.span) {
+            let ok_vis = self.check_ctor_visibility(&ci, e.span);
+            if !ok_vis {
+                return Ty::Error;
+            }
             // Constructors need arguments unless zero-arg; allow zero-arg as value.
             let bp = self.prog.blueprints.get(&ci.bp_canon).cloned().unwrap();
             let nfields = match (&ci.case, &bp.kind) {
@@ -2750,6 +4125,28 @@ impl Checker {
 
     fn check_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) -> Ty {
         if let ExprKind::Var(name) = &callee.kind {
+            if let Some((qualifier, method)) = name.split_once("::") {
+            if !qualifier.is_empty() && !method.is_empty() && !method.contains("::") {
+                if let Some(canon) = self.lookup_blueprint(qualifier) {
+                    if self.prog.constructor_by_bp_case(&canon, method).is_some() {
+                        let eb = self.expected_bp_canon();
+                        if let Some(ci) = self.resolve_constructor_expected(name, eb.as_deref(), callee.span) {
+                            self.prog.resolved.insert(
+                                callee.id,
+                                Resolve::Constructor {
+                                    blueprint: ci.bp_canon.clone(),
+                                    case: ci.case.clone(),
+                                    tag: ci.tag,
+                                },
+                            );
+                            return self.check_ctor_call(call, &ci, args);
+                        }
+                        return Ty::Error;
+                    }
+                }
+                return self.try_qualified_contract_call(call, qualifier, method, args, callee.span);
+            }
+        }
             // local binding shadows everything
             if self.lookup_local(name).is_some() {
                 let cty = self.check_var(callee, name);
@@ -2766,6 +4163,9 @@ impl Checker {
                     SetItem::Blueprint(canon) => {
                         let bp = self.prog.blueprints.get(&canon).cloned().unwrap();
                         let ci = ConstructorInfo { bp_canon: canon, bp_short: bp.short.clone(), case: None, tag: 0 };
+                        if !self.check_ctor_visibility(&ci, callee.span) {
+                            return Ty::Error;
+                        }
                         self.prog.resolved.insert(
                             callee.id,
                             Resolve::Constructor { blueprint: ci.bp_canon.clone(), case: None, tag: 0 },
@@ -2779,13 +4179,25 @@ impl Checker {
                     SetItem::Contract(_) => {}
                 }
             }
-            if self.prog.constructors.contains_key(name) {
-                let ci = self.prog.constructors.get(name).cloned().unwrap();
+            let eb = self.expected_bp_canon();
+            if let Some(ci) = self.resolve_constructor_expected(name, eb.as_deref(), callee.span) {
+                if !self.check_ctor_visibility(&ci, callee.span) {
+                    return Ty::Error;
+                }
                 self.prog.resolved.insert(
                     callee.id,
                     Resolve::Constructor { blueprint: ci.bp_canon.clone(), case: ci.case.clone(), tag: ci.tag },
                 );
                 return self.check_ctor_call(call, &ci, args);
+            }
+            let has_accessible_ctor = self
+                .prog
+                .constructors
+                .get(name)
+                .map(|v| v.iter().any(|c| self.blueprint_accessible(&c.bp_canon)))
+                .unwrap_or(false);
+            if has_accessible_ctor {
+                return Ty::Error;
             }
             if is_builtin_name(name) {
                 // set/imported/local blueprints etc. were handled above; contract methods are not builtins
@@ -2943,21 +4355,79 @@ impl Checker {
     fn check_bounds(&mut self, wheres: &[BoundInfo], map: &HashMap<String, Ty>, span: Span, what: &str) {
         for b in wheres {
             let args: Vec<Ty> = b.args.iter().map(|a| subst_ty(a, map)).collect();
-            let self_ty = if let Some(ci) = self.prog.contract_by_short.get(&b.contract).and_then(|c| self.prog.contracts.get(c)) {
-                if ci.type_params.is_empty() {
-                    args.first().cloned().unwrap_or(Ty::Error)
-                } else {
-                    args.last().cloned().unwrap_or(Ty::Error)
-                }
+            let ci = self.resolve_contract_info(&b.contract);
+            let n_tp = ci.as_ref().map(|c| c.type_params.len()).unwrap_or(0);
+            let (self_ty, contract_args): (Ty, Vec<Ty>) = if args.is_empty() {
+                (Ty::Error, Vec::new())
+            } else if n_tp == 0 {
+                (args[0].clone(), Vec::new())
+            } else if args.len() > 1 {
+                let self_ty = args.last().cloned().unwrap_or(Ty::Error);
+                let cargs = args[..args.len() - 1].to_vec();
+                (self_ty, cargs)
             } else {
-                args.last().cloned().unwrap_or(Ty::Error)
+                (args[0].clone(), Vec::new())
             };
             let st = self.resolve(&self_ty);
             if matches!(st, Ty::Var(_) | Ty::Error | Ty::Gen(_)) {
                 continue; // bound carried by an enclosing generic
             }
-            if !self.impl_exists(&b.contract, &st) {
+            let contract_args: Vec<Ty> = contract_args.iter().map(|t| self.resolve(t)).collect();
+            let ok = if n_tp > 0 && contract_args.len() != n_tp {
+                false
+            } else {
+                self.impl_matches_contract_args(&b.contract, &st, &contract_args, None)
+                    .is_some()
+            };
+            if !ok {
                 self.err(span, format!("{} requires {} to implement {}", what, ty_display(&st), b.contract));
+            }
+        }
+    }
+
+    fn check_scoped_lock_closure(
+        &mut self,
+        name: &str,
+        guard: &Ty,
+        elem: &Ty,
+        args: &[Expr],
+        resolved: &[Ty],
+        want_mode: Option<Mode>,
+    ) -> Ty {
+        let cty = resolved.get(1).cloned().unwrap_or(Ty::Error);
+        let inner = cty.deref().clone();
+        match inner {
+            Ty::Cane(ps, ret) => {
+                if ps.len() != 1 {
+                    self.err(args.get(1).map(|a| a.span).unwrap_or(Span::new(1, 1)), format!("{} expects a one-argument closure", name));
+                    return (*ret).clone();
+                }
+                let (mode, pty) = ps[0].clone();
+                if let Some(want) = want_mode {
+                    if mode != want {
+                        self.err(
+                            args.get(1).map(|a| a.span).unwrap_or(Span::new(1, 1)),
+                            format!("{} closure parameter must use {} mode", name, want.name()),
+                        );
+                    }
+                }
+                if !self.unify(pty.deref(), elem) {
+                    let pr = self.resolve(pty.deref());
+                    self.err(
+                        args.get(1).map(|a| a.span).unwrap_or(Span::new(1, 1)),
+                        format!("{} closure parameter has type {}, expected {}", name, ty_display(&pr), ty_display(elem)),
+                    );
+                }
+                let _ = guard;
+                (*ret).clone()
+            }
+            Ty::Error => Ty::Error,
+            other => {
+                self.err(
+                    args.get(1).map(|a| a.span).unwrap_or(Span::new(1, 1)),
+                    format!("{} expects a closure, found {}", name, ty_display(&other)),
+                );
+                Ty::Error
             }
         }
     }
@@ -2981,14 +4451,16 @@ impl Checker {
             map.insert(tp.clone(), v);
         }
         for (i, arg) in args.iter().enumerate() {
-            let at = self.check_expr(arg);
             if let Some(f) = fields.get(i) {
                 let fty = subst_ty(&f.ty, &map);
+                let at = self.check_expr_with_expected(arg, Some(fty.clone()));
                 let fty_r = self.resolve(&fty);
                 if !self.coerce(arg, at.clone(), fty_r.clone()) {
                     let at_r = self.resolve(&at);
                     self.err(arg.span, format!("argument '{}' of '{}' has type {}, expected {}", f.name, ci.bp_short, ty_display(&at_r), ty_display(&fty_r)));
                 }
+            } else {
+                let _ = self.check_expr(arg);
             }
         }
         // Apply defaults later (after context unification) for still-unresolved params.
@@ -3007,13 +4479,30 @@ impl Checker {
     }
 
     fn try_contract_call(&mut self, call: &Expr, name: &str, args: &[Expr], span: Span) -> Option<Ty> {
-        let contracts: Vec<ContractInfo> = self
+        self.try_contract_call_filtered(call, name, args, span, None)
+    }
+
+    fn try_contract_call_filtered(
+        &mut self,
+        call: &Expr,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+        only_contract: Option<&str>,
+    ) -> Option<Ty> {
+        let mut contracts: Vec<ContractInfo> = self
             .prog
             .contracts
             .values()
-            .filter(|c| c.method(name).is_some())
+            .filter(|c| {
+                only_contract
+                    .map(|o| c.canon == o || c.short == o)
+                    .unwrap_or_else(|| self.contract_accessible(&c.canon))
+                    && c.method(name).is_some()
+            })
             .cloned()
             .collect();
+        contracts.sort_by(|a, b| a.canon.cmp(&b.canon));
         if contracts.is_empty() {
             return None;
         }
@@ -3026,7 +4515,73 @@ impl Checker {
             self.err(span, format!("contract method '{}' needs a receiver argument", name));
             return Some(Ty::Error);
         }
-        // Find first contract that resolves.
+        let receiver = self.resolve(arg_tys[0].deref());
+        let mut applicable: Vec<ContractInfo> = Vec::new();
+        for contract in &contracts {
+            let method = match contract.method(name) {
+                Some(m) => m,
+                None => continue,
+            };
+            if method.sig.params.len() != args.len() {
+                continue;
+            }
+            let mut ok = false;
+            match &receiver {
+                Ty::Any(cname, _) => {
+                    if cname == &contract.short
+                        || cname == &contract.canon
+                        || cname.rsplit('.').next() == Some(contract.short.as_str())
+                    {
+                        ok = true;
+                    }
+                }
+                Ty::Gen(g) => {
+                    if self.cur_wheres.iter().any(|b| {
+                        (b.contract == contract.short || b.contract == contract.canon)
+                            && b.args.last().map(|t| t == &Ty::Gen(g.clone())).unwrap_or(false)
+                    }) {
+                        ok = true;
+                    }
+                }
+                _ => {
+                    for imp in &self.prog.impls {
+                        if imp.contract != contract.short && imp.contract_canon != contract.canon {
+                            continue;
+                        }
+                        let mut m = HashMap::new();
+                        if match_impl_ty(&imp.ty, &receiver.deref().clone(), &mut m) {
+                            ok = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if ok {
+                applicable.push(contract.clone());
+            }
+        }
+        if applicable.is_empty() {
+            return None;
+        }
+        if applicable.len() > 1 {
+            let mut names = Vec::new();
+            for c in &applicable {
+                let fi = self.prog.file_of_set.get(&c.set).copied().unwrap_or(0);
+                let fp = self.prog.files.get(fi).map(|f| f.file.clone()).unwrap_or_else(|| c.set.clone());
+                names.push(format!("{} ({}:{}:{})", c.short, fp, c.span.line, c.span.col));
+            }
+            self.err(
+                span,
+                format!(
+                    "ambiguous contract method '{}': candidates {}; qualify the call as (Contract::method ...)",
+                    name,
+                    names.join(", ")
+                ),
+            );
+            return Some(Ty::Error);
+        }
+        let contracts = applicable;
+        // Resolve the single applicable contract.
         for contract in &contracts {
             let method = contract.method(name).unwrap();
             if method.sig.params.len() != args.len() {
@@ -3035,21 +4590,38 @@ impl Checker {
             let receiver = self.resolve(arg_tys[0].deref());
             // Dynamic dispatch
             if let Ty::Any(cname, cargs) = &receiver {
-                if cname == &contract.short {
+                if cname == &contract.short
+                    || cname == &contract.canon
+                    || cname.rsplit('.').next() == Some(contract.short.as_str())
+                {
                     if method.has_default == false {}
                     let mut map: HashMap<String, Ty> = HashMap::new();
                     for (i, tp) in contract.type_params.iter().enumerate() {
                         map.insert(tp.clone(), cargs.get(i).cloned().unwrap_or(Ty::Error));
                     }
+                    let mut assoc_map: HashMap<String, Ty> = HashMap::new();
+                    for (i, an) in contract.associated.iter().enumerate() {
+                        if let Some(t) = cargs.get(contract.type_params.len() + i) {
+                            assoc_map.insert(an.clone(), t.clone());
+                        } else {
+                            self.err(
+                                span,
+                                format!(
+                                    "dynamic handle for contract '{}' does not fix associated type '{}'",
+                                    contract.short, an
+                                ),
+                            );
+                            assoc_map.insert(an.clone(), Ty::Error);
+                        }
+                    }
                     map.insert("Self".to_string(), receiver.clone());
-                    let ret = subst_ty(&method.sig.ret, &map);
-                    let mut rr = ret.clone();
-                    let mut check = self.resolve(&rr);
+                    let ret = rewrite_assoc_any(&subst_ty(&method.sig.ret, &map), &contract.canon, &assoc_map);
                     // if return depends on Self, disallow dynamic dispatch
                     fn contains_self(t: &Ty) -> bool {
                         match t {
                             Ty::Gen(g) => g == "Self",
                             Ty::Named(_, a) | Ty::Any(_, a) => a.iter().any(contains_self),
+                            Ty::Assoc { .. } => false,
                             Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => contains_self(t),
                             Ty::Cane(ps, r) => ps.iter().any(|(_, t)| contains_self(t)) || contains_self(r),
                             _ => false,
@@ -3060,7 +4632,7 @@ impl Checker {
                     }
                     let mut modes = Vec::new();
                     for (i, p) in method.sig.params.iter().enumerate().skip(1) {
-                        let pty = self.resolve(&subst_ty(&p.ty, &map));
+                        let pty = self.resolve(&rewrite_assoc_any(&subst_ty(&p.ty, &map), &contract.canon, &assoc_map));
                         let at = self.resolve(&arg_tys[i]);
                         if !self.unify(at.deref(), &pty) {
                             self.err(args[i].span, format!("argument {} of '{}' has type {}, expected {}", i + 1, name, ty_display(&at), ty_display(&pty)));
@@ -3074,7 +4646,6 @@ impl Checker {
                         call.id,
                         Resolve::ContractMethod { contract: contract.short.clone(), method: name.to_string(), dynamic: true, bound: false },
                     );
-                    let _ = &mut check;
                     return Some(self.resolve(&ret));
                 }
             }
@@ -3142,8 +4713,12 @@ impl Checker {
             let mut map = impl_map;
             map.insert("Self".to_string(), if imp.ty.is_view_like() { imp.ty.deref().clone() } else { imp.ty.clone() });
             for (i, tp) in contract.type_params.iter().enumerate() {
-                map.entry(tp.clone()).or_insert(Ty::Error);
-                let _ = i;
+                if let Some(arg) = imp.contract_args.get(i) {
+                    let resolved_arg = subst_ty(arg, &map);
+                    map.insert(tp.clone(), resolved_arg);
+                } else {
+                    map.entry(tp.clone()).or_insert(Ty::Error);
+                }
             }
             let mut modes = Vec::new();
             for (i, p) in m.sig.params.iter().enumerate() {
@@ -3191,6 +4766,66 @@ impl Checker {
     // ------------------------------------------------------------------
     // Builtins
     // ------------------------------------------------------------------
+
+    fn try_qualified_contract_call(
+        &mut self,
+        call: &Expr,
+        qualifier: &str,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Ty {
+        let contract = self.resolve_contract_info(qualifier);
+        let contract = match contract {
+            Some(c) => {
+                if !qualifier.starts_with("@crips") && !self.contract_accessible(&c.canon) {
+                    self.err(
+                        span,
+                        format!(
+                            "contract '{}' is private to set '{}' or not imported here",
+                            c.short, c.set
+                        ),
+                    );
+                    for a in args {
+                        self.check_expr(a);
+                    }
+                    return Ty::Error;
+                }
+                c
+            }
+            None => {
+                self.err(span, format!("unknown contract '{}' in qualified method call", qualifier));
+                for a in args {
+                    self.check_expr(a);
+                }
+                return Ty::Error;
+            }
+        };
+        if contract.method(name).is_none() {
+            self.err(
+                span,
+                format!("contract '{}' has no method '{}'", contract.short, name),
+            );
+            for a in args {
+                self.check_expr(a);
+            }
+            return Ty::Error;
+        }
+        let canon = contract.canon.clone();
+        match self.try_contract_call_filtered(call, name, args, span, Some(&canon)) {
+            Some(t) => t,
+            None => {
+                self.err(
+                    span,
+                    format!(
+                        "no applicable implementation of '{}' method '{}' for the receiver",
+                        contract.short, name
+                    ),
+                );
+                Ty::Error
+            }
+        }
+    }
 
     fn check_asm_output_place(&mut self, expr: &Expr) -> Result<(), String> {
         let mut cur = expr;
@@ -3920,26 +5555,40 @@ impl Checker {
                 }
                 Ty::Bytes
             }
-            "to-i64" | "to-u64" | "to-usize" | "to-u8" | "to-f64" | "to-f32" | "to-i32" | "to-u32" => {
+            "to-i8" | "to-i16" | "to-i32" | "to-i64" | "to-isize" | "to-u8" | "to-u16" | "to-u32"
+            | "to-u64" | "to-usize" | "to-f64" | "to-f32" | "to-char" | "to-bool" => {
                 self.expect_arity(call, name, args, 1);
                 if let Some(t) = resolved.first() {
                     let inner = self.resolve(t.deref());
-                    if !(inner.is_numeric() || inner == Ty::Char || inner == Ty::Error) {
-                        self.err(args[0].span, format!("{} expects a number, found {}", name, ty_display(&inner)));
+                    let ok = inner.is_numeric() || inner == Ty::Char || inner == Ty::Bool || inner == Ty::Error;
+                    if !ok {
+                        self.err(args[0].span, format!("{} expects a scalar, found {}", name, ty_display(&inner)));
+                    }
+                    if matches!(name, "to-char" | "to-bool") {
+                        let scalar_ok = inner.is_numeric() || inner == Ty::Char || inner == Ty::Bool || inner == Ty::Error;
+                        if !scalar_ok {
+                            self.err(args[0].span, format!("{} expects a scalar", name));
+                        }
                     }
                 }
                 match name {
+                    "to-i8" => Ty::Int(IntWidth::I8),
+                    "to-i16" => Ty::Int(IntWidth::I16),
+                    "to-i32" => Ty::Int(IntWidth::I32),
                     "to-i64" => Ty::Int(IntWidth::I64),
+                    "to-isize" => Ty::Int(IntWidth::Isize),
+                    "to-u8" => Ty::Int(IntWidth::U8),
+                    "to-u16" => Ty::Int(IntWidth::U16),
+                    "to-u32" => Ty::Int(IntWidth::U32),
                     "to-u64" => Ty::Int(IntWidth::U64),
                     "to-usize" => Ty::Int(IntWidth::Usize),
-                    "to-u8" => Ty::Int(IntWidth::U8),
                     "to-f64" => Ty::Float(FloatWidth::F64),
                     "to-f32" => Ty::Float(FloatWidth::F32),
-                    "to-i32" => Ty::Int(IntWidth::I32),
-                    _ => Ty::Int(IntWidth::U32),
+                    "to-char" => Ty::Char,
+                    _ => Ty::Bool,
                 }
             }
-            "&" | "|" | "^" | "<<" | ">>" => {
+            "&" | "|" | "^" => {
                 if args.len() != 2 {
                     self.err(call.span, format!("{} expects 2 arguments", name));
                     return Ty::Error;
@@ -3950,6 +5599,27 @@ impl Checker {
                     self.err(call.span, format!("{} requires integers, found {}", name, ty_display(&rt)));
                 }
                 t
+            }
+            "<<" | ">>" => {
+                if args.len() != 2 {
+                    self.err(call.span, format!("{} expects 2 arguments", name));
+                    return Ty::Error;
+                }
+                let lt = self.resolve(resolved[0].deref());
+                let rt = self.resolve(resolved[1].deref());
+                let lt = if lt.is_var() {
+                    self.unify(&lt, &Ty::i64());
+                    Ty::i64()
+                } else {
+                    lt
+                };
+                if !lt.is_int() && lt != Ty::Error {
+                    self.err(args[0].span, format!("{} requires an integer left operand, found {}", name, ty_display(&lt)));
+                }
+                if !rt.is_int() && rt != Ty::Error {
+                    self.err(args[1].span, format!("{} requires an integer shift count, found {}", name, ty_display(&rt)));
+                }
+                lt
             }
             "text-concat-many" => {
                 self.expect_arity(call, name, args, 1);
@@ -4390,6 +6060,164 @@ impl Checker {
                 self.expect_arity(call, name, args, 1);
                 if resolved.first().and_then(|t| container_inner(t, "Arena")).is_none() {
                     self.err(call.span, "arena-clear! expects an Arena");
+                }
+                Ty::Unit
+            }
+            "__token-new" | "current-token" => {
+                self.expect_arity(call, name, args, 0);
+                Ty::Named("Prelude.CancellationToken".into(), vec![])
+            }
+            "__token-cancel!" | "__token-cancelled?" => {
+                self.expect_arity(call, name, args, 1);
+                if let Some(t) = resolved.first() {
+                    let inner = t.deref().clone();
+                    if !matches!(&inner, Ty::Named(c, _) if c == "Prelude.CancellationToken") && inner != Ty::Error {
+                        self.err(call.span, format!("{} expects a CancellationToken", name));
+                    }
+                }
+                Ty::Bool
+            }
+            "task-token" => {
+                self.expect_arity(call, name, args, 1);
+                match resolved.first().map(|t| t.deref().clone()) {
+                    Some(Ty::Task(_)) | Some(Ty::Error) => {}
+                    Some(other) => self.err(call.span, format!("task-token expects a Task, found {}", ty_display(&other))),
+                    None => {}
+                }
+                Ty::Named("Prelude.CancellationToken".into(), vec![])
+            }
+            "task-cancel!" | "task-cancel" => {
+                self.expect_arity(call, name, args, 1);
+                match resolved.first().map(|t| t.deref().clone()) {
+                    Some(Ty::Task(_)) | Some(Ty::Error) => {}
+                    Some(other) => self.err(call.span, format!("{} expects a Task, found {}", name, ty_display(&other))),
+                    None => {}
+                }
+                Ty::Bool
+            }
+            "await-checked" => {
+                self.expect_arity(call, name, args, 1);
+                match resolved.first().map(|t| t.deref().clone()) {
+                    Some(Ty::Task(inner)) => Ty::Named(
+                        "Prelude.Outcome".into(),
+                        vec![(*inner).clone(), Ty::Named("Prelude.Cancelled".into(), vec![])],
+                    ),
+                    Some(Ty::Error) => Ty::Error,
+                    Some(other) => {
+                        self.err(call.span, format!("await-checked expects a Task, found {}", ty_display(&other)));
+                        Ty::Error
+                    }
+                    None => Ty::Error,
+                }
+            }
+            "Mutex" | "mutex-new" | "RwLock" | "rwlock-new" => {
+                self.expect_arity(call, name, args, 1);
+                let elem = resolved
+                    .first()
+                    .map(|t| t.deref().clone())
+                    .unwrap_or(Ty::Error);
+                if name == "Mutex" || name == "mutex-new" {
+                    Ty::Named("Prelude.Mutex".into(), vec![elem])
+                } else {
+                    Ty::Named("Prelude.RwLock".into(), vec![elem])
+                }
+            }
+            "mutex-lock" | "mutex-try-lock" | "mutex-with" => {
+                let need = if name == "mutex-with" { 2 } else { 1 };
+                self.expect_arity(call, name, args, need);
+                let elem = match resolved.first().and_then(|t| lock_type_elem(t, "Mutex")) {
+                    Some(e) => e,
+                    None => {
+                        self.err(call.span, format!("{} expects a Mutex or Arc<Mutex>", name));
+                        Ty::Error
+                    }
+                };
+                let guard = Ty::Named("Prelude.MutexGuard".into(), vec![elem.clone()]);
+                if name == "mutex-with" {
+                    self.check_scoped_lock_closure(name, &guard, &elem, args, &resolved, None)
+                } else if name == "mutex-try-lock" {
+                    Ty::Named("Prelude.Maybe".into(), vec![guard])
+                } else {
+                    guard
+                }
+            }
+            "rwlock-read-lock" | "rwlock-read-try-lock" | "rwlock-read-with"
+            | "rwlock-write-lock" | "rwlock-write-try-lock" | "rwlock-write-with" => {
+                let is_read = name.starts_with("rwlock-read");
+                let is_try = name.ends_with("try-lock");
+                let is_with = name.ends_with("-with");
+                let need = if is_with { 2 } else { 1 };
+                self.expect_arity(call, name, args, need);
+                let elem = match resolved.first().and_then(|t| lock_type_elem(t, "RwLock")) {
+                    Some(e) => e,
+                    None => {
+                        self.err(call.span, format!("{} expects an RwLock or Arc<RwLock>", name));
+                        Ty::Error
+                    }
+                };
+                let gname = if is_read { "Prelude.RwLockReadGuard" } else { "Prelude.RwLockWriteGuard" };
+                let guard = Ty::Named(gname.into(), vec![elem.clone()]);
+                if is_with {
+                    let mode = if is_read { Some(Mode::View) } else { Some(Mode::Edit) };
+                    self.check_scoped_lock_closure(name, &guard, &elem, args, &resolved, mode)
+                } else if is_try {
+                    Ty::Named("Prelude.Maybe".into(), vec![guard])
+                } else {
+                    guard
+                }
+            }
+            "mutex-guard-get" | "mutex-guard-set!" | "rwlock-read-guard-get"
+            | "rwlock-write-guard-get" | "rwlock-write-guard-set!" => {
+                let is_set = name.ends_with("-set!");
+                self.expect_arity(call, name, args, if is_set { 2 } else { 1 });
+                let (gshort, read_only) = if name.starts_with("mutex") {
+                    ("MutexGuard", false)
+                } else if name.starts_with("rwlock-read") {
+                    ("RwLockReadGuard", true)
+                } else {
+                    ("RwLockWriteGuard", false)
+                };
+                let elem = match resolved.first().and_then(|t| container_inner(t, gshort)) {
+                    Some(e) => e,
+                    None => {
+                        self.err(call.span, format!("{} expects a {}", name, gshort));
+                        Ty::Error
+                    }
+                };
+                if is_set {
+                    if read_only {
+                        self.err(call.span, "rwlock-read-guard-get is read-only; use rwlock-write-guard-set! on a write guard");
+                    }
+                    if let Some(vt) = resolved.get(1) {
+                        if !self.coerce(&args[1], vt.clone(), elem.clone()) {
+                            self.err(args[1].span, "guard set value does not match guarded type");
+                        }
+                    }
+                    Ty::Unit
+                } else if self.ty_is_copy(&elem) {
+                    elem
+                } else {
+                    Ty::View(Box::new(elem))
+                }
+            }
+            "guard-release!" => {
+                self.expect_arity(call, name, args, 1);
+                if let Some(t) = resolved.first() {
+                    let inner = t.deref().clone();
+                    let ok = matches!(&inner, Ty::Named(c, _) if matches!(c.as_str(), "Prelude.MutexGuard" | "Prelude.RwLockReadGuard" | "Prelude.RwLockWriteGuard"));
+                    if !ok && inner != Ty::Error {
+                        self.err(call.span, "guard-release! expects a lock guard");
+                    }
+                }
+                if let Some(a0) = args.first() {
+                    if let ExprKind::Var(vname) = &a0.kind {
+                        if let Some(b) = self.lookup_local(vname) {
+                            let t = self.resolve(&b.ty);
+                            if contains_lock_guard(&t) {
+                                self.released_guards.insert(b.decl_id);
+                            }
+                        }
+                    }
                 }
                 Ty::Unit
             }
@@ -4930,7 +6758,11 @@ impl Checker {
                 }
             }
             Pattern::Ctor(name, subpats, span) => {
-                let ci = match self.prog.constructors.get(name).cloned() {
+                let eb = match &ty {
+                    Ty::Named(c, _) => Some(c.clone()),
+                    _ => None,
+                };
+                let ci = match self.resolve_constructor_expected(name, eb.as_deref(), *span) {
                     Some(c) => c,
                     None => {
                         self.err(*span, format!("unknown constructor '{}' in pattern", name));
@@ -4940,6 +6772,12 @@ impl Checker {
                         return;
                     }
                 };
+                if !self.check_ctor_visibility(&ci, *span) {
+                    for sp in subpats {
+                        self.check_pattern(sp, Ty::Error, bindings);
+                    }
+                    return;
+                }
                 let bp = self.prog.blueprints.get(&ci.bp_canon).cloned().unwrap();
                 let map: HashMap<String, Ty> = bp
                     .type_params
@@ -4998,9 +6836,53 @@ impl Checker {
             }
         }
         let total: Vec<&Pattern> = rows.iter().filter(|(_, g)| !g).map(|(p, _)| *p).collect();
+        if let Ty::Named(canon, _) = &ty {
+            if let Some(bp) = self.prog.blueprints.get(canon).cloned() {
+                if bp.set != self.current_set_name() {
+                    if let BlueprintKindInfo::Choice(cases) = &bp.kind {
+                        if cases.iter().any(|c| c.is_private) {
+                            let has_catch_all = total
+                                .iter()
+                                .any(|p| matches!(p, Pattern::Wild(_) | Pattern::Var(_, _)));
+                            if !has_catch_all {
+                                self.err(
+                                    expr.span,
+                                    format!(
+                                        "non-exhaustive match on {}: private cases of blueprint '{}' require a catch-all '_' arm outside set '{}'",
+                                        ty_display(&ty),
+                                        bp.short,
+                                        bp.set
+                                    ),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if !self.exhaustive_ty(&ty, &total) {
             self.err(expr.span, format!("non-exhaustive match on {}", ty_display(&ty)));
         }
+    }
+
+    fn ctor_name_matches_bp(&mut self, pname: &str, bp_canon: &str, case: &str) -> bool {
+        if pname == case {
+            return true;
+        }
+        if let Some((qual, ctor)) = pname.split_once("::") {
+            if ctor == case {
+                if let Some(c) = self.lookup_blueprint(qual) {
+                    return c == bp_canon;
+                }
+            }
+            return false;
+        }
+        self.prog
+            .blueprints
+            .get(bp_canon)
+            .map(|b| b.short == pname)
+            .unwrap_or(false)
     }
 
     fn exhaustive_ty(&mut self, ty: &Ty, pats: &[&Pattern]) -> bool {
@@ -5049,7 +6931,7 @@ impl Checker {
                                     let mut rows: Vec<Vec<&Pattern>> = Vec::new();
                                     for p in &pats {
                                         match p {
-                                            Pattern::Ctor(n, subs, _) if n == &c.name => {
+                                            Pattern::Ctor(n, subs, _) if self.ctor_name_matches_bp(n, canon, &c.name) => {
                                                 if cty.is_empty() {
                                                     rows.push(vec![]);
                                                 } else {
@@ -5149,7 +7031,7 @@ impl Checker {
                             let mut expanded: Vec<Vec<&Pattern>> = Vec::new();
                             for r in rows {
                                 if let Some(Pattern::Ctor(n, subs, _)) = r.first() {
-                                    if n == &c.name {
+                                    if self.ctor_name_matches_bp(n, canon, &c.name) {
                                         let mut nr = subs.iter().collect::<Vec<_>>();
                                         nr.extend_from_slice(&r[1..]);
                                         expanded.push(nr);
@@ -5214,6 +7096,187 @@ fn int_fits(v: i128, w: IntWidth) -> bool {
     }
 }
 
+fn contract_name_short(ci: &ContractInfo) -> String {
+    ci.short.clone()
+}
+
+fn lock_type_elem(ty: &Ty, lock_short: &str) -> Option<Ty> {
+    if let Some(e) = container_inner(ty, lock_short) {
+        return Some(e);
+    }
+    if let Some(arc_inner) = container_inner(ty, "Arc") {
+        if let Some(e) = container_inner(&arc_inner, lock_short) {
+            return Some(e);
+        }
+    }
+    None
+}
+
+pub(crate) fn contains_lock_guard(ty: &Ty) -> bool {
+    match ty {
+        Ty::Named(c, args) => {
+            if matches!(
+                c.as_str(),
+                "Prelude.MutexGuard" | "Prelude.RwLockReadGuard" | "Prelude.RwLockWriteGuard"
+            ) {
+                return true;
+            }
+            args.iter().any(contains_lock_guard)
+        }
+        Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => contains_lock_guard(t),
+        Ty::Any(_, args) => args.iter().any(contains_lock_guard),
+        Ty::Cane(ps, r) => ps.iter().any(|(_, t)| contains_lock_guard(t)) || contains_lock_guard(r),
+        Ty::Assoc { self_ty, .. } => contains_lock_guard(self_ty),
+        _ => false,
+    }
+}
+
+fn impl_owner_set(prog: &ProgramInfo, ty: &Ty) -> String {
+    match ty {
+        Ty::Named(canon, _) => {
+            if let Some(bp) = prog.blueprints.get(canon) {
+                bp.set.clone()
+            } else if canon.starts_with("Prelude.") {
+                "Prelude".to_string()
+            } else {
+                "Prelude".to_string()
+            }
+        }
+        Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => impl_owner_set(prog, t),
+        Ty::Unit
+        | Ty::Bool
+        | Ty::Char
+        | Ty::Int(_)
+        | Ty::Float(_)
+        | Ty::Text
+        | Ty::Bytes
+        | Ty::Never
+        | Ty::Error
+        | Ty::Var(_)
+        | Ty::Gen(_)
+        | Ty::Assoc { .. }
+        | Ty::Cane(_, _)
+        | Ty::Any(_, _)
+        | Ty::ArrayLen(_) => "Prelude".to_string(),
+    }
+}
+
+fn rewrite_assoc_any(ty: &Ty, contract_canon: &str, assoc: &HashMap<String, Ty>) -> Ty {
+    match ty {
+        Ty::Assoc { contract, self_ty, name } => {
+            let st = rewrite_assoc_any(self_ty, contract_canon, assoc);
+            if contract == contract_canon {
+                if let Some(b) = assoc.get(name) {
+                    return b.clone();
+                }
+            }
+            Ty::Assoc { contract: contract.clone(), self_ty: Box::new(st), name: name.clone() }
+        }
+        Ty::Named(n, args) => Ty::Named(n.clone(), args.iter().map(|a| rewrite_assoc_any(a, contract_canon, assoc)).collect()),
+        Ty::View(t) => Ty::View(Box::new(rewrite_assoc_any(t, contract_canon, assoc))),
+        Ty::Edit(t) => Ty::Edit(Box::new(rewrite_assoc_any(t, contract_canon, assoc))),
+        Ty::Task(t) => Ty::Task(Box::new(rewrite_assoc_any(t, contract_canon, assoc))),
+        Ty::Range(t) => Ty::Range(Box::new(rewrite_assoc_any(t, contract_canon, assoc))),
+        Ty::Any(c, args) => Ty::Any(c.clone(), args.iter().map(|a| rewrite_assoc_any(a, contract_canon, assoc)).collect()),
+        Ty::Cane(ps, r) => Ty::Cane(
+            ps.iter().map(|(m, t)| (*m, rewrite_assoc_any(t, contract_canon, assoc))).collect(),
+            Box::new(rewrite_assoc_any(r, contract_canon, assoc)),
+        ),
+        _ => ty.clone(),
+    }
+}
+
+fn rewrite_assoc_for_impl(ty: &Ty, impl_ty: &Ty, contract_canon: &str, assoc: &HashMap<String, Ty>) -> Ty {
+    match ty {
+        Ty::Assoc { contract, self_ty, name } => {
+            let st = rewrite_assoc_for_impl(self_ty, impl_ty, contract_canon, assoc);
+            if contract == contract_canon && &st == impl_ty {
+                if let Some(b) = assoc.get(name) {
+                    return b.clone();
+                }
+            }
+            Ty::Assoc { contract: contract.clone(), self_ty: Box::new(st), name: name.clone() }
+        }
+        Ty::Named(n, args) => Ty::Named(
+            n.clone(),
+            args.iter().map(|a| rewrite_assoc_for_impl(a, impl_ty, contract_canon, assoc)).collect(),
+        ),
+        Ty::View(t) => Ty::View(Box::new(rewrite_assoc_for_impl(t, impl_ty, contract_canon, assoc))),
+        Ty::Edit(t) => Ty::Edit(Box::new(rewrite_assoc_for_impl(t, impl_ty, contract_canon, assoc))),
+        Ty::Task(t) => Ty::Task(Box::new(rewrite_assoc_for_impl(t, impl_ty, contract_canon, assoc))),
+        Ty::Range(t) => Ty::Range(Box::new(rewrite_assoc_for_impl(t, impl_ty, contract_canon, assoc))),
+        Ty::Any(c, args) => Ty::Any(
+            c.clone(),
+            args.iter().map(|a| rewrite_assoc_for_impl(a, impl_ty, contract_canon, assoc)).collect(),
+        ),
+        Ty::Cane(ps, r) => Ty::Cane(
+            ps.iter().map(|(m, t)| (*m, rewrite_assoc_for_impl(t, impl_ty, contract_canon, assoc))).collect(),
+            Box::new(rewrite_assoc_for_impl(r, impl_ty, contract_canon, assoc)),
+        ),
+        _ => ty.clone(),
+    }
+}
+
+fn impl_heads_overlap(ty_a: &Ty, args_a: &[Ty], ty_b: &Ty, args_b: &[Ty]) -> bool {
+    if !patterns_overlap(ty_a, ty_b) {
+        return false;
+    }
+    if !args_a.is_empty() && !args_b.is_empty() {
+        if args_a.len() != args_b.len() {
+            return true;
+        }
+        return args_a.iter().zip(args_b.iter()).all(|(a, b)| patterns_overlap(a, b));
+    }
+    true
+}
+
+fn patterns_overlap(a: &Ty, b: &Ty) -> bool {
+    fn unify(a: &Ty, b: &Ty, lm: &mut HashMap<String, Ty>, rm: &mut HashMap<String, Ty>, depth: usize) -> bool {
+        if depth > 64 {
+            return true;
+        }
+        if let Ty::Gen(n) = a {
+            if let Some(prev) = lm.get(n).cloned() {
+                return unify(&prev, b, lm, rm, depth + 1);
+            }
+            lm.insert(n.clone(), b.clone());
+            return true;
+        }
+        if let Ty::Gen(n) = b {
+            if let Some(prev) = rm.get(n).cloned() {
+                return unify(a, &prev, lm, rm, depth + 1);
+            }
+            rm.insert(n.clone(), a.clone());
+            return true;
+        }
+        match (a, b) {
+            (Ty::View(x), Ty::View(y)) | (Ty::Edit(x), Ty::Edit(y)) => unify(x, y, lm, rm, depth + 1),
+            (Ty::Task(x), Ty::Task(y)) => unify(x, y, lm, rm, depth + 1),
+            (Ty::Range(x), Ty::Range(y)) => unify(x, y, lm, rm, depth + 1),
+            (Ty::Named(n1, a1), Ty::Named(n2, a2)) => {
+                n1 == n2 && a1.len() == a2.len() && a1.iter().zip(a2.iter()).all(|(x, y)| unify(x, y, lm, rm, depth + 1))
+            }
+            (Ty::Any(c1, a1), Ty::Any(c2, a2)) => {
+                c1 == c2 && a1.len() == a2.len() && a1.iter().zip(a2.iter()).all(|(x, y)| unify(x, y, lm, rm, depth + 1))
+            }
+            (Ty::Assoc { contract: c1, self_ty: s1, name: n1 }, Ty::Assoc { contract: c2, self_ty: s2, name: n2 }) => {
+                c1 == c2 && n1 == n2 && unify(s1, s2, lm, rm, depth + 1)
+            }
+            (Ty::Cane(p1, r1), Ty::Cane(p2, r2)) => {
+                p1.len() == p2.len()
+                    && p1.iter().zip(p2.iter()).all(|((m1, t1), (m2, t2))| m1 == m2 && unify(t1, t2, lm, rm, depth + 1))
+                    && unify(r1, r2, lm, rm, depth + 1)
+            }
+            (Ty::Var(_), _) | (_, Ty::Var(_)) => false,
+            (Ty::Error, _) | (_, Ty::Error) => false,
+            _ => a == b,
+        }
+    }
+    let mut lm = HashMap::new();
+    let mut rm = HashMap::new();
+    unify(a, b, &mut lm, &mut rm, 0)
+}
+
 fn collect_impl_gens(te: &TypeExpr, out: &mut HashMap<String, Ty>) {
     match te {
         TypeExpr::Named(n, args) => {
@@ -5240,12 +7303,15 @@ fn collect_impl_gens(te: &TypeExpr, out: &mut HashMap<String, Ty>) {
             }
             collect_impl_gens(r, out);
         }
-        TypeExpr::Any(_, args) => {
+        TypeExpr::Any(_, args, assoc) => {
             for a in args {
                 collect_impl_gens(a, out);
             }
+            for (_, t, _) in assoc {
+                collect_impl_gens(t, out);
+            }
         }
-        TypeExpr::Infer => {}
+        TypeExpr::Projection(_, _) | TypeExpr::Infer => {}
     }
 }
 

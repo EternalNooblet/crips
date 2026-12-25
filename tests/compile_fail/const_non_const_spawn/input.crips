@@ -1,0 +1,3 @@
+(set CompileFail
+  (static x Int
+    (await (spawn (cane () -> Int 1)))))

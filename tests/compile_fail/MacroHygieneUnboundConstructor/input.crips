@@ -1,0 +1,9 @@
+(set MacroHygieneUnboundCtorInput
+  (use MacroHygieneUnboundCtorDefs)
+
+  (blueprint MissingCtor
+    (value Int))
+
+  (cane main () -> Int
+    (match (uses-missing-ctor 1)
+      ((MissingCtor v) v))))

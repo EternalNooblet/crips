@@ -1,0 +1,53 @@
+(set ConformanceVisibility
+  (use VisibilityA (SecretBox SecretChoice make-secret read-secret classify ChoiceA list-same))
+  (use VisibilityA as VA)
+  (use VisibilityB as VB)
+
+  (blueprint ChoiceC
+    (case Same (s Text)))
+
+  (cane read-shown ((b (view SecretBox))) -> Int
+    (get b shown))
+
+  (cane public-case-payload ((flag (view Bool))) -> Int
+    (let c (if flag (VA.SecretChoice::Public 4) (VA.SecretChoice::Public 5)))
+    (match c
+      ((VA.SecretChoice::Public v) v)
+      (_ 0)))
+
+  (cane make-public-through-helper ((v Int)) -> SecretChoice
+    (VA.SecretChoice::Public v))
+
+  (test "public field access and public helper methods"
+    (let b (make-secret 3 4))
+    (assert (== (read-shown b) 3))
+    (assert (== (read-secret b) 7)))
+
+  (test "choice with private case matched outside with catch-all"
+    (let pub (make-public-through-helper 11))
+    (let other (make-public-through-helper 4))
+    (assert (== (classify other) "pub 4"))
+    (assert (== (public-case-payload true) 4))
+    (assert (== (classify pub) "pub 11"))
+    (match pub
+      ((VA.SecretChoice::Public v) (assert (== v 11)))
+      (_ (assert false))))
+
+  (test "same blueprint name in two sets resolves by namespace"
+    (let a (VA.Dup 10 "a"))
+    (let b (VB.Dup 20 "b"))
+    (assert (== (get a value) 10))
+    (assert (== (get b value) 20))
+    (assert (== (get (VA.dup-a) tag) "a"))
+    (assert (== (get (VB.dup-b) tag) "b")))
+
+  (test "same case name disambiguated by expected type and qualification"
+    (let ints (ChoiceA::Same 5))
+    (match ints
+      ((ChoiceA::Same n) (assert (== n 5))))
+    (let from-a ChoiceA (Same 7))
+    (assert (== (match from-a ((ChoiceA::Same n) n)) 7))
+    (let text ChoiceC (ChoiceC::Same "hi"))
+    (assert (== (match text ((ChoiceC::Same s) s)) "hi"))
+    (let inferred ChoiceA (list-same 9))
+    (assert (== (match inferred ((Same n) n)) 9))))

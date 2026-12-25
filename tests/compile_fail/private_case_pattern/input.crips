@@ -1,0 +1,7 @@
+(set CompileFail
+  (use PrivacyHelper (SecretChoice make-choice))
+  (cane main () -> Int
+    (let c (make-choice 1))
+    (match c
+      ((Hidden v) v)
+      (_ 0))))

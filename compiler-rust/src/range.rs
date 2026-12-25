@@ -1706,9 +1706,10 @@ impl<'a> Analyzer<'a> {
                 }
                 type_iv(&ty)
             }
-            "to-i64" | "to-u64" | "to-usize" | "to-u8" | "to-i32" | "to-u32" | "to-f64" | "to-f32" => {
+            "to-i8" | "to-i16" | "to-i32" | "to-i64" | "to-isize" | "to-u8" | "to-u16" | "to-u32"
+            | "to-u64" | "to-usize" | "to-f64" | "to-f32" | "to-char" | "to-bool" => {
                 let a = arg_ivs.get(0).cloned().flatten()?;
-                if name.starts_with("to-f") {
+                if name.starts_with("to-f") || name == "to-char" || name == "to-bool" {
                     return None;
                 }
                 let tb = type_iv(&ty)?;
@@ -1753,8 +1754,9 @@ fn summary_call_iv(
 fn is_builtin_name_range(n: &str) -> bool {
     matches!(
         n,
-        "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "min" | "max" | "abs" | "len" | "at"
-            | "to-i64" | "to-u64" | "to-usize" | "to-u8" | "to-i32" | "to-u32" | "to-f64" | "to-f32"
+        "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | "min" | "max" | "abs" | "len" | "at"
+            | "to-i8" | "to-i16" | "to-i32" | "to-i64" | "to-isize" | "to-u8" | "to-u16" | "to-u32"
+            | "to-u64" | "to-usize" | "to-f64" | "to-f32" | "to-char" | "to-bool"
             | "bytes-zero" | "bytes-filled"
     )
 }

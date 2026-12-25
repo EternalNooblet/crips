@@ -1,0 +1,13 @@
+(set CompileFail
+  (contract Alpha
+    (cane clash ((self (view Self))) -> Text))
+  (contract Beta
+    (cane clash ((self (view Self))) -> Text))
+  (blueprint Both (v Int))
+  (implement Alpha Both
+    (cane clash ((self (view Both))) -> Text "a"))
+  (implement Beta Both
+    (cane clash ((self (view Both))) -> Text "b"))
+  (cane main () -> Text
+    (let b (Both 1))
+    (clash b)))

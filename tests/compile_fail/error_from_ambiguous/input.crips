@@ -1,0 +1,9 @@
+(set CompileFail
+  (blueprint ErrA (m Text))
+  (blueprint ErrB (m Text))
+  (implement (Error-From ErrB) ErrA
+    (cane error-from ((self (take ErrA))) -> ErrB
+      (ErrB (get self m))))
+  (implement (Error-From ErrB) ErrA
+    (cane error-from ((self (take ErrA))) -> ErrB
+      (ErrB (get self m)))))

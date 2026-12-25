@@ -1,7 +1,7 @@
 //! Type representation, definitions and substitution helpers.
 
 use crate::ast::{BlueprintKind, CaneDef, Expr, Mode, Pattern, TypeExpr};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn is_simd_canon(c: &str) -> bool {
     matches!(
@@ -135,6 +135,8 @@ pub enum Ty {
     Var(u32),
     Gen(String),
     Named(String, Vec<Ty>),
+    /// Contract associated type projection: `<Self-or-param>::Name` for contract.
+    Assoc { contract: String, self_ty: Box<Ty>, name: String },
     View(Box<Ty>),
     Edit(Box<Ty>),
     Cane(Vec<(Mode, Ty)>, Box<Ty>),
@@ -188,6 +190,7 @@ impl Ty {
             | Ty::Any(_, _)
             | Ty::Range(_)
             | Ty::ArrayLen(_) => true,
+            Ty::Assoc { .. } => false,
             Ty::Named(c, _) if c == "Prelude.RawPtr" || is_simd_canon(c) => true,
             _ => false,
         }
@@ -221,6 +224,11 @@ pub fn subst_ty(ty: &Ty, map: &HashMap<String, Ty>) -> Ty {
         Ty::Named(n, args) => {
             Ty::Named(n.clone(), args.iter().map(|a| subst_ty(a, map)).collect())
         }
+        Ty::Assoc { contract, self_ty, name } => Ty::Assoc {
+            contract: contract.clone(),
+            self_ty: Box::new(subst_ty(self_ty, map)),
+            name: name.clone(),
+        },
         Ty::View(t) => Ty::View(Box::new(subst_ty(t, map))),
         Ty::Edit(t) => Ty::Edit(Box::new(subst_ty(t, map))),
         Ty::Cane(ps, r) => Ty::Cane(
@@ -246,6 +254,7 @@ pub fn free_gens(ty: &Ty, out: &mut Vec<String>) {
                 free_gens(a, out);
             }
         }
+        Ty::Assoc { self_ty, .. } => free_gens(self_ty, out),
         Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => free_gens(t, out),
         Ty::Cane(ps, r) => {
             for (_, t) in ps {
@@ -287,6 +296,9 @@ pub fn ty_display(ty: &Ty) -> String {
                     args.iter().map(ty_display).collect::<Vec<_>>().join(" ")
                 )
             }
+        }
+        Ty::Assoc { contract: _, self_ty, name } => {
+            format!("{}::{}", ty_display(self_ty), name)
         }
         Ty::View(t) => format!("(view {})", ty_display(t)),
         Ty::Edit(t) => format!("(edit {})", ty_display(t)),
@@ -384,6 +396,8 @@ pub struct CaneInfo {
 pub struct FieldInfo {
     pub name: String,
     pub ty: Ty,
+    pub span: crate::sexpr::Span,
+    pub is_private: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -391,6 +405,8 @@ pub struct CaseInfo {
     pub name: String,
     pub fields: Vec<FieldInfo>,
     pub tag: usize,
+    pub span: crate::sexpr::Span,
+    pub is_private: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -408,6 +424,7 @@ pub struct BlueprintInfo {
     pub defaults: Vec<Option<Ty>>,
     pub kind: BlueprintKindInfo,
     pub is_copy: bool,
+    pub span: crate::sexpr::Span,
 }
 
 impl BlueprintInfo {
@@ -440,7 +457,9 @@ pub struct ContractInfo {
     pub short: String,
     pub set: String,
     pub type_params: Vec<String>,
+    pub associated: Vec<String>,
     pub methods: Vec<ContractMethodInfo>,
+    pub span: crate::sexpr::Span,
 }
 
 impl ContractInfo {
@@ -461,11 +480,15 @@ pub struct ImplInfo {
     pub key: String,
     pub contract: String,
     pub contract_canon: String,
+    pub contract_args: Vec<Ty>,
     pub ty: Ty,
     pub type_params: Vec<String>,
     pub wheres: Vec<BoundInfo>,
+    pub associated: HashMap<String, Ty>,
     pub methods: HashMap<String, ImplMethod>,
     pub set: String,
+    pub span: crate::sexpr::Span,
+    pub is_unsafe: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -516,8 +539,86 @@ pub struct RegionScheme {
     pub view_deps: Vec<usize>,
 }
 
-/// Marker checks for cross-task transfer.
+/// Marker classification for cross-task movement, bound- and impl-aware.
 pub fn is_transfer(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: &[ImplInfo]) -> bool {
+    is_transfer_ctx(ty, blueprints, impls, &[])
+}
+
+pub fn is_transfer_ctx(
+    ty: &Ty,
+    blueprints: &HashMap<String, BlueprintInfo>,
+    impls: &[ImplInfo],
+    wheres: &[BoundInfo],
+) -> bool {
+    let mut visiting = HashSet::new();
+    is_transfer_rec(ty, blueprints, impls, wheres, &mut visiting)
+}
+
+fn bound_has(wheres: &[BoundInfo], marker: &str, g: &str) -> bool {
+    wheres.iter().any(|b| {
+        let short = b.contract.rsplit('.').next().unwrap_or(&b.contract);
+        (short == marker || b.contract == marker)
+            && b.args.iter().any(|a| matches!(a, Ty::Gen(x) if x == g))
+    })
+}
+
+fn explicit_marker_impl(ty: &Ty, impls: &[ImplInfo], marker: &str) -> bool {
+    impls.iter().any(|i| {
+        let short = i.contract.rsplit('.').next().unwrap_or(&i.contract);
+        (short == marker || i.contract_canon.ends_with(&format!(".{}", marker)))
+            && match_impl_ty_public(&i.ty, ty)
+    })
+}
+
+/// Structural head match used for marker impls without importing checker internals.
+fn match_impl_ty_public(pattern: &Ty, concrete: &Ty) -> bool {
+    match pattern {
+        Ty::Gen(_) => true,
+        Ty::Named(a, pa) => match concrete {
+            Ty::Named(b, ca) if a == b && pa.len() == ca.len() => {
+                pa.iter().zip(ca.iter()).all(|(p, c)| match_impl_ty_public(p, c))
+            }
+            _ => false,
+        },
+        Ty::View(t) => match concrete {
+            Ty::View(c) => match_impl_ty_public(t, c),
+            _ => false,
+        },
+        Ty::Edit(t) => match concrete {
+            Ty::Edit(c) => match_impl_ty_public(t, c),
+            _ => false,
+        },
+        Ty::Task(t) => match concrete {
+            Ty::Task(c) => match_impl_ty_public(t, c),
+            _ => false,
+        },
+        Ty::Range(t) => match concrete {
+            Ty::Range(c) => match_impl_ty_public(t, c),
+            _ => false,
+        },
+        Ty::Any(c, pa) => match concrete {
+            Ty::Any(d, ca) if c == d && pa.len() == ca.len() => {
+                pa.iter().zip(ca.iter()).all(|(p, c)| match_impl_ty_public(p, c))
+            }
+            _ => false,
+        },
+        Ty::Assoc { contract: c1, self_ty: s1, name: n1 } => match concrete {
+            Ty::Assoc { contract: c2, self_ty: s2, name: n2 } => {
+                c1 == c2 && n1 == n2 && match_impl_ty_public(s1, s2)
+            }
+            _ => false,
+        },
+        _ => pattern == concrete,
+    }
+}
+
+fn is_transfer_rec(
+    ty: &Ty,
+    blueprints: &HashMap<String, BlueprintInfo>,
+    impls: &[ImplInfo],
+    wheres: &[BoundInfo],
+    visiting: &mut HashSet<String>,
+) -> bool {
     match ty {
         Ty::Unit
         | Ty::Bool
@@ -527,43 +628,114 @@ pub fn is_transfer(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: 
         | Ty::Text
         | Ty::Bytes
         | Ty::Never
-        | Ty::Range(_) => true,
-        Ty::View(t) => is_share(t, blueprints, impls),
-        Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Error | Ty::Var(_) | Ty::Gen(_) => false,
-        Ty::Task(t) => is_transfer(t, blueprints, impls),
-        Ty::ArrayLen(_) => true,
+        | Ty::Range(_)
+        | Ty::ArrayLen(_) => true,
+        Ty::View(t) => is_share_rec(t, blueprints, impls, wheres, visiting),
+        Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Error | Ty::Var(_) | Ty::Assoc { .. } => false,
+        Ty::Gen(g) => bound_has(wheres, "Transfer", g),
+        Ty::Task(t) => is_transfer_rec(t, blueprints, impls, wheres, visiting),
         Ty::Named(canon, args) => {
+            if explicit_marker_impl(ty, impls, "Transfer") {
+                return true;
+            }
             let short = canon.rsplit('.').next().unwrap_or(canon);
             match short {
-                "Rc" | "Weak" | "RefCell" | "Cell" | "RawPtr" => false,
-                "Array" => args.first().map(|a| is_transfer(a, blueprints, impls)).unwrap_or(false),
-                "Arc" => args.iter().all(|a| is_transfer(a, blueprints, impls) && is_share(a, blueprints, impls)),
-                "Mutex" | "RwLock" => args.iter().all(|a| is_transfer(a, blueprints, impls)),
-                "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => true,
+                "Rc" | "Weak" | "RefCell" | "Cell" | "RawPtr" | "Any" | "Cane" | "MutexGuard"
+                | "RwLockReadGuard" | "RwLockWriteGuard" => false,
+                "CancellationToken" => true,
+                "Array" => args
+                    .first()
+                    .map(|a| is_transfer_rec(a, blueprints, impls, wheres, visiting))
+                    .unwrap_or(false),
+                "Box" | "List" | "Deque" | "Arena" | "Set" => args
+                    .iter()
+                    .filter(|a| !matches!(a, Ty::ArrayLen(_)))
+                    .all(|a| is_transfer_rec(a, blueprints, impls, wheres, visiting)),
+                "Map" => args
+                    .iter()
+                    .all(|a| is_transfer_rec(a, blueprints, impls, wheres, visiting)),
+                "Arc" => args.iter().all(|a| {
+                    is_transfer_rec(a, blueprints, impls, wheres, visiting)
+                        && is_share_rec(a, blueprints, impls, wheres, visiting)
+                }),
+                "Mutex" | "RwLock" => args
+                    .iter()
+                    .all(|a| is_transfer_rec(a, blueprints, impls, wheres, visiting)),
+                s if is_simd_short(s) => true,
                 _ => {
-                    if impls.iter().any(|i| i.contract == "Transfer" && i.ty == *ty) {
+                    if !visiting.insert(canon.clone()) {
                         return true;
                     }
-                    match blueprints.get(canon) {
-                        Some(bp) => match &bp.kind {
-                            BlueprintKindInfo::Record(fs) => {
-                                fs.iter().all(|f| is_transfer(&subst_blueprint_ty(bp, &f.ty), blueprints, impls))
+                    let r = match blueprints.get(canon) {
+                        Some(bp) => {
+                            let mut map = HashMap::new();
+                            for (i, p) in bp.type_params.iter().enumerate() {
+                                map.insert(
+                                    p.clone(),
+                                    args.get(i).cloned().unwrap_or_else(|| Ty::Gen(p.clone())),
+                                );
                             }
-                            BlueprintKindInfo::Choice(cs) => cs.iter().all(|c| {
-                                c.fields
-                                    .iter()
-                                    .all(|f| is_transfer(&subst_blueprint_ty(bp, &f.ty), blueprints, impls))
-                            }),
-                        },
+                            match &bp.kind {
+                                BlueprintKindInfo::Record(fs) => fs.iter().all(|f| {
+                                    is_transfer_rec(&subst_ty(&f.ty, &map), blueprints, impls, wheres, visiting)
+                                }),
+                                BlueprintKindInfo::Choice(cs) => cs.iter().all(|c| {
+                                    c.fields.iter().all(|f| {
+                                        is_transfer_rec(&subst_ty(&f.ty, &map), blueprints, impls, wheres, visiting)
+                                    })
+                                }),
+                            }
+                        }
                         None => false,
-                    }
+                    };
+                    visiting.remove(canon);
+                    r
                 }
             }
         }
     }
 }
 
+fn is_simd_short(short: &str) -> bool {
+    matches!(
+        short,
+        "F32x4"
+            | "F64x2"
+            | "I32x4"
+            | "I64x2"
+            | "U8x16"
+            | "F32x8"
+            | "F64x4"
+            | "I32x8"
+            | "I64x4"
+            | "U8x32"
+            | "Vec4f"
+            | "Vec2d"
+            | "Vec4i"
+    )
+}
+
 pub fn is_share(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: &[ImplInfo]) -> bool {
+    is_share_ctx(ty, blueprints, impls, &[])
+}
+
+pub fn is_share_ctx(
+    ty: &Ty,
+    blueprints: &HashMap<String, BlueprintInfo>,
+    impls: &[ImplInfo],
+    wheres: &[BoundInfo],
+) -> bool {
+    let mut visiting = HashSet::new();
+    is_share_rec(ty, blueprints, impls, wheres, &mut visiting)
+}
+
+fn is_share_rec(
+    ty: &Ty,
+    blueprints: &HashMap<String, BlueprintInfo>,
+    impls: &[ImplInfo],
+    wheres: &[BoundInfo],
+    visiting: &mut HashSet<String>,
+) -> bool {
     match ty {
         Ty::Unit
         | Ty::Bool
@@ -574,35 +746,101 @@ pub fn is_share(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: &[I
         | Ty::Bytes
         | Ty::Never
         | Ty::Range(_) => true,
-        Ty::View(t) => is_share(t, blueprints, impls),
-        Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Error | Ty::Var(_) | Ty::Gen(_) => false,
+        Ty::View(t) => is_share_rec(t, blueprints, impls, wheres, visiting),
+        Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Error | Ty::Var(_) | Ty::Assoc { .. } => false,
+        Ty::Gen(g) => bound_has(wheres, "Share", g),
         Ty::Task(_) | Ty::ArrayLen(_) => false,
         Ty::Named(canon, args) => {
+            if explicit_marker_impl(ty, impls, "Share") {
+                return true;
+            }
             let short = canon.rsplit('.').next().unwrap_or(canon);
             match short {
-                "Arc" => args.iter().all(|a| is_transfer(a, blueprints, impls) && is_share(a, blueprints, impls)),
-                "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => true,
-                "Rc" | "List" | "Box" | "Map" | "Set" | "Array" | "Deque" | "Mutex" | "RwLock" | "Cell" | "RefCell" | "RawPtr" => false,
+                "Arc" => args.iter().all(|a| {
+                    is_transfer_rec(a, blueprints, impls, wheres, visiting)
+                        && is_share_rec(a, blueprints, impls, wheres, visiting)
+                }),
+                "Mutex" | "RwLock" => args
+                    .iter()
+                    .all(|a| is_transfer_rec(a, blueprints, impls, wheres, visiting)),
+                "CancellationToken" => true,
+                s if is_simd_short(s) => true,
+                "Rc" | "Weak" | "Box" | "List" | "Map" | "Set" | "Array" | "Deque" | "Arena"
+                | "Cell" | "RefCell" | "RawPtr" | "MutexGuard" | "RwLockReadGuard"
+                | "RwLockWriteGuard" => false,
                 _ => {
-                    if impls.iter().any(|i| i.contract == "Share" && i.ty == *ty) {
+                    if !visiting.insert(canon.clone()) {
                         return true;
                     }
-                    match blueprints.get(canon) {
-                        Some(bp) => match &bp.kind {
-                            BlueprintKindInfo::Record(fs) => {
-                                fs.iter().all(|f| is_share(&subst_blueprint_ty(bp, &f.ty), blueprints, impls))
+                    let r = match blueprints.get(canon) {
+                        Some(bp) => {
+                            let mut map = HashMap::new();
+                            for (i, p) in bp.type_params.iter().enumerate() {
+                                map.insert(
+                                    p.clone(),
+                                    args.get(i).cloned().unwrap_or_else(|| Ty::Gen(p.clone())),
+                                );
                             }
-                            BlueprintKindInfo::Choice(cs) => cs.iter().all(|c| {
-                                c.fields
-                                    .iter()
-                                    .all(|f| is_share(&subst_blueprint_ty(bp, &f.ty), blueprints, impls))
-                            }),
-                        },
+                            match &bp.kind {
+                                BlueprintKindInfo::Record(fs) => fs.iter().all(|f| {
+                                    is_share_rec(&subst_ty(&f.ty, &map), blueprints, impls, wheres, visiting)
+                                }),
+                                BlueprintKindInfo::Choice(cs) => cs.iter().all(|c| {
+                                    c.fields.iter().all(|f| {
+                                        is_share_rec(&subst_ty(&f.ty, &map), blueprints, impls, wheres, visiting)
+                                    })
+                                }),
+                            }
+                        }
                         None => false,
-                    }
+                    };
+                    visiting.remove(canon);
+                    r
                 }
             }
         }
+    }
+}
+
+pub fn is_indirection_canon(canon: &str) -> bool {
+    let short = canon.rsplit('.').next().unwrap_or(canon);
+    matches!(
+        short,
+        "Box"
+            | "Rc"
+            | "Arc"
+            | "Weak"
+            | "List"
+            | "Map"
+            | "Set"
+            | "Deque"
+            | "Arena"
+            | "RawPtr"
+            | "Mutex"
+            | "RwLock"
+            | "MutexGuard"
+            | "RwLockReadGuard"
+            | "RwLockWriteGuard"
+            | "Text"
+            | "Bytes"
+            | "F32x4"
+            | "F64x2"
+            | "I32x4"
+            | "I64x2"
+            | "U8x16"
+            | "F32x8"
+            | "F64x4"
+            | "I32x8"
+            | "I64x4"
+            | "U8x32"
+    ) || is_simd_canon(canon)
+}
+
+pub fn is_indirection_type(ty: &Ty) -> bool {
+    match ty {
+        Ty::Text | Ty::Bytes | Ty::View(_) | Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Task(_) => true,
+        Ty::Named(c, _) => is_indirection_canon(c),
+        _ => false,
     }
 }
 
@@ -638,6 +876,9 @@ pub fn builtin_container(name: &str) -> Option<usize> {
         "RefCell" => Some(1),
         "Mutex" => Some(1),
         "RwLock" => Some(1),
+        "MutexGuard" => Some(1),
+        "RwLockReadGuard" => Some(1),
+        "RwLockWriteGuard" => Some(1),
         "Arena" => Some(1),
         "Deque" => Some(1),
         "RawPtr" | "Ptr" => Some(1),
@@ -651,7 +892,9 @@ pub fn type_expr_has_take(t: &TypeExpr) -> bool {
         TypeExpr::Named(_, args) => args.iter().any(type_expr_has_take),
         TypeExpr::View(t) | TypeExpr::Edit(t) => type_expr_has_take(t),
         TypeExpr::Cane(ps, r) => ps.iter().any(|(_, t)| type_expr_has_take(t)) || type_expr_has_take(r),
-        TypeExpr::Any(_, args) => args.iter().any(type_expr_has_take),
-        TypeExpr::Infer => false,
+        TypeExpr::Any(_, args, assoc) => {
+            args.iter().any(type_expr_has_take) || assoc.iter().any(|(_, t, _)| type_expr_has_take(t))
+        }
+        TypeExpr::Projection(_, _) | TypeExpr::Infer => false,
     }
 }

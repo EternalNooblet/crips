@@ -1,0 +1,1 @@
+uses a view after its lock guard was released

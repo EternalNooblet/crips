@@ -1,0 +1,22 @@
+(set ConformanceContractViews
+  (contract Viewer
+    (cane view-self ((self (view Self))) -> (view Self))
+    (cane view-both ((self (view Self)) (other (view Self))) -> (view Self)))
+
+  (blueprint BoxedText (value Text))
+
+  (implement Viewer BoxedText
+    (cane view-self ((self (view BoxedText))) -> (view BoxedText)
+      self)
+    (cane view-both ((self (view BoxedText)) (other (view BoxedText))) -> (view BoxedText)
+      self))
+
+  (cane use-contract-view ((b (view BoxedText))) -> Text
+    (let v (view-self b))
+    (get v value))
+
+  (test "contract method view schemes resolve and keep views usable"
+    (let b (BoxedText "ok"))
+    (assert (== (use-contract-view b) "ok"))
+    (let v (view-both b b))
+    (assert (== (get v value) "ok"))))

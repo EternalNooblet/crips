@@ -1,0 +1,3 @@
+(set CompileFail
+  (cane leak-guard ((m (view (Mutex Int)))) -> (MutexGuard Int)
+    (mutex-lock m)))

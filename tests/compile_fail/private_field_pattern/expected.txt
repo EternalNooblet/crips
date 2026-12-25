@@ -1,0 +1,1 @@
+private fields and cannot be constructed or pattern-matched

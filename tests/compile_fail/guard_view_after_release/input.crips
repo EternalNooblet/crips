@@ -1,0 +1,7 @@
+(set CfGuardViewAfterRelease
+  (cane main () -> Int
+    (let m (Mutex "hi"))
+    (let g (mutex-lock m))
+    (let v (mutex-guard-get g))
+    (guard-release! g)
+    (text-len v)))

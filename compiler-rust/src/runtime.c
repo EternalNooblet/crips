@@ -223,9 +223,61 @@ static void crips_runtime_cleanup(void) {
 typedef struct crips_tmp_frame crips_tmp_frame;
 static __thread crips_tmp_frame* crips_tmp_top = NULL;
 
+typedef struct crips_cancel_token {
+    _Atomic int64_t refs;
+    _Atomic int cancelled;
+    struct crips_cancel_token* parent;
+} crips_cancel_token;
+
+static crips_cancel_token* crips_token_new(crips_cancel_token* parent) {
+    crips_cancel_token* t = (crips_cancel_token*)crips_xcalloc(1, sizeof(crips_cancel_token));
+    atomic_init(&t->refs, 1);
+    atomic_init(&t->cancelled, 0);
+    t->parent = parent;
+    if (parent) atomic_fetch_add(&parent->refs, 1);
+    return t;
+}
+
+static void crips_token_retain(crips_cancel_token* t) {
+    if (t) atomic_fetch_add(&t->refs, 1);
+}
+
+static void crips_token_release(crips_cancel_token* t) {
+    while (t) {
+        if (atomic_fetch_sub(&t->refs, 1) != 1) return;
+        crips_cancel_token* p = t->parent;
+        crips_xfree(t);
+        t = p;
+    }
+}
+
+static bool crips_token_request(crips_cancel_token* t) {
+    if (t) atomic_store(&t->cancelled, 1);
+    return true;
+}
+
+static bool crips_token_is_cancelled(crips_cancel_token* t) {
+    for (crips_cancel_token* cur = t; cur; cur = cur->parent) {
+        if (atomic_load(&cur->cancelled)) return true;
+    }
+    return false;
+}
+
+static crips_cancel_token* crips_root_token_impl = NULL;
+static pthread_mutex_t crips_root_token_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static crips_cancel_token* crips_root_token(void) {
+    pthread_mutex_lock(&crips_root_token_mu);
+    if (!crips_root_token_impl) crips_root_token_impl = crips_token_new(NULL);
+    crips_cancel_token* t = crips_root_token_impl;
+    pthread_mutex_unlock(&crips_root_token_mu);
+    return t;
+}
+
 typedef struct crips_task_core {
     void* (*fn)(void*);
     void* arg;
+    crips_cancel_token* token;
     void* result;
     _Atomic int done;
     _Atomic int joined;
@@ -282,8 +334,8 @@ typedef struct {
 
 static crips_worker crips_workers[CRIPS_MAX_WORKERS];
 static int crips_worker_count = 0;
-static int crips_sched_started = 0;
-static int crips_sched_stopping = 0;
+static _Atomic int crips_sched_started = 0;
+static _Atomic int crips_sched_stopping = 0;
 static pthread_mutex_t crips_sched_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t crips_sched_cv = PTHREAD_COND_INITIALIZER;
 static pthread_once_t crips_sched_once = PTHREAD_ONCE_INIT;
@@ -291,6 +343,11 @@ static crips_deque crips_injector;
 static crips_task_core* crips_sleepers = NULL;
 static __thread int crips_tls_worker = -1;
 static __thread crips_task_core* crips_tls_task = NULL;
+
+static crips_cancel_token* crips_task_current_token(void) {
+    if (crips_tls_task && crips_tls_task->token) return crips_tls_task->token;
+    return crips_root_token();
+}
 
 static int64_t crips_sched_now_ms(void) {
     struct timespec ts;
@@ -396,7 +453,7 @@ static void crips_coro_sleep(crips_task_core* t, int64_t ms) {
 }
 
 static void crips_sched_poke_sleepers(void) {
-    if (!crips_sched_started) return;
+    if (!atomic_load(&crips_sched_started)) return;
     pthread_mutex_lock(&crips_sched_mu);
     int64_t now = crips_sched_now_ms();
     for (crips_task_core* s = crips_sleepers; s; s = s->sleep_next) s->wake_at_ms = now;
@@ -456,7 +513,7 @@ static void* crips_worker_main(void* arg) {
             if (w->ready_head) continue;
             t = crips_sched_take_locked(w->id);
             if (t) break;
-            if (crips_sched_stopping) {
+            if (atomic_load(&crips_sched_stopping)) {
                 pthread_mutex_unlock(&crips_sched_mu);
                 return NULL;
             }
@@ -516,11 +573,11 @@ static void crips_sched_init(void) {
         if (pthread_create(&crips_workers[i].th, NULL, crips_worker_main, &crips_workers[i]) != 0)
             crips_task_abort("failed to start scheduler worker");
     }
-    crips_sched_started = 1;
+    atomic_store(&crips_sched_started, 1);
 }
 
 static void crips_sched_ensure(void) {
-    if (!crips_sched_started) pthread_once(&crips_sched_once, crips_sched_init);
+    if (!atomic_load(&crips_sched_started)) pthread_once(&crips_sched_once, crips_sched_init);
 }
 
 static crips_task_core* crips_sched_try_take(int me) {
@@ -541,9 +598,9 @@ static void crips_task_run(crips_task_core* t) {
 }
 
 static void crips_sched_shutdown(void) {
-    if (!crips_sched_started || crips_sched_stopping) return;
+    if (!atomic_load(&crips_sched_started) || atomic_load(&crips_sched_stopping)) return;
     pthread_mutex_lock(&crips_sched_mu);
-    crips_sched_stopping = 1;
+    atomic_store(&crips_sched_stopping, 1);
     pthread_cond_broadcast(&crips_sched_cv);
     pthread_mutex_unlock(&crips_sched_mu);
     for (int i = 0; i < crips_worker_count; i++) pthread_join(crips_workers[i].th, NULL);
@@ -568,6 +625,7 @@ static crips_task_core* crips_task_spawn(void* (*tramp)(void*), void* arg) {
     crips_task_core* t = (crips_task_core*)crips_xcalloc(1, sizeof(crips_task_core));
     t->fn = tramp;
     t->arg = arg;
+    t->token = crips_token_new(crips_task_current_token());
     t->result = NULL;
     atomic_init(&t->done, 0);
     atomic_init(&t->joined, 0);
@@ -675,7 +733,7 @@ static void* crips_block_worker_main(void* unused) {
         atomic_store_explicit(&job->done, 1, memory_order_release);
         pthread_cond_broadcast(&job->cv);
         pthread_mutex_unlock(&job->mu);
-        if (crips_sched_started) crips_sched_poke_sleepers();
+        if (atomic_load(&crips_sched_started)) crips_sched_poke_sleepers();
     }
 }
 
@@ -1283,6 +1341,26 @@ static int64_t crips_chk_mod_i64(int64_t a, int64_t b) {
     return a % b;
 }
 
+static uint64_t crips_f64_to_int_bits(double v, int bits, int is_signed) {
+    if (!isfinite(v)) crips_panic("float-to-integer conversion out of range");
+    double t = trunc(v);
+    if (is_signed) {
+        double bound = ldexp(1.0, bits - 1);
+        if (t < -bound || t >= bound) crips_panic("float-to-integer conversion out of range");
+        int64_t x = (int64_t)t;
+        return (uint64_t)x;
+    }
+    double bound = ldexp(1.0, bits);
+    if (t < 0.0 || t >= bound) crips_panic("float-to-integer conversion out of range");
+    return (uint64_t)t;
+}
+
+static uint32_t crips_conv_to_char(uint64_t v) {
+    if (v > 0x10FFFFULL || (v >= 0xD800ULL && v <= 0xDFFFULL))
+        crips_panic("char conversion out of range");
+    return (uint32_t)v;
+}
+
 typedef struct { crips_str path; int ok; crips_bytes result; } crips_read_file_ctx;
 static void crips_read_file_work(void* arg) {
     crips_read_file_ctx* c = (crips_read_file_ctx*)arg;
@@ -1412,6 +1490,47 @@ static crips_str* crips_text_split_arr(crips_str s, crips_str sep, size_t* out_n
     return arr;
 }
 
+/* Cooperative blocking primitives: when called from a stackful task, contended
+   lock acquisition suspends the task instead of blocking a scheduler worker. */
+static void crips_mutex_lock_blocking(pthread_mutex_t* mu) {
+    if (!mu) crips_panic("mutex lock failed");
+    if (crips_tls_task) {
+        for (;;) {
+            int rc = pthread_mutex_trylock(mu);
+            if (rc == 0) return;
+            if (rc != EBUSY) crips_panic("mutex lock failed");
+            crips_coro_sleep(crips_tls_task, 1);
+        }
+    }
+    if (pthread_mutex_lock(mu) != 0) crips_panic("mutex lock failed");
+}
+
+static void crips_rwlock_read_lock_blocking(pthread_rwlock_t* rw) {
+    if (!rw) crips_panic("rwlock read lock failed");
+    if (crips_tls_task) {
+        for (;;) {
+            int rc = pthread_rwlock_tryrdlock(rw);
+            if (rc == 0) return;
+            if (rc != EBUSY) crips_panic("rwlock read lock failed");
+            crips_coro_sleep(crips_tls_task, 1);
+        }
+    }
+    if (pthread_rwlock_rdlock(rw) != 0) crips_panic("rwlock read lock failed");
+}
+
+static void crips_rwlock_write_lock_blocking(pthread_rwlock_t* rw) {
+    if (!rw) crips_panic("rwlock write lock failed");
+    if (crips_tls_task) {
+        for (;;) {
+            int rc = pthread_rwlock_trywrlock(rw);
+            if (rc == 0) return;
+            if (rc != EBUSY) crips_panic("rwlock write lock failed");
+            crips_coro_sleep(crips_tls_task, 1);
+        }
+    }
+    if (pthread_rwlock_wrlock(rw) != 0) crips_panic("rwlock write lock failed");
+}
+
 /* ---- Runtime primitives exposed to crips library sets ---- */
 #ifdef CRIPS_USE_CONCURRENCY
 typedef struct {
@@ -1437,20 +1556,114 @@ int64_t crips_mutex_new(void) {
     return (int64_t)(intptr_t)m;
 }
 bool crips_mutex_lock(int64_t handle) {
-    return pthread_mutex_lock((pthread_mutex_t*)(intptr_t)handle) == 0;
+    crips_mutex_lock_blocking((pthread_mutex_t*)(intptr_t)handle);
+    return true;
 }
 bool crips_mutex_unlock(int64_t handle) {
     return pthread_mutex_unlock((pthread_mutex_t*)(intptr_t)handle) == 0;
 }
+#endif
+
+typedef struct crips_guard {
+    void* owner;
+    pthread_mutex_t* mu;
+    pthread_rwlock_t* rw;
+    int kind; /* 0 mutex, 1 rw-read, 2 rw-write */
+    int released;
+} crips_guard;
+
+static void crips_guard_release(crips_guard* g) {
+    if (!g || g->released) return;
+    g->released = 1;
+    if (g->kind == 0 && g->mu) pthread_mutex_unlock(g->mu);
+    else if ((g->kind == 1 || g->kind == 2) && g->rw) pthread_rwlock_unlock(g->rw);
+}
+
+static crips_guard crips_guard_lock_mutex(void* owner, pthread_mutex_t* mu) {
+    crips_guard g = { owner, mu, NULL, 0, 0 };
+    crips_mutex_lock_blocking(mu);
+    return g;
+}
+
+static int crips_guard_try_mutex(void* owner, pthread_mutex_t* mu, crips_guard* out) {
+    int rc = pthread_mutex_trylock(mu);
+    if (rc == 0) {
+        out->owner = owner;
+        out->mu = mu;
+        out->rw = NULL;
+        out->kind = 0;
+        out->released = 0;
+        return 1;
+    }
+    if (rc == EBUSY) return 0;
+    crips_panic("mutex try-lock failed");
+    return 0;
+}
+
+static crips_guard crips_guard_lock_rwread(void* owner, pthread_rwlock_t* rw) {
+    crips_guard g = { owner, NULL, rw, 1, 0 };
+    crips_rwlock_read_lock_blocking(rw);
+    return g;
+}
+
+static int crips_guard_try_rwread(void* owner, pthread_rwlock_t* rw, crips_guard* out) {
+    int rc = pthread_rwlock_tryrdlock(rw);
+    if (rc == 0) {
+        out->owner = owner;
+        out->mu = NULL;
+        out->rw = rw;
+        out->kind = 1;
+        out->released = 0;
+        return 1;
+    }
+    if (rc == EBUSY) return 0;
+    crips_panic("rwlock try-read-lock failed");
+    return 0;
+}
+
+static crips_guard crips_guard_lock_rwwrite(void* owner, pthread_rwlock_t* rw) {
+    crips_guard g = { owner, NULL, rw, 2, 0 };
+    crips_rwlock_write_lock_blocking(rw);
+    return g;
+}
+
+static int crips_guard_try_rwwrite(void* owner, pthread_rwlock_t* rw, crips_guard* out) {
+    int rc = pthread_rwlock_trywrlock(rw);
+    if (rc == 0) {
+        out->owner = owner;
+        out->mu = NULL;
+        out->rw = rw;
+        out->kind = 2;
+        out->released = 0;
+        return 1;
+    }
+    if (rc == EBUSY) return 0;
+    crips_panic("rwlock try-write-lock failed");
+    return 0;
+}
+
+static pthread_mutex_t* crips_mutex_init(void) {
+    pthread_mutex_t* m = (pthread_mutex_t*)crips_xmalloc(sizeof(pthread_mutex_t));
+    if (pthread_mutex_init(m, NULL) != 0) crips_panic("mutex init failed");
+    return m;
+}
+
+static pthread_rwlock_t* crips_rwlock_init(void) {
+    pthread_rwlock_t* l = (pthread_rwlock_t*)crips_xmalloc(sizeof(pthread_rwlock_t));
+    if (pthread_rwlock_init(l, NULL) != 0) crips_panic("rwlock init failed");
+    return l;
+}
+
+#ifdef CRIPS_USE_CONCURRENCY
 
 int64_t crips_rwlock_new(void) {
     pthread_rwlock_t* l = (pthread_rwlock_t*)crips_xmalloc(sizeof(pthread_rwlock_t));
     if (pthread_rwlock_init(l, NULL) != 0) crips_panic("rwlock init failed");
     return (int64_t)(intptr_t)l;
 }
-bool crips_rwlock_read_lock(int64_t h) { return pthread_rwlock_rdlock((pthread_rwlock_t*)(intptr_t)h) == 0; }
+bool crips_rwlock_read_lock(int64_t h) { crips_rwlock_read_lock_blocking((pthread_rwlock_t*)(intptr_t)h); return true; }
 bool crips_rwlock_read_unlock(int64_t h) { return pthread_rwlock_unlock((pthread_rwlock_t*)(intptr_t)h) == 0; }
-bool crips_rwlock_write_lock(int64_t h) { return pthread_rwlock_wrlock((pthread_rwlock_t*)(intptr_t)h) == 0; }
+bool crips_rwlock_write_lock(int64_t h) { crips_rwlock_write_lock_blocking((pthread_rwlock_t*)(intptr_t)h); return true; }
 bool crips_rwlock_write_unlock(int64_t h) { return pthread_rwlock_unlock((pthread_rwlock_t*)(intptr_t)h) == 0; }
 
 int64_t crips_atomic_new(int64_t value) {
@@ -1744,15 +1957,13 @@ static void crips_tcp_recv_work(void* arg) {
     ssize_t n = recv((int)c->fd, buf, (size_t)max_bytes, 0);
     if (n < 0) n = 0;
     buf[n] = 0;
-    c->result.p = buf;
-    c->result.len = (size_t)n;
+    c->result = crips_str_from_raw_owned(buf, (size_t)n);
 }
 crips_str crips_tcp_recv(int64_t fd, int64_t max_bytes) {
     crips_tcp_recv_ctx ctx;
     ctx.fd = fd;
     ctx.max_bytes = max_bytes;
-    ctx.result.p = NULL;
-    ctx.result.len = 0;
+    ctx.result = crips_str_empty();
     crips_block_run(crips_tcp_recv_work, &ctx);
     return ctx.result;
 }
@@ -1802,6 +2013,7 @@ typedef struct crips_async_job {
     char error[256];
     _Atomic int cancelled;
     _Atomic int refs;
+    crips_cancel_token* owner_token;
     int64_t deadline_ms;
     int64_t handle;
     crips_str arg_text;
@@ -1939,6 +2151,7 @@ static void crips_async_apply_deadline(crips_async_job* j) {
 static const char* crips_async_abort_reason(crips_async_job* j) {
     if (crips_async_is_stopping()) return "async runtime shutting down";
     if (atomic_load(&j->cancelled)) return "async operation cancelled";
+    if (j->owner_token && crips_token_is_cancelled(j->owner_token)) return "async operation cancelled";
     if (crips_async_job_expired(j)) return "async operation timed out";
     return NULL;
 }
@@ -2995,6 +3208,7 @@ static crips_async_job* crips_async_new(int kind) {
     j->result_text_owned = 0;
     atomic_init(&j->cancelled, 0);
     atomic_init(&j->refs, 1);
+    j->owner_token = crips_task_current_token();
     j->deadline_ms = 0;
     pthread_mutex_init(&j->mu, NULL);
     pthread_cond_init(&j->cv, NULL);
@@ -3257,6 +3471,11 @@ static int64_t crips_async_wait_handle(crips_async_job* j, int has_timeout, int6
                 pthread_mutex_unlock(&j->mu);
                 return rc;
             }
+            if (j->owner_token && crips_token_is_cancelled(j->owner_token)) {
+                pthread_mutex_unlock(&j->mu);
+                crips_async_fail_pending(j, "async operation cancelled");
+                return 1;
+            }
             int64_t now = crips_async_now_ms();
             int timed_out = 0;
             if (j->deadline_ms < 0) timed_out = 1;
@@ -3287,6 +3506,11 @@ static int64_t crips_async_wait_handle(crips_async_job* j, int has_timeout, int6
             int64_t rc = j->ok ? 0 : 1;
             pthread_mutex_unlock(&j->mu);
             return rc;
+        }
+        if (j->owner_token && crips_token_is_cancelled(j->owner_token)) {
+            pthread_mutex_unlock(&j->mu);
+            crips_async_fail_pending(j, "async operation cancelled");
+            return 1;
         }
         int64_t now = crips_async_now_ms();
         int timed_out = 0;

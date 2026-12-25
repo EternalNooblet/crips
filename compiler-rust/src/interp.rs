@@ -29,7 +29,8 @@ pub enum Value {
     CaneRef(String),
     BuiltinRef(String),
     Any { contract: String, value: Box<Value> },
-    Task(Rc<RefCell<Option<Value>>>),
+    Task(Rc<RefCell<TaskState>>),
+    Token(Rc<RefCell<CancelTokenState>>),
     Shared(Rc<RefCell<Value>>),
     Weak(std::rc::Weak<RefCell<Value>>),
     CellRef(Rc<RefCell<Value>>),
@@ -39,8 +40,125 @@ pub enum Value {
     SetRef(Rc<RefCell<SetData>>),
     DequeRef(Rc<RefCell<VecDeque<Value>>>),
     ArrayRef(Rc<RefCell<Vec<Value>>>),
+    Mutex(Rc<RefCell<MutexState>>),
+    RwLock(Rc<RefCell<RwLockState>>),
+    Guard(Rc<RefCell<GuardState>>),
     Simd(String, Vec<Value>),
     Void,
+}
+
+#[derive(Clone)]
+pub struct CancelTokenState {
+    canceled: bool,
+    parent: Option<Rc<RefCell<CancelTokenState>>>,
+}
+
+#[derive(Clone)]
+pub struct TaskState {
+    result: Option<Value>,
+    ty: Ty,
+    token: Rc<RefCell<CancelTokenState>>,
+}
+
+fn token_is_cancelled(tok: &Rc<RefCell<CancelTokenState>>) -> bool {
+    let mut cur = Some(tok.clone());
+    while let Some(t) = cur {
+        let b = t.borrow();
+        if b.canceled {
+            return true;
+        }
+        cur = b.parent.clone();
+    }
+    false
+}
+
+fn token_new(parent: Option<Rc<RefCell<CancelTokenState>>>) -> Rc<RefCell<CancelTokenState>> {
+    Rc::new(RefCell::new(CancelTokenState { canceled: false, parent }))
+}
+
+fn cancelled_value() -> Value {
+    Value::Record {
+        canon: "Prelude.Cancelled".into(),
+        fields: Rc::new(RefCell::new(vec![])),
+    }
+}
+
+#[derive(Clone)]
+pub struct MutexState {
+    value: Value,
+    locked: bool,
+}
+
+#[derive(Clone)]
+pub struct RwLockState {
+    value: Value,
+    readers: usize,
+    writer: bool,
+}
+
+#[derive(Clone)]
+pub struct GuardState {
+    kind: u8, // 0 mutex, 1 rw-read, 2 rw-write
+    mutex: Option<Rc<RefCell<MutexState>>>,
+    rwlock: Option<Rc<RefCell<RwLockState>>>,
+    released: bool,
+}
+
+impl GuardState {
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        match self.kind {
+            0 => {
+                if let Some(m) = &self.mutex {
+                    m.borrow_mut().locked = false;
+                }
+            }
+            1 => {
+                if let Some(r) = &self.rwlock {
+                    let mut st = r.borrow_mut();
+                    st.readers = st.readers.saturating_sub(1);
+                }
+            }
+            2 => {
+                if let Some(r) = &self.rwlock {
+                    r.borrow_mut().writer = false;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn guard_owner_value(g: &GuardState) -> Option<Value> {
+    if g.released {
+        return None;
+    }
+    match g.kind {
+        0 => g.mutex.as_ref().map(|m| m.borrow().value.clone()),
+        1 | 2 => g.rwlock.as_ref().map(|r| r.borrow().value.clone()),
+        _ => None,
+    }
+}
+
+fn maybe_some(v: Value) -> Value {
+    Value::Choice {
+        canon: "Prelude.Maybe".into(),
+        case: "Some".into(),
+        tag: 0,
+        fields: Rc::new(vec![("value".into(), v)]),
+    }
+}
+
+fn maybe_none() -> Value {
+    Value::Choice {
+        canon: "Prelude.Maybe".into(),
+        case: "None".into(),
+        tag: 1,
+        fields: Rc::new(vec![]),
+    }
 }
 
 struct MapEntry {
@@ -340,7 +458,8 @@ fn hash_value(v: &Value) -> u64 {
             Value::CaneRef(_) => 2,
             Value::BuiltinRef(_) => 3,
             Value::Task(_) => 4,
-            Value::Shared(_) => 5,
+            Value::Token(_) => 5,
+            Value::Shared(_) => 6,
             Value::Weak(_) => 6,
             Value::CellRef(_) => 7,
             Value::RefCellRef(_) => 8,
@@ -348,6 +467,9 @@ fn hash_value(v: &Value) -> u64 {
             Value::MapRef(_) => 10,
             Value::SetRef(_) => 11,
             Value::DequeRef(_) => 12,
+            Value::Mutex(_) => 13,
+            Value::RwLock(_) => 14,
+            Value::Guard(_) => 15,
             _ => 0,
         }),
     }
@@ -528,6 +650,7 @@ pub struct Interp<'a> {
     statics: HashMap<String, Value>,
     depth: usize,
     ret_stack: Vec<Ty>,
+    subst_stack: Vec<HashMap<String, Ty>>,
     drop_frames: Vec<Vec<DropEntry>>,
     pending: PendingRelease,
     captured_decls: HashSet<u32>,
@@ -537,6 +660,9 @@ pub struct Interp<'a> {
     chan_ints: HashMap<i64, VecDeque<i64>>,
     chan_texts: HashMap<i64, VecDeque<String>>,
     barriers: HashMap<i64, (i64, i64)>,
+    decls_initialized: bool,
+    root_token: Rc<RefCell<CancelTokenState>>,
+    current_tokens: Vec<Rc<RefCell<CancelTokenState>>>,
     async_jobs: HashMap<i64, AsyncJobState>,
     smart_cells: HashMap<i64, i64>,
     smart_refcells: HashMap<i64, (i64, i32, i32)>,
@@ -551,6 +677,7 @@ pub struct Interp<'a> {
     pub steps: u64,
     pub max_steps: u64,
     pub step_limit: bool,
+    pub ctfe_size_limit: usize,
 }
 
 pub fn problem_value(code: &str, message: &str, context: Vec<Value>) -> Value {
@@ -643,6 +770,7 @@ pub fn display_value(v: &Value) -> String {
         Value::BuiltinRef(n) => format!("<cane {}>", n),
         Value::Any { value, .. } => display_value(value),
         Value::Task(_) => "<task>".into(),
+        Value::Token(_) => "<token>".into(),
         Value::Shared(_) => "<shared>".into(),
         Value::Weak(_) => "<weak>".into(),
         Value::CellRef(_) => "<cell>".into(),
@@ -656,6 +784,9 @@ pub fn display_value(v: &Value) -> String {
             format!("[{}]", xs.iter().map(display_value).collect::<Vec<_>>().join(" "))
         }
         Value::Simd(_, _) => "<simd>".into(),
+        Value::Mutex(_) => "<mutex>".into(),
+        Value::RwLock(_) => "<rwlock>".into(),
+        Value::Guard(_) => "<guard>".into(),
     }
 }
 
@@ -782,6 +913,53 @@ fn deep_clone(v: &Value) -> Value {
     }
 }
 
+fn value_size(v: &Value) -> usize {
+    let add = |a: usize, b: usize| a.saturating_add(b);
+    match v {
+        Value::Text(s) => add(1, s.len()),
+        Value::Bytes(b) => add(1, b.borrow().len()),
+        Value::Record { fields, .. } => fields
+            .borrow()
+            .iter()
+            .fold(1usize, |acc, (_, v)| add(acc, value_size(v))),
+        Value::Choice { fields, .. } => fields
+            .iter()
+            .fold(1usize, |acc, (_, v)| add(acc, value_size(v))),
+        Value::List(items) => items
+            .borrow()
+            .iter()
+            .fold(1usize, |acc, v| add(acc, value_size(v))),
+        Value::Boxed(inner) => add(1, value_size(&inner.borrow())),
+        Value::ArrayRef(items) => items
+            .borrow()
+            .iter()
+            .fold(1usize, |acc, v| add(acc, value_size(v))),
+        Value::ArenaRef(items) => items
+            .borrow()
+            .iter()
+            .fold(1usize, |acc, v| add(acc, value_size(v))),
+        Value::DequeRef(items) => items
+            .borrow()
+            .iter()
+            .fold(1usize, |acc, v| add(acc, value_size(v))),
+        Value::MapRef(m) => m
+            .borrow()
+            .entries
+            .iter()
+            .flatten()
+            .fold(1usize, |acc, e| add(add(acc, value_size(&e.key)), value_size(&e.value))),
+        Value::SetRef(s) => s
+            .borrow()
+            .map
+            .entries
+            .iter()
+            .flatten()
+            .fold(1usize, |acc, e| add(acc, value_size(&e.key))),
+        Value::Any { value, .. } => add(1, value_size(value)),
+        _ => 1,
+    }
+}
+
 fn deep_clone_static(v: &Value) -> Value {
     match v {
         Value::CellRef(c) => Value::CellRef(c.clone()),
@@ -868,6 +1046,33 @@ fn int_width_value(raw: i64, w: IntWidth) -> i128 {
 fn int_width_store(v: i128, w: IntWidth) -> i64 {
     let _ = w;
     v as i64
+}
+
+fn int_width_raw_from(v: i128, w: IntWidth) -> i64 {
+    let bits = w.bits();
+    let mask: u64 = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let raw = ((v as i64) as u64) & mask;
+    if w.signed() && bits < 64 && (raw & (1u64 << (bits - 1))) != 0 {
+        (raw | !mask) as i64
+    } else {
+        raw as i64
+    }
+}
+
+fn conv_target_width(name: &str) -> Option<IntWidth> {
+    Some(match name {
+        "to-i8" => IntWidth::I8,
+        "to-i16" => IntWidth::I16,
+        "to-i32" => IntWidth::I32,
+        "to-i64" => IntWidth::I64,
+        "to-isize" => IntWidth::Isize,
+        "to-u8" => IntWidth::U8,
+        "to-u16" => IntWidth::U16,
+        "to-u32" => IntWidth::U32,
+        "to-u64" => IntWidth::U64,
+        "to-usize" => IntWidth::Usize,
+        _ => return None,
+    })
 }
 
 fn asm_place_path(e: &Expr) -> Option<(String, Vec<String>)> {
@@ -1061,6 +1266,8 @@ fn value_type_name(v: &Value) -> &'static str {
         Value::List(_) => "List",
         Value::Boxed(_) => "Box",
         Value::ArrayRef(_) => "Array",
+        Value::Task(_) => "Task",
+        Value::Token(_) => "CancellationToken",
         _ => "value",
     }
 }
@@ -1075,6 +1282,7 @@ impl<'a> Interp<'a> {
             statics: HashMap::new(),
             depth: 0,
             ret_stack: Vec::new(),
+            subst_stack: Vec::new(),
             drop_frames: Vec::new(),
             pending: Rc::new(RefCell::new(Vec::new())),
             captured_decls: all_captured_decl_ids(prog),
@@ -1084,6 +1292,9 @@ impl<'a> Interp<'a> {
             chan_ints: HashMap::new(),
             chan_texts: HashMap::new(),
             barriers: HashMap::new(),
+            decls_initialized: false,
+            root_token: token_new(None),
+            current_tokens: Vec::new(),
             async_jobs: HashMap::new(),
             smart_cells: HashMap::new(),
             smart_refcells: HashMap::new(),
@@ -1098,6 +1309,7 @@ impl<'a> Interp<'a> {
             steps: 0,
             max_steps: u64::MAX,
             step_limit: false,
+            ctfe_size_limit: 0,
         }
     }
 
@@ -1106,6 +1318,16 @@ impl<'a> Interp<'a> {
         self.steps += 1;
         if self.step_limit && self.steps > self.max_steps {
             return Err(Trap::Panic("evaluation exceeded step limit".into()));
+        }
+        Ok(())
+    }
+
+    fn ctfe_check_size(&self, n: usize) -> R<()> {
+        if self.ctfe_size_limit > 0 && n > self.ctfe_size_limit {
+            return Err(Trap::Panic(format!(
+                "compile-time value size limit exceeded ({} > {})",
+                n, self.ctfe_size_limit
+            )));
         }
         Ok(())
     }
@@ -1161,6 +1383,10 @@ impl<'a> Interp<'a> {
                     || args.get(1).map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
             }
             Ty::Named(canon, args) if canon == "Prelude.Set" => {
+                args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
+            }
+            Ty::Named(canon, _) if matches!(canon.as_str(), "Prelude.MutexGuard" | "Prelude.RwLockReadGuard" | "Prelude.RwLockWriteGuard") => true,
+            Ty::Named(canon, args) if canon == "Prelude.Mutex" || canon == "Prelude.RwLock" => {
                 args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
             }
             Ty::Named(canon, args) => {
@@ -1257,6 +1483,32 @@ impl<'a> Interp<'a> {
             Ty::Named(c, a) => (c.clone(), a.clone()),
             _ => return Ok(()),
         };
+        if matches!(canon.as_str(), "Prelude.MutexGuard" | "Prelude.RwLockReadGuard" | "Prelude.RwLockWriteGuard") {
+            if let Value::Guard(g) = val {
+                g.borrow_mut().release();
+            }
+            return Ok(());
+        }
+        if canon == "Prelude.Mutex" {
+            if let Value::Mutex(m) = val {
+                let elem_ty = args.first().cloned().unwrap_or(Ty::Error);
+                if self.ty_needs_release(&elem_ty) {
+                    let inner = m.borrow().value.clone();
+                    self.release_value(&inner, &elem_ty, None, seen)?;
+                }
+            }
+            return Ok(());
+        }
+        if canon == "Prelude.RwLock" {
+            if let Value::RwLock(r) = val {
+                let elem_ty = args.first().cloned().unwrap_or(Ty::Error);
+                if self.ty_needs_release(&elem_ty) {
+                    let inner = r.borrow().value.clone();
+                    self.release_value(&inner, &elem_ty, None, seen)?;
+                }
+            }
+            return Ok(());
+        }
         if canon == "Prelude.List" {
             if let Value::List(items) = val {
                 let elem_ty = args.first().cloned().unwrap_or(Ty::Error);
@@ -1436,7 +1688,75 @@ impl<'a> Interp<'a> {
         }
     }
 
+    fn init_decls(&mut self) -> Result<(), String> {
+        if self.decls_initialized {
+            return Ok(());
+        }
+        self.decls_initialized = true;
+        for (canon, is_static) in self.prog.decl_eval_order.clone() {
+            let ci = if is_static {
+                self.prog.statics.get(&canon).cloned()
+            } else {
+                self.prog.consts.get(&canon).cloned()
+            };
+            let ci = match ci {
+                Some(c) => c,
+                None => continue,
+            };
+            let env = Env::root(self.pending.clone());
+            self.ret_stack.push(Ty::Unit);
+            let res = self.eval_expr(&ci.value, &env);
+            drop(env);
+            self.ret_stack.pop();
+            let value = match res {
+                Ok(v) => v,
+                Err(Trap::Panic(m)) => return Err(format!("panic: {}", m)),
+                Err(_) => return Err("invalid control flow in static/const initializer".into()),
+            };
+            if let Err(e) = self.drain_pending() {
+                return Err(match e {
+                    Trap::Panic(m) => format!("panic: {}", m),
+                    _ => "release failed during static/const initialization".into(),
+                });
+            }
+            if is_static {
+                self.statics.insert(canon, value);
+            } else {
+                self.consts.insert(canon, value);
+            }
+        }
+        Ok(())
+    }
+
+    fn shutdown_statics(&mut self) -> Result<(), String> {
+        let order = self.prog.static_init_order.clone();
+        for canon in order.iter().rev() {
+            let ci = match self.prog.statics.get(canon).cloned() {
+                Some(c) => c,
+                None => continue,
+            };
+            if let Some(v) = self.statics.remove(canon) {
+                let mut seen = HashSet::new();
+                if let Err(e) = self.release_value(&v, &ci.ty, None, &mut seen) {
+                    return Err(match e {
+                        Trap::Panic(m) => format!("panic: {}", m),
+                        _ => "static release failed".into(),
+                    });
+                }
+                if let Err(e) = self.drain_pending() {
+                    return Err(match e {
+                        Trap::Panic(m) => format!("panic: {}", m),
+                        _ => "static release failed".into(),
+                    });
+                }
+            }
+        }
+        self.decls_initialized = false;
+        Ok(())
+    }
+
     pub fn run_main(&mut self) -> Result<i32, String> {
+        self.init_decls()?;
         let main = match self.prog.main_cane() {
             Some(c) => c.clone(),
             None => return Err("no main cane found".into()),
@@ -1450,33 +1770,33 @@ impl<'a> Interp<'a> {
                 _ => "release failed".to_string(),
             });
         }
-        match call {
-            Ok(v) => {
-                let code = match &v {
-                    Value::Unit | Value::Void => 0,
-                    Value::Int(i) => *i as i32,
-                    Value::Choice { canon, case, fields, .. } if canon == "Prelude.Outcome" => {
-                        if case == "Ok" {
-                            match fields.first().map(|(_, v)| v) {
-                                Some(Value::Int(i)) => *i as i32,
-                                _ => 0,
-                            }
-                        } else {
-                            let err = fields.first().map(|(_, v)| v.clone()).unwrap_or(Value::Unit);
-                            eprintln!("{}", format_error(&err));
-                            1
+        let code = match call {
+            Ok(v) => match &v {
+                Value::Unit | Value::Void => 0,
+                Value::Int(i) => *i as i32,
+                Value::Choice { canon, case, fields, .. } if canon == "Prelude.Outcome" => {
+                    if case == "Ok" {
+                        match fields.first().map(|(_, v)| v) {
+                            Some(Value::Int(i)) => *i as i32,
+                            _ => 0,
                         }
+                    } else {
+                        let err = fields.first().map(|(_, v)| v.clone()).unwrap_or(Value::Unit);
+                        eprintln!("{}", format_error(&err));
+                        1
                     }
-                    _ => 0,
-                };
-                Ok(code)
-            }
-            Err(Trap::Panic(msg)) => Err(format!("panic: {}", msg)),
-            Err(_) => Err("return escaped main".into()),
-        }
+                }
+                _ => 0,
+            },
+            Err(Trap::Panic(msg)) => return Err(format!("panic: {}", msg)),
+            Err(_) => return Err("return escaped main".into()),
+        };
+        self.shutdown_statics()?;
+        Ok(code)
     }
 
     pub fn eval_named_value(&mut self, canon: &str) -> Result<Value, String> {
+        self.init_decls()?;
         let empty = Env::root(self.pending.clone());
         self.ret_stack.push(Ty::Unit);
         let res = self.call_named(canon, vec![], &empty);
@@ -1497,6 +1817,7 @@ impl<'a> Interp<'a> {
     }
 
     pub fn run_test(&mut self, test: &TestInfo) -> Result<(), String> {
+        self.init_decls()?;
         let env = Env::root(self.pending.clone());
         let saved_ret = self.ret_stack.clone();
         self.ret_stack.push(Ty::Unit);
@@ -1510,12 +1831,16 @@ impl<'a> Interp<'a> {
             });
         }
         self.ret_stack = saved_ret;
-        match res {
+        let outcome = match res {
             Ok(_) => Ok(()),
             Err(Trap::Panic(m)) => Err(format!("panic: {}", m)),
             Err(Trap::Return(_)) => Ok(()),
             Err(_) => Err("invalid control flow escaped test".into()),
+        };
+        if outcome.is_ok() {
+            self.shutdown_statics()?;
         }
+        outcome
     }
 
     pub fn eval_repl_form(&mut self, expr: &Expr) -> Result<Value, String> {
@@ -1540,7 +1865,32 @@ impl<'a> Interp<'a> {
 
     // ------------------------------------------------------------------
 
+    fn apply_subst_stack(&self, mut ty: Ty) -> Ty {
+        for m in &self.subst_stack {
+            ty = subst_ty(&self.prog.resolve_ty(&ty), m);
+        }
+        self.prog.resolve_ty(&ty)
+    }
+
+    fn resolved_call_subst(&self, call_id: u32) -> HashMap<String, Ty> {
+        let mut sub = self.prog.call_substs.get(&call_id).cloned().unwrap_or_default();
+        for (_, v) in sub.iter_mut() {
+            *v = self.apply_subst_stack(v.clone());
+        }
+        sub
+    }
+
     fn call_named(&mut self, canon: &str, argvals: Vec<(Value, Option<Cell>)>, caller_env: &Env) -> R<Value> {
+        self.call_named_with_subst(canon, argvals, caller_env, HashMap::new())
+    }
+
+    fn call_named_with_subst(
+        &mut self,
+        canon: &str,
+        argvals: Vec<(Value, Option<Cell>)>,
+        caller_env: &Env,
+        subst: HashMap<String, Ty>,
+    ) -> R<Value> {
         let info = match self.prog.canes.get(canon) {
             Some(i) => i.clone(),
             None => return Err(Trap::Panic(format!("unknown cane {}", canon))),
@@ -1558,11 +1908,8 @@ impl<'a> Interp<'a> {
         // Bind params by signature names and modes. For edit params share the caller's cell.
         for (i, p) in info.sig.params.iter().enumerate() {
             let mut val = argvals.get(i).map(|(v, _)| v.clone()).unwrap_or(Value::Unit);
-            if let Ty::View(inner) = &p.ty {
-                let _ = inner;
-            }
-            // Wrap concrete arguments passed to dynamic contract parameters.
-            let resolved_p = self.prog.resolve_ty(&p.ty);
+            let resolved_p = subst_ty(&self.prog.resolve_ty(&p.ty), &subst);
+            let resolved_p = self.prog.resolve_ty(&resolved_p);
             if let Ty::Any(contract, _) = &resolved_p {
                 let needs_wrap = !matches!(val, Value::Any { .. });
                 if needs_wrap {
@@ -1587,15 +1934,20 @@ impl<'a> Interp<'a> {
             for p in &info.sig.params {
                 if p.mode == Mode::Take {
                     if let Some(cell) = frame.lookup(&p.name) {
-                        let ty = self.prog.resolve_ty(&p.ty);
+                        let ty = subst_ty(&self.prog.resolve_ty(&p.ty), &subst);
+                        let ty = self.prog.resolve_ty(&ty);
                         self.push_drop_entry(&cell, &ty);
                     }
                 }
             }
         }
         let _ = caller_env;
-        self.ret_stack.push(self.prog.resolve_ty(&info.sig.ret));
+        let ret_ty = subst_ty(&self.prog.resolve_ty(&info.sig.ret), &subst);
+        let ret_ty = self.prog.resolve_ty(&ret_ty);
+        self.ret_stack.push(ret_ty);
+        self.subst_stack.push(subst);
         let res = self.eval_body(&info.def.body, &frame);
+        self.subst_stack.pop();
         self.ret_stack.pop();
         let res = self.finish_drop_frame(res);
         drop(frame);
@@ -2305,64 +2657,131 @@ impl<'a> Interp<'a> {
         let ty = self.prog.resolve_ty(ty);
         match &ty {
             Ty::Gen(_) | Ty::Error => true,
-            Ty::Unit => matches!(v, Value::Unit | Value::Void),
-            Ty::Bool => matches!(v, Value::Bool(_)),
-            Ty::Char => matches!(v, Value::Char(_)),
-            Ty::Int(_) => matches!(v, Value::Int(_)),
-            Ty::Float(_) => matches!(v, Value::Float(_)),
-            Ty::Text => matches!(v, Value::Text(_)),
-            Ty::Bytes => matches!(v, Value::Bytes(_)),
-            Ty::View(t) | Ty::Edit(t) => self.value_matches_ty(v, t),
-            Ty::Any(_, _) => true,
-            Ty::Named(canon, _) => match v {
-                Value::Record { canon: c, .. } => c == canon,
-                Value::Choice { canon: c, .. } => c == canon,
-                Value::List(_) => canon == "Prelude.List",
-                Value::Boxed(_) => canon == "Prelude.Box",
-                Value::ArrayRef(_) => canon == "Prelude.Array",
-                _ => {
-                    let short = canon.rsplit('.').next().unwrap_or(canon);
-                    short == value_type_name(v)
-                }
-            },
-            _ => false,
+            _ => self.value_ty_of(v).map(|vt| crate::check::match_impl_ty(&ty, &vt, &mut HashMap::new())).unwrap_or_else(|| match &ty {
+                Ty::Unit => matches!(v, Value::Unit | Value::Void),
+                Ty::Bool => matches!(v, Value::Bool(_)),
+                Ty::Char => matches!(v, Value::Char(_)),
+                Ty::Int(_) => matches!(v, Value::Int(_)),
+                Ty::Float(_) => matches!(v, Value::Float(_)),
+                Ty::Text => matches!(v, Value::Text(_)),
+                Ty::Bytes => matches!(v, Value::Bytes(_)),
+                Ty::View(t) | Ty::Edit(t) => self.value_matches_ty(v, t),
+                Ty::Task(_) => matches!(v, Value::Task(_)),
+                Ty::Any(_, _) => true,
+                Ty::Named(canon, _) => match v {
+                    Value::Record { canon: c, .. } => c == canon,
+                    Value::Choice { canon: c, .. } => c == canon,
+                    Value::List(_) => canon == "Prelude.List",
+                    Value::Boxed(_) => canon == "Prelude.Box",
+                    Value::ArrayRef(_) => canon == "Prelude.Array",
+                    Value::Mutex(_) => canon == "Prelude.Mutex",
+                    Value::RwLock(_) => canon == "Prelude.RwLock",
+                    Value::Token(_) => canon == "Prelude.CancellationToken",
+                    Value::Guard(_) => canon.starts_with("Prelude.") && canon.ends_with("Guard"),
+                    _ => {
+                        let short = canon.rsplit('.').next().unwrap_or(canon);
+                        short == value_type_name(v)
+                    }
+                },
+                _ => false,
+            }),
         }
     }
 
-    fn call_impl_method(&mut self, contract: &str, method: &str, argvals: Vec<(Value, Option<Cell>)>, dynamic: bool) -> R<Value> {
-        let _ = dynamic;
-        if argvals.is_empty() {
-            return Err(Trap::Panic(format!("contract method '{}' needs a receiver", method)));
+    fn find_error_from_runtime(
+        &self,
+        err: &Value,
+        conv: &TryConversion,
+    ) -> Option<(usize, HashMap<String, Ty>)> {
+        let target = match self.ret_stack.last().cloned() {
+            Some(t) => {
+                let t = self.apply_subst_stack(t);
+                match t {
+                    Ty::Named(n, a) if n == "Prelude.Outcome" && a.len() == 2 => a[1].clone(),
+                    _ => self.apply_subst_stack(conv.target.clone()),
+                }
+            }
+            None => self.apply_subst_stack(conv.target.clone()),
+        };
+        let target = self.prog.resolve_ty(&target);
+        let src = self
+            .value_ty_of(err)
+            .map(|t| self.prog.resolve_ty(&t))
+            .unwrap_or_else(|| self.apply_subst_stack(conv.source.clone()));
+        let canon = self.prog.contract_by_short.get("Error-From").cloned();
+        for (idx, imp) in self.prog.impls.iter().enumerate() {
+            if let Some(c) = &canon {
+                if imp.contract_canon != *c {
+                    continue;
+                }
+            } else if imp.contract != "Error-From" {
+                continue;
+            }
+            let mut map = HashMap::new();
+            if !crate::check::match_impl_ty(&imp.ty, &src, &mut map) {
+                continue;
+            }
+            let target_pat = if let Some(a) = imp.contract_args.first() {
+                a.clone()
+            } else if let Some(mm) = imp.methods.get("error-from") {
+                mm.sig.ret.clone()
+            } else {
+                continue;
+            };
+            let rt = self.prog.resolve_ty(&subst_ty(&target_pat, &map));
+            let ok = if matches!(target, Ty::Gen(_) | Ty::Error) {
+                true
+            } else if rt == target {
+                true
+            } else {
+                let mut map2 = map.clone();
+                crate::check::match_impl_ty(&target_pat, &target, &mut map2)
+                    && {
+                        map = map2;
+                        true
+                    }
+            };
+            if ok {
+                return Some((idx, map));
+            }
         }
-        // Unwrap dynamic Any receiver.
+        None
+    }
+
+    fn call_impl_at(
+        &mut self,
+        idx: usize,
+        method: &str,
+        argvals: Vec<(Value, Option<Cell>)>,
+        subst: &HashMap<String, Ty>,
+    ) -> R<Value> {
+        let imp = match self.prog.impls.get(idx).cloned() {
+            Some(i) => i,
+            None => return Err(Trap::Panic(format!("missing implementation index {}", idx))),
+        };
+        let m = match imp.methods.get(method) {
+            Some(m) => m.clone(),
+            None => {
+                return Err(Trap::Panic(format!(
+                    "no implementation method {} for {}",
+                    method, imp.key
+                )))
+            }
+        };
         let receiver_val = match &argvals[0].0 {
             Value::Any { value, .. } => (**value).clone(),
             v => v.clone(),
         };
         let receiver_cell = argvals[0].1.clone();
-        let mut found: Option<(ImplInfo, ImplMethod)> = None;
-        for imp in &self.prog.impls {
-            if imp.contract != contract {
-                continue;
-            }
-            if let Some(m) = imp.methods.get(method) {
-                if self.value_matches_ty(&receiver_val, &imp.ty) {
-                    found = Some((imp.clone(), m.clone()));
-                    break;
-                }
+        let mut subst = subst.clone();
+        if subst.is_empty() {
+            if let Some(cur) = self.subst_stack.last().cloned() {
+                subst = cur;
             }
         }
-        let (imp, m) = match found {
-            Some(x) => x,
-            None => {
-                return Err(Trap::Panic(format!(
-                    "no implementation of {} for {} (method {})",
-                    contract,
-                    value_type_name(&receiver_val),
-                    method
-                )))
-            }
-        };
+        for (_, v) in subst.iter_mut() {
+            *v = self.apply_subst_stack(v.clone());
+        }
         self.depth += 1;
         if self.depth > 20000 {
             self.depth -= 1;
@@ -2371,17 +2790,20 @@ impl<'a> Interp<'a> {
         let frame = Env::root(self.pending.clone());
         self.drop_frames.push(Vec::new());
         for (i, p) in m.sig.params.iter().enumerate() {
+            let pty = crate::ty::subst_ty(&self.prog.resolve_ty(&p.ty), &subst);
             if i == 0 {
                 if let Some(cell) = &receiver_cell {
-                    if p.mode == Mode::Edit || p.mode == Mode::View {
-                        // Share receiver cell only for edit; view methods should not replace it.
-                        if p.mode == Mode::Edit {
-                            frame.declare_cell(&p.name, cell.clone());
-                            continue;
-                        }
+                    if p.mode == Mode::View || p.mode == Mode::Edit {
+                        frame.declare_cell(&p.name, cell.clone());
+                        continue;
                     }
                 }
                 frame.declare(&p.name, receiver_val.clone());
+                if p.mode == Mode::Take {
+                    if let Some(cell_r) = frame.lookup(&p.name) {
+                        self.push_drop_entry(&cell_r, &pty);
+                    }
+                }
                 continue;
             }
             let (val, cell) = argvals.get(i).cloned().unwrap_or((Value::Unit, None));
@@ -2396,13 +2818,15 @@ impl<'a> Interp<'a> {
             }
             if p.mode == Mode::Take {
                 if let Some(cell_r) = frame.lookup(&p.name) {
-                    let ty = self.prog.resolve_ty(&p.ty);
-                    self.push_drop_entry(&cell_r, &ty);
+                    self.push_drop_entry(&cell_r, &pty);
                 }
             }
         }
-        self.ret_stack.push(self.prog.resolve_ty(&m.sig.ret));
+        let ret_ty = crate::ty::subst_ty(&self.prog.resolve_ty(&m.sig.ret), &subst);
+        self.ret_stack.push(ret_ty);
+        self.subst_stack.push(subst);
         let res = self.eval_body(&m.def.body, &frame);
+        self.subst_stack.pop();
         self.ret_stack.pop();
         let res = self.finish_drop_frame(res);
         drop(frame);
@@ -2411,12 +2835,49 @@ impl<'a> Interp<'a> {
             Err(e) => Err(e),
         };
         self.depth -= 1;
-        let _ = imp;
         match res {
             Ok(v) => Ok(v),
             Err(Trap::Return(v)) => Ok(v),
             Err(e) => Err(e),
         }
+    }
+
+    fn call_impl_method(&mut self, contract: &str, method: &str, argvals: Vec<(Value, Option<Cell>)>, dynamic: bool) -> R<Value> {
+        let _ = dynamic;
+        if argvals.is_empty() {
+            return Err(Trap::Panic(format!("contract method '{}' needs a receiver", method)));
+        }
+        // Unwrap dynamic Any receiver.
+        let receiver_val = match &argvals[0].0 {
+            Value::Any { value, .. } => (**value).clone(),
+            v => v.clone(),
+        };
+        let receiver_cell = argvals[0].1.clone();
+        let mut found: Option<(usize, ImplMethod)> = None;
+        for (idx, imp) in self.prog.impls.iter().enumerate() {
+            if imp.contract != contract {
+                continue;
+            }
+            if let Some(m) = imp.methods.get(method) {
+                if self.value_matches_ty(&receiver_val, &imp.ty) {
+                    found = Some((idx, m.clone()));
+                    break;
+                }
+            }
+        }
+        let (idx, m) = match found {
+            Some(x) => x,
+            None => {
+                return Err(Trap::Panic(format!(
+                    "no implementation of {} for {} (method {})",
+                    contract,
+                    value_type_name(&receiver_val),
+                    method
+                )))
+            }
+        };
+        let _ = &m;
+        self.call_impl_at(idx, method, argvals, &HashMap::new())
     }
 
     fn eval_args(&mut self, args: &[Expr], modes: &[Mode], env: &Env) -> R<Vec<(Value, Option<Cell>)>> {
@@ -2447,7 +2908,7 @@ impl<'a> Interp<'a> {
             Value::CaneRef(canon) => self.call_cane_ref(&canon, argvals, env),
             Value::BuiltinRef(name) => {
                 let vals: Vec<Value> = argvals.into_iter().map(|(v, _)| v).collect();
-                self.apply_builtin(&name, vals, &[], 0)
+                self.apply_builtin(&name, vals, &[], 0, Some(env))
             }
             other => Err(Trap::Panic(format!("cannot call {}", display_value(&other)))),
         }
@@ -2497,7 +2958,7 @@ impl<'a> Interp<'a> {
             }
             ExprKind::Call(callee, args) => self.eval_call(e, callee, args, env),
             ExprKind::Let { mutable, name, ty, value } => {
-                let declared_any = matches!(ty, Some(TypeExpr::Any(_, _)));
+                let declared_any = matches!(ty, Some(TypeExpr::Any(_, _, _)));
                 if !declared_any {
                     self.mark_moved_expr(value, env);
                 }
@@ -2782,14 +3243,30 @@ impl<'a> Interp<'a> {
                             Ok(fields.first().map(|(_, v)| v.clone()).unwrap_or(Value::Unit))
                         } else {
                             let mut err = fields.first().map(|(_, v)| v.clone()).unwrap_or(Value::Unit);
-                            // convert Text error to Problem when the current cane returns Problem errors
-                            let expected_err = self.ret_stack.last().cloned().and_then(|t| match self.prog.resolve_ty(&t) {
-                                Ty::Named(n, args) if n == "Prelude.Outcome" && args.len() == 2 => Some(self.prog.resolve_ty(&args[1])),
-                                _ => None,
-                            });
-                            if let (Some(Ty::Named(n, _)), Value::Text(s)) = (&expected_err, &err) {
-                                if n == "Prelude.Problem" {
-                                    err = problem_value("error", s, vec![]);
+                            if let Some(conv) = self.prog.try_conversions.get(&e.id).cloned() {
+                                let (idx, subst) = match conv.impl_idx {
+                                    Some(i) => {
+                                        let subst = conv
+                                            .subst
+                                            .iter()
+                                            .map(|(k, v)| (k.clone(), self.apply_subst_stack(v.clone())))
+                                            .collect::<HashMap<_, _>>();
+                                        (Some(i), subst)
+                                    }
+                                    None => {
+                                        match self.find_error_from_runtime(&err, &conv) {
+                                            Some((i, m)) => (Some(i), m),
+                                            None => (None, HashMap::new()),
+                                        }
+                                    }
+                                };
+                                if let Some(idx) = idx {
+                                    let imp_ty = self.prog.impls.get(idx).map(|i| i.ty.clone()).unwrap_or(Ty::Error);
+                                    let mut subst = subst;
+                                    subst.entry("Self".to_string()).or_insert_with(|| self.prog.resolve_ty(&imp_ty));
+                                    err = self.call_impl_at(idx, "error-from", vec![(err, None)], &subst)?;
+                                } else {
+                                    return Err(Trap::Panic("no Error-From implementation at runtime".into()));
                                 }
                             }
                             Err(Trap::Return(outcome_err(err)))
@@ -2805,17 +3282,26 @@ impl<'a> Interp<'a> {
             ExprKind::Spawn(inner) => {
                 // The interpreter runs structured tasks eagerly and stores the result.
                 let v = self.eval_expr(inner, env)?;
-                let result = self.call_value(
-                    v,
-                    vec![],
-                    env,
-                )?;
-                Ok(Value::Task(Rc::new(RefCell::new(Some(result)))))
+                let parent = self.current_tokens.last().cloned().unwrap_or_else(|| self.root_token.clone());
+                let child_token = token_new(Some(parent));
+                self.current_tokens.push(child_token.clone());
+                let call_res = self.call_value(v, vec![], env);
+                self.current_tokens.pop();
+                let result = call_res?;
+                let result_ty = match self.prog.expr_type(e.id) {
+                    Ty::Task(t) => (*t).clone(),
+                    _ => self.value_ty_of(&result).unwrap_or(Ty::Error),
+                };
+                Ok(Value::Task(Rc::new(RefCell::new(TaskState {
+                    result: Some(result),
+                    ty: result_ty,
+                    token: child_token,
+                }))))
             }
             ExprKind::Await(inner) => {
                 let v = self.eval_expr(inner, env)?;
                 match v {
-                    Value::Task(cell) => match cell.borrow_mut().take() {
+                    Value::Task(cell) => match cell.borrow_mut().result.take() {
                         Some(v) => Ok(v),
                         None => Err(Trap::Panic("await on a task that was already awaited".into())),
                     },
@@ -2944,7 +3430,7 @@ impl<'a> Interp<'a> {
             for a in args {
                 vals.push(self.eval_expr(a, env)?);
             }
-            return self.apply_builtin(name, vals, args, call.id);
+            return self.apply_builtin(name, vals, args, call.id, Some(env));
         }
         if let Some(Resolve::Builtin(name)) = &call_res {
             match name.as_str() {
@@ -2979,14 +3465,18 @@ impl<'a> Interp<'a> {
             for a in args {
                 vals.push(self.eval_expr(a, env)?);
             }
-            return self.apply_builtin(name, vals, args, call.id);
+            return self.apply_builtin(name, vals, args, call.id, Some(env));
         }
         if let Some(res) = call_res.clone() {
             match res {
                 Resolve::ContractMethod { contract, method, dynamic, .. } => {
                     let modes = self.prog.call_modes.get(&call.id).cloned().unwrap_or_default();
                     let argvals = self.eval_args(args, &modes, env)?;
-                    return self.call_impl_method(&contract, &method, argvals, dynamic);
+                    let subst = self.resolved_call_subst(call.id);
+                    self.subst_stack.push(subst);
+                    let r = self.call_impl_method(&contract, &method, argvals, dynamic);
+                    self.subst_stack.pop();
+                    return r;
                 }
                 _ => {}
             }
@@ -3001,10 +3491,11 @@ impl<'a> Interp<'a> {
             }
             return self.make_constructor(&blueprint, &case, vals);
         }
-        if let Some(Resolve::Cane { canon }) = self.prog.resolved.get(&callee.id) {
+        if let Some(Resolve::Cane { canon }) = self.prog.resolved.get(&callee.id).cloned() {
             let modes = self.prog.call_modes.get(&call.id).cloned().unwrap_or_default();
             let argvals = self.eval_args(args, &modes, env)?;
-            return self.call_cane_ref(canon, argvals, env);
+            let subst = self.resolved_call_subst(call.id);
+            return self.call_named_with_subst(&canon, argvals, env, subst);
         }
         if let Some(Resolve::Const { canon }) = self.prog.resolved.get(&callee.id) {
             let v = self.eval_const(&canon.clone())?;
@@ -3077,36 +3568,70 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn eval_const(&mut self, canon: &str) -> R<Value> {
-        if let Some(v) = self.consts.get(canon) {
-            return Ok(v.clone());
+    /// Evaluate a top-level const/static initializer during compile-time
+    /// validation, storing the result into the evaluator caches so dependent
+    /// declarations can reference it.
+    pub fn ctfe_eval_decl(&mut self, canon: &str, is_static: bool) -> Result<(), String> {
+        let ci = if is_static {
+            self.prog.statics.get(canon)
+        } else {
+            self.prog.consts.get(canon)
         }
-        let ci = self
-            .prog
-            .consts
-            .get(canon)
-            .ok_or_else(|| Trap::Panic(format!("unknown const {}", canon)))?
-            .clone();
+        .cloned()
+        .ok_or_else(|| format!("unknown declaration {}", canon))?;
         let env = Env::root(self.pending.clone());
-        let v = self.eval_expr(&ci.value, &env)?;
-        self.consts.insert(canon.to_string(), v.clone());
-        Ok(deep_clone_static(&v))
+        self.ret_stack.push(Ty::Unit);
+        let res = self.eval_expr(&ci.value, &env);
+        drop(env);
+        let drained = self.drain_pending();
+        self.ret_stack.pop();
+        if let Err(e) = drained {
+            return Err(match e {
+                Trap::Panic(m) => format!("panic: {}", m),
+                _ => "release failed during compile-time evaluation".to_string(),
+            });
+        }
+        match res {
+            Ok(v) => {
+                let sz = value_size(&v);
+                if self.ctfe_size_limit > 0 && sz > self.ctfe_size_limit {
+                    return Err(format!(
+                        "compile-time value size limit exceeded ({} > {})",
+                        sz, self.ctfe_size_limit
+                    ));
+                }
+                if is_static {
+                    self.statics.insert(canon.to_string(), v);
+                } else {
+                    self.consts.insert(canon.to_string(), v);
+                }
+                Ok(())
+            }
+            Err(Trap::Panic(m)) => Err(format!("panic: {}", m)),
+            Err(Trap::Return(_)) | Err(_) => {
+                Err("invalid control flow during compile-time evaluation".to_string())
+            }
+        }
+    }
+
+    fn eval_const(&mut self, canon: &str) -> R<Value> {
+        match self.consts.get(canon) {
+            Some(v) => Ok(deep_clone_static(v)),
+            None => Err(Trap::Panic(format!(
+                "const '{}' referenced before initialization",
+                canon
+            ))),
+        }
     }
 
     fn eval_static(&mut self, canon: &str) -> R<Value> {
-        if let Some(v) = self.statics.get(canon) {
-            return Ok(deep_clone_static(v));
+        match self.statics.get(canon) {
+            Some(v) => Ok(deep_clone_static(v)),
+            None => Err(Trap::Panic(format!(
+                "static '{}' referenced before initialization",
+                canon
+            ))),
         }
-        let ci = self
-            .prog
-            .statics
-            .get(canon)
-            .ok_or_else(|| Trap::Panic(format!("unknown static {}", canon)))?
-            .clone();
-        let env = Env::root(self.pending.clone());
-        let v = self.eval_expr(&ci.value, &env)?;
-        self.statics.insert(canon.to_string(), v.clone());
-        Ok(deep_clone_static(&v))
     }
 
     fn match_pattern(&self, pat: &Pattern, val: &Value, binds: &mut Vec<(String, Value)>) -> bool {
@@ -3131,41 +3656,57 @@ impl<'a> Interp<'a> {
                 false
             }
             Pattern::Ctor(name, subs, _) => {
-                let ci = match self.prog.constructors.get(name) {
-                    Some(c) => c,
-                    None => return false,
-                };
-                match (val, &ci.case) {
-                    (Value::Choice { canon, case, fields, .. }, Some(cname)) => {
-                        if canon != &ci.bp_canon || case != cname || fields.len() != subs.len() {
-                            return false;
-                        }
-                        let mut tmp = Vec::new();
-                        for (sp, (_, fv)) in subs.iter().zip(fields.iter()) {
-                            if !self.match_pattern(sp, fv, &mut tmp) {
-                                return false;
+                let lookup = name.rsplit("::").next().unwrap_or(name);
+                let cands = self.prog.constructor_candidates(lookup);
+                for ci in cands {
+                    if let Value::Any { value, .. } = val {
+                        return self.match_pattern(pat, value, binds);
+                    }
+                    let matched = match (val, &ci.case) {
+                        (Value::Choice { canon, case, fields, .. }, Some(cname)) => {
+                            if canon != &ci.bp_canon || case != cname || fields.len() != subs.len() {
+                                false
+                            } else {
+                                let mut tmp = Vec::new();
+                                let mut ok = true;
+                                for (sp, (_, fv)) in subs.iter().zip(fields.iter()) {
+                                    if !self.match_pattern(sp, fv, &mut tmp) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if ok {
+                                    binds.extend(tmp);
+                                }
+                                ok
                             }
                         }
-                        binds.extend(tmp);
-                        true
-                    }
-                    (Value::Record { canon, fields }, None) => {
-                        if canon != &ci.bp_canon || fields.borrow().len() != subs.len() {
-                            return false;
-                        }
-                        let fs = fields.borrow();
-                        let mut tmp = Vec::new();
-                        for (sp, (_, fv)) in subs.iter().zip(fs.iter()) {
-                            if !self.match_pattern(sp, fv, &mut tmp) {
-                                return false;
+                        (Value::Record { canon, fields }, None) => {
+                            if canon != &ci.bp_canon || fields.borrow().len() != subs.len() {
+                                false
+                            } else {
+                                let fs = fields.borrow();
+                                let mut tmp = Vec::new();
+                                let mut ok = true;
+                                for (sp, (_, fv)) in subs.iter().zip(fs.iter()) {
+                                    if !self.match_pattern(sp, fv, &mut tmp) {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if ok {
+                                    binds.extend(tmp);
+                                }
+                                ok
                             }
                         }
-                        binds.extend(tmp);
-                        true
+                        _ => false,
+                    };
+                    if matched {
+                        return true;
                     }
-                    (Value::Any { value, .. }, _) => self.match_pattern(pat, value, binds),
-                    _ => false,
                 }
+                false
             }
         }
     }
@@ -3214,8 +3755,98 @@ impl<'a> Interp<'a> {
         match v {
             Value::Float(f) => Ok(*f),
             Value::Int(i) => Ok(*i as f64),
+            Value::Char(c) => Ok(*c as u32 as f64),
+            Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
             other => Err(Trap::Panic(format!("{} expects a number, got {}", what, display_value(other)))),
         }
+    }
+
+    fn scalar_to_f64(&self, v: &Value, ty: &Ty) -> f64 {
+        match v {
+            Value::Int(i) => match self.prog.resolve_ty(ty) {
+                Ty::Int(w) => int_width_value(*i, w) as f64,
+                _ => *i as f64,
+            },
+            Value::Float(f) => *f,
+            Value::Char(c) => *c as u32 as f64,
+            Value::Bool(b) => if *b { 1.0 } else { 0.0 },
+            _ => 0.0,
+        }
+    }
+
+    fn scalar_to_i128(&self, v: &Value, ty: &Ty) -> R<i128> {
+        match v {
+            Value::Int(i) => match self.prog.resolve_ty(ty) {
+                Ty::Int(w) => Ok(int_width_value(*i, w)),
+                _ => Ok(*i as i128),
+            },
+            Value::Char(c) => Ok(*c as u32 as i128),
+            Value::Bool(b) => Ok(if *b { 1 } else { 0 }),
+            other => Err(Trap::Panic(format!("conversion expects a scalar, got {}", display_value(other)))),
+        }
+    }
+
+    fn safe_convert(&self, name: &str, v: &Value, src_ty: &Ty) -> R<Value> {
+        if name == "to-f64" || name == "to-f32" {
+            let x = self.scalar_to_f64(v, src_ty);
+            if name == "to-f32" {
+                return Ok(Value::Float((x as f32) as f64));
+            }
+            return Ok(Value::Float(x));
+        }
+        if name == "to-char" {
+            if let Value::Char(c) = v {
+                return Ok(Value::Char(*c));
+            }
+            if matches!(v, Value::Float(_)) {
+                return Err(Trap::Panic("float-to-char conversion out of range".into()));
+            }
+            let x = self.scalar_to_i128(v, src_ty)?;
+            if !(0..=0x10FFFF).contains(&x) || (0xD800..=0xDFFF).contains(&x) {
+                return Err(Trap::Panic("char conversion out of range".into()));
+            }
+            return Ok(Value::Char(char::from_u32(x as u32).unwrap()));
+        }
+        if name == "to-bool" {
+            if let Value::Bool(b) = v {
+                return Ok(Value::Bool(*b));
+            }
+            let x = self.scalar_to_i128(v, src_ty)?;
+            return match x {
+                0 => Ok(Value::Bool(false)),
+                1 => Ok(Value::Bool(true)),
+                _ => Err(Trap::Panic("bool conversion out of range".into())),
+            };
+        }
+        let tw = conv_target_width(name)
+            .ok_or_else(|| Trap::Panic(format!("unknown conversion {}", name)))?;
+        if let Value::Float(f) = v {
+            let t = f.trunc();
+            let bits = tw.bits();
+            let ok = if t.is_finite() {
+                if tw.signed() {
+                    let bound = (1u128 << (bits - 1)) as f64;
+                    t >= -bound && t < bound
+                } else {
+                    let bound = (1u128 << bits) as f64;
+                    t >= 0.0 && t < bound
+                }
+            } else {
+                false
+            };
+            if !ok {
+                return Err(Trap::Panic("float-to-integer conversion out of range".into()));
+            }
+            return Ok(Value::Int(int_width_raw_from(t as i128, tw)));
+        }
+        if let Value::Char(c) = v {
+            if name == "to-char" {
+                return Ok(Value::Char(*c));
+            }
+            let _ = c;
+        }
+        let x = self.scalar_to_i128(v, src_ty)?;
+        Ok(Value::Int(int_width_raw_from(x, tw)))
     }
 
     fn as_text(&self, v: &Value) -> R<Rc<String>> {
@@ -3541,7 +4172,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn apply_builtin(&mut self, name: &str, vals: Vec<Value>, args: &[Expr], call_id: u32) -> R<Value> {
+    fn apply_builtin(&mut self, name: &str, vals: Vec<Value>, args: &[Expr], call_id: u32, env: Option<&Env>) -> R<Value> {
         match name {
             "ptr-null" => Ok(Value::Int(0)),
             "ptr-from-int" | "ptr-to-int" | "ptr-cast" => {
@@ -3923,21 +4554,59 @@ impl<'a> Interp<'a> {
                 if vals.len() != 2 {
                     return Err(Trap::Panic("min/max expect 2 operands".into()));
                 }
-                if matches!(vals[0], Value::Float(_)) || matches!(vals[1], Value::Float(_)) {
+                let ty = self.prog.resolve_ty(&self.prog.expr_type(call_id));
+                if matches!(ty, Ty::Float(_)) || matches!(ty, Ty::Error) {
                     let a = self.as_float(&vals[0], name)?;
                     let b = self.as_float(&vals[1], name)?;
-                    Ok(Value::Float(if name == "min" { a.min(b) } else { a.max(b) }))
+                    let r = if name == "min" {
+                        if a.is_nan() {
+                            if b.is_nan() { a } else { b }
+                        } else if b.is_nan() {
+                            a
+                        } else if a < b { a } else { b }
+                    } else {
+                        if a.is_nan() {
+                            if b.is_nan() { a } else { b }
+                        } else if b.is_nan() {
+                            a
+                        } else if a > b { a } else { b }
+                    };
+                    Ok(Value::Float(r))
+                } else if let Ty::Int(w) = ty {
+                    let a = int_width_value(self.as_int(&vals[0], name)? as i64, w);
+                    let b = int_width_value(self.as_int(&vals[1], name)? as i64, w);
+                    let r = if name == "min" { a.min(b) } else { a.max(b) };
+                    Ok(Value::Int(int_width_store(r, w)))
                 } else {
                     let a = self.as_int(&vals[0], name)?;
                     let b = self.as_int(&vals[1], name)?;
                     Ok(Value::Int(if name == "min" { a.min(b) } else { a.max(b) } as i64))
                 }
             }
-            "abs" => match vals.first() {
-                Some(Value::Float(f)) => Ok(Value::Float(f.abs())),
-                Some(Value::Int(i)) => Ok(Value::Int(i.wrapping_abs())),
-                _ => Err(Trap::Panic("abs expects a number".into())),
-            },
+            "abs" => {
+                let aty = self.prog.resolve_ty(&self.prog.expr_type(call_id));
+                match vals.first() {
+                    Some(Value::Float(f)) => Ok(Value::Float(f.abs())),
+                    Some(Value::Int(i)) => {
+                        if let Ty::Int(w) = aty {
+                            if !w.signed() {
+                                return Ok(Value::Int(*i));
+                            }
+                            let v = int_width_value(*i, w);
+                            if v == int_width_min(w) {
+                                return Err(Trap::Panic("integer overflow".into()));
+                            }
+                            let r = if v < 0 { -v } else { v };
+                            Ok(Value::Int(int_width_store(r, w)))
+                        } else if *i == i64::MIN {
+                            Err(Trap::Panic("integer overflow".into()))
+                        } else {
+                            Ok(Value::Int(i.wrapping_abs()))
+                        }
+                    }
+                    _ => Err(Trap::Panic("abs expects a number".into())),
+                }
+            }
             "format" => {
                 if vals.is_empty() {
                     return Err(Trap::Panic("format needs a template".into()));
@@ -3983,35 +4652,70 @@ impl<'a> Interp<'a> {
             }
             "bytes-zero" => {
                 let n = self.as_int(&vals[0], "bytes-zero")? as usize;
+                self.ctfe_check_size(n)?;
                 Ok(Value::Bytes(Rc::new(RefCell::new(vec![0u8; n]))))
             }
             "bytes-filled" => {
                 let n = self.as_int(&vals[0], "bytes-filled")? as usize;
+                self.ctfe_check_size(n)?;
                 let v = self.as_int(&vals[1], "bytes-filled")? as u8;
                 Ok(Value::Bytes(Rc::new(RefCell::new(vec![v; n]))))
             }
-            "to-i64" | "to-u64" | "to-usize" | "to-u8" | "to-i32" | "to-u32" => match vals.first() {
-                Some(Value::Int(i)) => Ok(Value::Int(*i)),
-                Some(Value::Float(f)) => Ok(Value::Int(*f as i64)),
-                Some(Value::Char(c)) => Ok(Value::Int(*c as i64)),
-                Some(Value::Bool(b)) => Ok(Value::Int(if *b { 1 } else { 0 })),
-                _ => Err(Trap::Panic(format!("{} expects a number", name))),
-            },
-            "to-f64" | "to-f32" => match vals.first() {
-                Some(Value::Int(i)) => Ok(Value::Float(*i as f64)),
-                Some(Value::Float(f)) => Ok(Value::Float(*f)),
-                Some(Value::Char(c)) => Ok(Value::Float(*c as u32 as f64)),
-                _ => Err(Trap::Panic(format!("{} expects a number", name))),
-            },
+            "to-i8" | "to-i16" | "to-i32" | "to-i64" | "to-isize" | "to-u8" | "to-u16" | "to-u32"
+            | "to-u64" | "to-usize" | "to-f64" | "to-f32" | "to-char" | "to-bool" => {
+                let v = vals.first().cloned().unwrap_or(Value::Unit);
+                let src_ty = args
+                    .first()
+                    .map(|a| self.prog.resolve_ty(&self.prog.expr_type(a.id)))
+                    .unwrap_or(Ty::Error);
+                self.safe_convert(name, &v, &src_ty)
+            }
             "&" | "|" | "^" | "<<" | ">>" => {
+                if name == "<<" || name == ">>" {
+                    let rty = self.prog.resolve_ty(&self.prog.expr_type(call_id));
+                    let w = match rty {
+                        Ty::Int(w) => w,
+                        _ => IntWidth::I64,
+                    };
+                    let left = vals.first().and_then(|v| match v {
+                        Value::Int(i) => Some(*i),
+                        Value::Char(c) => Some(*c as i64),
+                        _ => None,
+                    }).ok_or_else(|| Trap::Panic(format!("{} expects an integer", name)))?;
+                    let count = self.as_int(&vals[1], name)?;
+                    if count < 0 || count >= w.bits() as i128 {
+                        return Err(Trap::Panic("shift count out of range".into()));
+                    }
+                    let bits = w.bits();
+                    let mask: u64 = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                    let count = count as u32;
+                    let res = if name == "<<" {
+                        let u = ((left as u64) & mask) << count;
+                        let u = u & mask;
+                        if w.signed() {
+                            let mut r = u;
+                            if bits < 64 && (r & (1u64 << (bits - 1))) != 0 {
+                                r |= !mask;
+                            }
+                            r as i64
+                        } else {
+                            u as i64
+                        }
+                    } else if w.signed() {
+                        let signed = int_width_value(left, w);
+                        int_width_store(signed >> count, w)
+                    } else {
+                        (((left as u64) & mask) >> count) as i64
+                    };
+                    return Ok(Value::Int(res));
+                }
                 let a = self.as_int(&vals[0], name)?;
                 let b = self.as_int(&vals[1], name)?;
                 let r = match name {
                     "&" => a & b,
                     "|" => a | b,
                     "^" => a ^ b,
-                    "<<" => a << (b as u32),
-                    _ => a >> (b as u32),
+                    _ => unreachable!(),
                 };
                 Ok(Value::Int(r as i64))
             }
@@ -4184,8 +4888,14 @@ impl<'a> Interp<'a> {
                 Some(Value::Bytes(b)) => Ok(Value::Bool(b.borrow().is_empty())),
                 _ => Err(Trap::Panic("empty? expects a List, Array, Bytes or Text".into())),
             },
-            "list" => Ok(Value::List(Rc::new(RefCell::new(vals)))),
-            "array" | "Array" => Ok(Value::ArrayRef(Rc::new(RefCell::new(vals)))),
+            "list" => {
+                self.ctfe_check_size(vals.len())?;
+                Ok(Value::List(Rc::new(RefCell::new(vals))))
+            }
+            "array" | "Array" => {
+                self.ctfe_check_size(vals.len())?;
+                Ok(Value::ArrayRef(Rc::new(RefCell::new(vals))))
+            }
             "array-filled" | "array-new" => {
                 let (n, fill_idx) = if vals.len() == 2 {
                     let n = self.as_int(&vals[0], name)?;
@@ -4198,6 +4908,7 @@ impl<'a> Interp<'a> {
                     let n = array_len_of(&ty).ok_or_else(|| Trap::Panic("cannot resolve array length".into()))?;
                     (n, 0usize)
                 };
+                self.ctfe_check_size(n)?;
                 let fill = vals.get(fill_idx).cloned().unwrap_or(Value::Unit);
                 let borrowed = args
                     .get(fill_idx)
@@ -4420,6 +5131,313 @@ impl<'a> Interp<'a> {
                 })),
                 _ => Ok(Value::Int(0)),
             },
+            "__token-new" => Ok(Value::Token(token_new(None))),
+            "current-token" => Ok(Value::Token(
+                self.current_tokens.last().cloned().unwrap_or_else(|| self.root_token.clone()),
+            )),
+            "__token-cancel!" => match vals.first() {
+                Some(Value::Token(t)) => {
+                    t.borrow_mut().canceled = true;
+                    Ok(Value::Bool(true))
+                }
+                _ => Err(Trap::Panic("__token-cancel! expects a CancellationToken".into())),
+            },
+            "__token-cancelled?" => match vals.first() {
+                Some(Value::Token(t)) => Ok(Value::Bool(token_is_cancelled(t))),
+                _ => Err(Trap::Panic("__token-cancelled? expects a CancellationToken".into())),
+            },
+            "task-token" => match vals.first() {
+                Some(Value::Task(st)) => Ok(Value::Token(st.borrow().token.clone())),
+                _ => Err(Trap::Panic("task-token expects a Task".into())),
+            },
+            "task-cancel!" | "task-cancel" => match vals.first() {
+                Some(Value::Task(st)) => {
+                    let tok = st.borrow().token.clone();
+                    tok.borrow_mut().canceled = true;
+                    Ok(Value::Bool(true))
+                }
+                _ => Err(Trap::Panic(format!("{} expects a Task", name))),
+            },
+            "await-checked" => match vals.first() {
+                Some(Value::Task(st)) => {
+                    let (tok, ty, res) = {
+                        let mut b = st.borrow_mut();
+                        (b.token.clone(), b.ty.clone(), b.result.take())
+                    };
+                    let canceled = token_is_cancelled(&tok);
+                    match res {
+                        Some(v) => {
+                            if canceled {
+                                let mut seen = HashSet::new();
+                                self.release_value(&v, &ty, None, &mut seen)?;
+                                self.drain_pending()?;
+                                Ok(outcome_err(cancelled_value()))
+                            } else {
+                                Ok(outcome_ok(v))
+                            }
+                        }
+                        None => Err(Trap::Panic("await on a task that was already awaited".into())),
+                    }
+                }
+                _ => Err(Trap::Panic("await-checked expects a Task".into())),
+            },
+            "Mutex" | "mutex-new" => {
+                let v = vals.first().cloned().unwrap_or(Value::Unit);
+                Ok(Value::Mutex(Rc::new(RefCell::new(MutexState { value: v, locked: false }))))
+            }
+            "RwLock" | "rwlock-new" => {
+                let v = vals.first().cloned().unwrap_or(Value::Unit);
+                Ok(Value::RwLock(Rc::new(RefCell::new(RwLockState { value: v, readers: 0, writer: false }))))
+            }
+            "mutex-lock" | "mutex-try-lock" => {
+                let m = match vals.first().cloned().and_then(|v| match v {
+                    Value::Mutex(m) => Some(m),
+                    Value::Shared(rc) => match &*rc.borrow() {
+                        Value::Mutex(m) => Some(m.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }) {
+                    Some(m) => m,
+                    None => return Err(Trap::Panic(format!("{} expects a Mutex", name))),
+                };
+                let mut st = m.borrow_mut();
+                if st.locked {
+                    if name == "mutex-try-lock" {
+                        return Ok(maybe_none());
+                    }
+                    return Err(Trap::Panic("mutex lock would deadlock: already locked".into()));
+                }
+                st.locked = true;
+                drop(st);
+                let g = Value::Guard(Rc::new(RefCell::new(GuardState {
+                    kind: 0,
+                    mutex: Some(m),
+                    rwlock: None,
+                    released: false,
+                })));
+                if name == "mutex-try-lock" {
+                    Ok(maybe_some(g))
+                } else {
+                    Ok(g)
+                }
+            }
+            "rwlock-read-lock" | "rwlock-read-try-lock" => {
+                let r = match vals.first().cloned().and_then(|v| match v {
+                    Value::RwLock(r) => Some(r),
+                    Value::Shared(rc) => match &*rc.borrow() {
+                        Value::RwLock(r) => Some(r.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }) {
+                    Some(r) => r,
+                    None => return Err(Trap::Panic(format!("{} expects an RwLock", name))),
+                };
+                let mut st = r.borrow_mut();
+                if st.writer {
+                    if name.ends_with("try-lock") {
+                        return Ok(maybe_none());
+                    }
+                    return Err(Trap::Panic("rwlock read lock would deadlock: writer active".into()));
+                }
+                st.readers += 1;
+                drop(st);
+                let g = Value::Guard(Rc::new(RefCell::new(GuardState {
+                    kind: 1,
+                    mutex: None,
+                    rwlock: Some(r),
+                    released: false,
+                })));
+                if name.ends_with("try-lock") {
+                    Ok(maybe_some(g))
+                } else {
+                    Ok(g)
+                }
+            }
+            "rwlock-write-lock" | "rwlock-write-try-lock" => {
+                let r = match vals.first().cloned().and_then(|v| match v {
+                    Value::RwLock(r) => Some(r),
+                    Value::Shared(rc) => match &*rc.borrow() {
+                        Value::RwLock(r) => Some(r.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }) {
+                    Some(r) => r,
+                    None => return Err(Trap::Panic(format!("{} expects an RwLock", name))),
+                };
+                let mut st = r.borrow_mut();
+                if st.writer || st.readers > 0 {
+                    if name.ends_with("try-lock") {
+                        return Ok(maybe_none());
+                    }
+                    return Err(Trap::Panic("rwlock write lock would deadlock: lock busy".into()));
+                }
+                st.writer = true;
+                drop(st);
+                let g = Value::Guard(Rc::new(RefCell::new(GuardState {
+                    kind: 2,
+                    mutex: None,
+                    rwlock: Some(r),
+                    released: false,
+                })));
+                if name.ends_with("try-lock") {
+                    Ok(maybe_some(g))
+                } else {
+                    Ok(g)
+                }
+            }
+            "mutex-guard-get" | "rwlock-read-guard-get" | "rwlock-write-guard-get" => {
+                let g = match vals.first() {
+                    Some(Value::Guard(g)) => g,
+                    _ => return Err(Trap::Panic(format!("{} expects a guard", name))),
+                };
+                let gb = g.borrow();
+                match guard_owner_value(&gb) {
+                    Some(v) => Ok(v),
+                    None => Err(Trap::Panic("use of released lock guard".into())),
+                }
+            }
+            "mutex-guard-set!" | "rwlock-write-guard-set!" => {
+                let g = match vals.first() {
+                    Some(Value::Guard(g)) => g,
+                    _ => return Err(Trap::Panic(format!("{} expects a guard", name))),
+                };
+                let newv = vals.get(1).cloned().unwrap_or(Value::Unit);
+                let gb = g.borrow();
+                if gb.released {
+                    return Err(Trap::Panic("use of released lock guard".into()));
+                }
+                match gb.kind {
+                    0 => {
+                        let m = gb.mutex.as_ref().unwrap();
+                        let old = std::mem::replace(&mut m.borrow_mut().value, newv);
+                        drop(gb);
+                        self.release_old_value(&old);
+                    }
+                    2 => {
+                        let r = gb.rwlock.as_ref().unwrap();
+                        let old = std::mem::replace(&mut r.borrow_mut().value, newv);
+                        drop(gb);
+                        self.release_old_value(&old);
+                    }
+                    _ => return Err(Trap::Panic("guard does not allow mutation".into())),
+                }
+                Ok(Value::Unit)
+            }
+            "guard-release!" => {
+                if let Some(Value::Guard(g)) = vals.first() {
+                    g.borrow_mut().release();
+                }
+                Ok(Value::Unit)
+            }
+            "mutex-with" => {
+                let m = match vals.first().cloned().and_then(|v| match v {
+                    Value::Mutex(m) => Some(m),
+                    Value::Shared(rc) => match &*rc.borrow() {
+                        Value::Mutex(m) => Some(m.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }) {
+                    Some(m) => m,
+                    None => return Err(Trap::Panic("mutex-with expects a Mutex".into())),
+                };
+                let f = vals.get(1).cloned().ok_or_else(|| Trap::Panic("mutex-with expects a closure".into()))?;
+                {
+                    let mut st = m.borrow_mut();
+                    if st.locked {
+                        return Err(Trap::Panic("mutex lock would deadlock: already locked".into()));
+                    }
+                    st.locked = true;
+                }
+                let cell = Rc::new(RefCell::new(std::mem::replace(
+                    &mut m.borrow_mut().value,
+                    Value::Unit,
+                )));
+                let argval = cell.borrow().clone();
+                let res = self.call_value(
+                    f,
+                    vec![(argval, Some(cell.clone()))],
+                    env.ok_or_else(|| Trap::Panic("mutex-with outside evaluation context".into()))?,
+                );
+                {
+                    let mut st = m.borrow_mut();
+                    st.value = cell.borrow().clone();
+                    st.locked = false;
+                }
+                res
+            }
+            "rwlock-read-with" => {
+                let r = match vals.first().cloned().and_then(|v| match v {
+                    Value::RwLock(r) => Some(r),
+                    Value::Shared(rc) => match &*rc.borrow() {
+                        Value::RwLock(r) => Some(r.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }) {
+                    Some(r) => r,
+                    None => return Err(Trap::Panic("rwlock-read-with expects an RwLock".into())),
+                };
+                let f = vals.get(1).cloned().ok_or_else(|| Trap::Panic("rwlock-read-with expects a closure".into()))?;
+                let val = {
+                    let mut st = r.borrow_mut();
+                    if st.writer {
+                        return Err(Trap::Panic("rwlock read lock would deadlock: writer active".into()));
+                    }
+                    st.readers += 1;
+                    st.value.clone()
+                };
+                let res = self.call_value(
+                    f,
+                    vec![(val, None)],
+                    env.ok_or_else(|| Trap::Panic("rwlock-read-with outside evaluation context".into()))?,
+                );
+                {
+                    let mut st = r.borrow_mut();
+                    st.readers = st.readers.saturating_sub(1);
+                }
+                res
+            }
+            "rwlock-write-with" => {
+                let r = match vals.first().cloned().and_then(|v| match v {
+                    Value::RwLock(r) => Some(r),
+                    Value::Shared(rc) => match &*rc.borrow() {
+                        Value::RwLock(r) => Some(r.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }) {
+                    Some(r) => r,
+                    None => return Err(Trap::Panic("rwlock-write-with expects an RwLock".into())),
+                };
+                let f = vals.get(1).cloned().ok_or_else(|| Trap::Panic("rwlock-write-with expects a closure".into()))?;
+                {
+                    let mut st = r.borrow_mut();
+                    if st.writer || st.readers > 0 {
+                        return Err(Trap::Panic("rwlock write lock would deadlock: lock busy".into()));
+                    }
+                    st.writer = true;
+                }
+                let cell = Rc::new(RefCell::new(std::mem::replace(
+                    &mut r.borrow_mut().value,
+                    Value::Unit,
+                )));
+                let argval = cell.borrow().clone();
+                let res = self.call_value(
+                    f,
+                    vec![(argval, Some(cell.clone()))],
+                    env.ok_or_else(|| Trap::Panic("rwlock-write-with outside evaluation context".into()))?,
+                );
+                {
+                    let mut st = r.borrow_mut();
+                    st.value = cell.borrow().clone();
+                    st.writer = false;
+                }
+                res
+            }
             "cell-new" | "Cell" => {
                 let v = vals.first().cloned().unwrap_or(Value::Unit);
                 Ok(Value::CellRef(Rc::new(RefCell::new(deep_clone(&v)))))

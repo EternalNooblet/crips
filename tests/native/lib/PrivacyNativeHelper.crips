@@ -1,0 +1,30 @@
+(set PrivacyNativeHelper
+  (export NativeSecret NativeChoice NativeChoiceOne NativeChoiceTwo NativeDup make-native-secret classify-native list-same)
+
+  (blueprint NativeSecret
+    (shown Int)
+    (private hidden Int))
+
+  (blueprint NativeChoice
+    (case Public (v Int))
+    (private case Hidden (v Int)))
+
+  (cane make-native-secret ((shown Int) (hidden Int)) -> NativeSecret
+    (NativeSecret shown hidden))
+
+  (cane classify-native ((c (view NativeChoice))) -> Text
+    (match c
+      ((Public v) (format "pub ~a" v))
+      ((Hidden _) "hidden")))
+
+  (blueprint NativeDup
+    (value Int))
+
+  (blueprint NativeChoiceOne
+    (case Same (n Int)))
+
+  (blueprint NativeChoiceTwo
+    (case Same (s Text)))
+
+  (cane list-same ((x Int)) -> NativeChoiceOne
+    (NativeChoiceOne::Same x)))

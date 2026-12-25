@@ -1,0 +1,2 @@
+(set ArithShiftNegative
+  (cane main () -> () (println (int->text (to-i64 (<< 1u8 -1))))))

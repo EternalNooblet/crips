@@ -1,0 +1,3 @@
+(set CompileFail
+  (cane main () -> Int
+    (await-checked 5)))

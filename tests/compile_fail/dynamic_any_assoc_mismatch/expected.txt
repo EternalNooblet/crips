@@ -1,0 +1,1 @@
+binding 'a' declared as (any Container Text) but value has type Boxed
