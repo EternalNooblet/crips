@@ -229,61 +229,66 @@
         <h2 class="sr-only" id="metrics-title">crips in numbers</h2>
         <div class="metrics-grid">
           <div class="metric">
-            <div class="metric-head">
-              <div class="metric-value">1.364<span class="metric-unit">×</span></div>
-              <svg class="metric-figure metric-figure--clock" viewBox="0 0 64 56" aria-hidden="true" focusable="false">
-                <circle class="clock-face" cx="32" cy="28" r="20"/>
-                <path class="clock-tick" d="M32 10v3M50 28h-3M32 46v-3M14 28h3"/>
-                <path class="clock-hand clock-hand--baseline" d="M32 28V13"/>
-                <path class="clock-arc" d="M32 12a16 16 0 0 1 13.86 8"/>
-                <path class="clock-hand" d="M32 28l13.86-8"/>
-                <circle class="clock-pin" cx="32" cy="28" r="2.2"/>
-              </svg>
-            </div>
+            <div class="metric-value">1.364<span class="metric-unit">×</span></div>
             <div class="metric-label">Faster than Blood</div>
             <p class="metric-desc">Geomean runtime across five identical workloads. Also 1.258× faster than Rust.</p>
+            <div class="metric-graph metric-graph--time" aria-hidden="true">
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">crips</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 73.3%"></span></span>
+              </div>
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">blood</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--muted" style="width: 100%"></span></span>
+              </div>
+              <span class="metric-graph-caption">relative time · lower is better</span>
+            </div>
           </div>
           <div class="metric">
-            <div class="metric-head">
-              <div class="metric-value">10.75<span class="metric-unit">×</span></div>
-              <svg class="metric-figure metric-figure--size" viewBox="0 0 64 56" aria-hidden="true" focusable="false">
-                <path class="size-baseline" d="M12 48h40"/>
-                <rect class="size-bar size-bar--crips" x="18" y="44" width="10" height="4"/>
-                <rect class="size-bar size-bar--baseline" x="36" y="4" width="10" height="44"/>
-              </svg>
-            </div>
+            <div class="metric-value">10.75<span class="metric-unit">×</span></div>
             <div class="metric-label">Smaller binaries than Blood</div>
             <p class="metric-desc">Stripped native executables from 6.9 to 9.5 KB — 35.80× smaller than Rust.</p>
+            <div class="metric-graph metric-graph--size" aria-hidden="true">
+              <div class="metric-bars">
+                <div class="metric-bars-plot">
+                  <span class="metric-bar metric-bar--crips" style="height: 9.3%"></span>
+                  <span class="metric-bar metric-bar--blood" style="height: 100%"></span>
+                </div>
+                <div class="metric-bars-labels">
+                  <span class="metric-graph-name">crips</span>
+                  <span class="metric-graph-name">blood</span>
+                </div>
+              </div>
+              <span class="metric-graph-caption">relative binary size · lower is better</span>
+            </div>
           </div>
           <div class="metric">
-            <div class="metric-head">
-              <div class="metric-value">7.74<span class="metric-unit">×</span></div>
-              <svg class="metric-figure metric-figure--clock" viewBox="0 0 64 56" aria-hidden="true" focusable="false">
-                <circle class="clock-face" cx="32" cy="28" r="20"/>
-                <path class="clock-tick" d="M32 10v3M50 28h-3M32 46v-3M14 28h3"/>
-                <path class="clock-hand clock-hand--baseline" d="M32 28V13"/>
-                <path class="clock-arc" d="M32 12A16 16 0 0 1 45.86 36"/>
-                <path class="clock-hand" d="M32 28L45.86 36"/>
-                <circle class="clock-pin" cx="32" cy="28" r="2.2"/>
-              </svg>
-            </div>
+            <div class="metric-value">7.74<span class="metric-unit">×</span></div>
             <div class="metric-label">Faster compiles than Blood</div>
             <p class="metric-desc">Clean builds in 80–101 ms — 18.16× faster than Rust.</p>
+            <div class="metric-graph metric-graph--time" aria-hidden="true">
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">crips</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 12.9%"></span></span>
+              </div>
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">blood</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--muted" style="width: 100%"></span></span>
+              </div>
+              <span class="metric-graph-caption">relative time · lower is better</span>
+            </div>
           </div>
           <div class="metric">
-            <div class="metric-head">
-              <div class="metric-value">0</div>
-              <svg class="metric-figure metric-figure--clock" viewBox="0 0 64 56" aria-hidden="true" focusable="false">
-                <circle class="clock-ring" cx="32" cy="28" r="24"/>
-                <circle class="clock-face" cx="32" cy="28" r="19"/>
-                <path class="clock-tick" d="M32 11v3M49 28h-3M32 45v-3M15 28h3"/>
-                <path class="clock-hand" d="M32 28V18"/>
-                <path class="clock-hand" d="M32 28V12"/>
-                <circle class="clock-pin" cx="32" cy="28" r="2.2"/>
-              </svg>
-            </div>
+            <div class="metric-value">0</div>
             <div class="metric-label">GC pauses</div>
             <p class="metric-desc">Deterministic ownership and cleanup. No stop-the-world collector, ever.</p>
+            <div class="metric-graph metric-graph--time" aria-hidden="true">
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">crips</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 100%"></span></span>
+              </div>
+              <span class="metric-graph-caption">0 pauses · uninterrupted execution</span>
+            </div>
           </div>
         </div>
       </div>
