@@ -3,27 +3,63 @@
 **Status:** design baseline + implementation status  
 **Date:** 2026-12-24
 
+> **Implementation documentation:** `docs/SPEC.md` is the authoritative
+> description of what is implemented and tested today; `docs/SAFETY.md` records
+> the engineering safety argument, assumptions, evidence, and open gaps;
+> `docs/PARITY.md` maps features to tests and audits parity. Sections 4–13 below
+> remain the long-term design baseline; where they describe features not yet
+> implemented (or implemented with limits), `docs/SPEC.md` §17 and
+> `docs/PARITY.md` win.
+
 ## 0. Current status
 
-A working v0.2 bootstrap exists. It is not a complete 1.0 implementation. Current scope is **only the crips language**: memory/ownership semantics, task runtime semantics, unsafe surface, the standard-library surface the plan requires, interpreter/native parity, and the speed/size hard requirement. See `docs/HANDOFF.md` for the exact gaps.
+A working v0.2/v0.3 bootstrap exists. It is not a complete 1.0 implementation of
+every long-term plan idea. Current scope is **only the crips language**:
+memory/ownership semantics, task runtime semantics, unsafe surface, the
+standard-library surface the plan requires, interpreter/native parity, and the
+speed/size hard requirement. See `docs/HANDOFF.md` for the exact gaps and open
+audit caveats.
 
 ### What exists now
 
-- **Compiler (Rust seed):** S-expression reader, hygienic pure macro expander with fuel/depth limits, set/import resolver, local type inference, blueprints/records/choices/generics with defaults, pattern matching and exhaustiveness checking, contracts (default methods, `where` bounds, static and dynamic `(any Contract)` dispatch including generic impls and edit-through-`any` writeback), `Copy`/`Release` marker contracts with field validation, `Outcome`/`?` error conversion, unsafe blocks, first-class generic canes, and an ownership/territory checker (take moves, immutable-edit rejection, stored-view last-use conflict detection, view-escape rejection, region schemes, Task `Transfer`/`Share` capture checks).
-- **Execution:** tree-walking interpreter shared with the compiler's typed tables (`crips test`, `run --interp`) and a native backend lowering through clang/LLVM. Native supports closures, monomorphized generics, static + dynamic dispatch, edit-through-`any` writeback, pthread `spawn`/`await` with task-core sharing, structured scope auto-join and a stackful work-stealing worker pool, deterministic `Release` lowering plus List/Bytes/Box cleanup and value guards, allocation-tracked Text/temporary/closure reclamation at runtime cleanup, and text/bytes/list/read/write/parse builtins. Range analysis elides provably safe overflow checks; checked multiply-add fusion; checked unsigned self-tail accumulator lowering.
-- **Self-hosting (`selfhost/`) — complete:** `selfhost/compiler.crips` is the crips-written compiler: sets/exports/imports and aliases, consts, records/choices/pattern matching, for/loop/break/continue, floats, prelude Outcome/Maybe/Problem/Ordering with `?`, generic blueprints/canes monomorphization, contract default methods and where helper dispatch, generic implementations over blueprint families, macros/quasiquote with hygienic binder renaming and fuel/depth limits, first-class closures/lambdas with refcounted environments/destructors and locked refcounted mutable captures, inline spawn/await on a persistent work-stealing task pool with per-worker-mutex deques, untyped empty-list inference, static Copy classification, CFG-style move merging with repeated-iteration loop fixed-point analysis, unreachable-code rejection, use-after-move/double-move/take-view checks, view-origin propagation with path-aware NLL view/edit conflicts, generated drop-and-clone helpers, spawn-env destructors, runtime cleanup, and a basic static checker. `selfhost/build.sh` verifies stage2 = stage3 byte-identical; `selfhost/tests/run.sh` verifies valid and rejected programs.
-- **Standard library:** Prelude plus 27 crips sets (28 total): `Math`, `TextUtil`, `Json`, `JsonParse`, `Iter`, `Unicode`, `Result`, `Csv`, `Path`, `Collections`, `CollectionsExtra`, `Bitset`, `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`, `Concurrency`, `Async`, `SmartPointers`, `Allocator`, `Io`, `Net`, `Sql`, `Random`, `Http`, `Reader`. `Concurrency` wraps runtime mutex/rwlock/atomics/cancellation/channels/TCP primitives; `Async` exposes generation-tagged/refcounted async file/TCP/UDP/DNS handles over a lazy I/O helper pool with cooperative nonblocking/poll waits and an owned, joined resolver pool for hostname lookups; `SmartPointers` wraps `CellInt`/`RefCellInt`/`RcInt`/`ArcInt`/`WeakInt`/`ArenaInt`; `Allocator` provides a custom `Allocator` contract with a `BumpArena`.
-- **Tests:** conformance suite, compile-fail ownership/type/copy/release cases, native semantic fixtures, selfhost tests.
-- **Performance (hard requirement):** crips must beat Blood and Rust on speed and binary size. Latest 7-run refresh: geomean `1.124x` faster than Blood 0.0.22 and `1.036x` faster than Rust 1.100.1; stripped binaries `6.4–8.4 KB` (`11.78x` / `39.23x` smaller); clean compile `63–91 ms` (`9.52x` / `22.35x` faster). `fib` is ~`6.9%` behind Rust and is the documented caveat in `benchmarks/REPORT.md`.
+- **Compiler (Rust seed):** S-expression reader, hygienic pure macro expander with fuel/depth limits, set/import resolver, local type inference, blueprints/records/choices/generics with defaults, pattern matching and exhaustiveness checking, contracts (default methods, `where` bounds, static and dynamic `(any Contract)` dispatch including generic impls and edit-through-`any` writeback), `Copy`/`Release` marker contracts with field validation, `Outcome`/`?` error conversion (Text→Problem), unsafe blocks, first-class generic canes, and an ownership/territory checker (take moves, immutable-edit rejection, stored-view last-use conflict detection, view-escape rejection, region schemes, Task `Transfer`/`Share` capture checks). Known checker limits are listed below and in `docs/SAFETY.md` §6.
+- **Execution:** tree-walking interpreter shared with the compiler's typed tables (`crips test`, `run --interp`) and a native backend lowering through clang/LLVM. Native supports closures, monomorphized generics, static + dynamic dispatch, edit-through-`any` writeback, stackful work-stealing `spawn`/`await` tasks with auto-join and a dedicated blocking pool, deterministic `Release` lowering plus List/Bytes/Box cleanup and value guards, allocation-tracked Text/temporary/closure environment cleanup at runtime cleanup, and text/bytes/list/read/write/parse builtins. Range analysis elides provably safe overflow checks; checked multiply-add fusion; checked unsigned self-tail accumulator lowering.
+- **Self-hosting (`selfhost/`) — complete for its documented subset:** `selfhost/compiler.crips` is the crips-written compiler: sets/exports/imports and aliases, consts, records/choices/pattern matching, for/loop/break/continue, floats, prelude Outcome/Maybe/Problem/Ordering with `?`, generic blueprints/canes monomorphization, contract default methods and where helper dispatch, generic implementations over blueprint families, macros/quasiquote with hygienic binder renaming and fuel/depth limits, first-class closures/lambdas with refcounted environments/destructors and locked refcounted mutable captures, inline spawn/await on a persistent work-stealing task pool with per-worker-mutex deques, untyped empty-list inference, static Copy classification, CFG-style move merging with repeated-iteration loop fixed-point analysis, unreachable-code rejection, use-after-move/double-move/take-view checks, view-origin propagation with path-aware NLL view/edit conflicts, generated drop-and-clone helpers, spawn-env destructors, runtime cleanup, and a basic static checker. `selfhost/build.sh` verifies stage2 = stage3 byte-identical; `selfhost/tests/run.sh` verifies 23 valid and 48 rejected programs. It is a subset (no full stdlib/dynamic `any`/unsafe gating/async/concurrency/SIMD; export visibility not enforced in selfhost — see `selfhost/README.md`).
+- **Standard library:** Prelude plus 29 crips sets (30 `.crips` files total): `Math`, `TextUtil`, `Json`, `JsonParse`, `Iter`, `Unicode`, `Result`, `Csv`, `Path`, `Collections`, `CollectionsExtra`, `Bitset`, `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`, `Concurrency`, `Async`, `SmartPointers`, `Allocator`, `Io`, `Net`, `Sql`, `Random`, `Http`, `Reader`, `Strings`, `Parallel`. `Concurrency` wraps runtime mutex/rwlock/atomics/cancellation/channels/TCP primitives plus condvars/barriers/explicit orderings; `Async` exposes generation-tagged/refcounted async file/TCP/UDP/DNS handles over a lazy I/O helper pool; `SmartPointers` wraps `CellInt`/`RefCellInt`/`RcInt`/`ArcInt`/`WeakInt`/`ArenaInt`; `Allocator` provides a custom `Allocator` contract with a `BumpArena` and `BumpList`; `Strings`/`Parallel` add text helpers/builders and task-parallel list helpers.
+- **Tests:** conformance suite (`44` files, `141` tests), compile-fail ownership/type/copy/release cases (`14`), native semantic fixtures (`19` files/checks plus worker-mode reruns), selfhost tests (`23` valid / `48` rejected), fixed point verified. Feature coverage and parity gaps: `docs/PARITY.md`; verified counts: `docs/CONFORMANCE.md`.
+- **Performance (hard requirement):** crips must beat Blood and Rust on speed and binary size. Committed benchmark artifacts in this worktree (`benchmarks/REPORT.md`, `benchmarks/out/*`; metadata records 7-run baseline inputs) show geomean `1.181x` faster than Blood 0.0.22 and `1.089x` faster than Rust 1.100.1; stripped binaries `7.2–9.2 KB` (`10.65x` / `35.47x` smaller); clean compile `75–97 ms` (`8.30x` / `19.49x` faster). `matmul` is ~`2%` behind Rust (`0.98x`) and is the documented caveat in `benchmarks/REPORT.md`; the harness was not rerun for this documentation pass (an earlier plan snapshot cited different 7-run figures—rerun `node benchmarks/measure_crips.mjs --runs 7` before quoting fresh numbers). The matmul caveat and other workstream-owned gaps remain open.
 
 ### Revised work status
 
-1. **Memory/ownership completion:** implemented — scope-exact `Text`/temporary cleanup via ownership + temp frames, refcounted closure environments, and fixed-point cross-set hidden region inference.
-2. **Task runtime semantics:** implemented — stackful coroutine suspend/resume, dedicated blocking pool for synchronous blocking syscalls, prompt cancellation/deadline return for async blocking calls with cooperative file/TCP/UDP unwind and owned resolver-pool handoff (no detached helpers), and shrinking async slot tables.
-3. **Unsafe surface:** implemented — raw pointers/arithmetic, unchecked indexing/casts/arithmetic, manual alloc/dealloc, `asm` templates with structured input/output/read-write operand constraints and clobbers, and target intrinsics behind unsafe contexts.
-4. **Standard library surface:** implemented — compiler-native generic smart pointers/arenas/collections (`Map`/`Set` bucketed hash tables preserving deterministic insertion order, `Deque`, fixed-size `Array<T,N>` with constructors, bounds-checked indexing, iteration, cloning/equality, and element cleanup), strings helpers/builders, `Iterator` contract with `for` over custom iterators, task-parallel iterators, condition variables/barriers, explicit atomic orderings, and 128-bit and 256-bit SIMD families.
-5. **Parity:** interpreter mirrors native behavior for the above surfaces.
-6. **Performance:** benchmark gate still passes against Blood and Rust (see `docs/HANDOFF.md`).
+1. **Memory/ownership completion:** implemented for the checked subset — scope-exact `Text`/temporary cleanup via ownership + temp frames, refcounted closure environments, and fixed-point cross-set hidden region inference. **Open audit gap:** seed borrow checker lacks a repeated-iteration loop-move fixed point and accepts a safe loop-move program that UAFs/double-drops in native code (see `docs/SAFETY.md` §6.1, `docs/PARITY.md`); closure/stored-view checks are partial.
+2. **Task runtime semantics:** implemented — stackful coroutine suspend/resume, dedicated blocking pool for synchronous blocking syscalls, async cancellation/deadline return for async blocking calls, and shrinking async slot tables. Language-level task cancellation propagation is not implemented (library `CancellationToken` + `Async` cancel/timeout only).
+3. **Unsafe surface:** implemented — raw pointers/arithmetic, unchecked indexing/casts/arithmetic, manual alloc/dealloc, literal `asm` templates, and target intrinsics behind unsafe contexts. `asm` remains literal statement templates without structured operand constraints; interpreter accepts only empty/`nop` templates.
+4. **Standard library surface:** implemented — compiler-native generic smart pointers/arenas/collections (`Map`/`Set` ordered linear storage, `Deque`), strings helpers/builders, `Iterator` contract with `for` over custom iterators, task-parallel iterators, condition variables/barriers, explicit atomic orderings, and 128-bit SIMD families. Remaining nuances (left open): `Array<T,N>` is minimal/unusable placeholder, `Map`/`Set` are not bucketed hash tables, SIMD breadth is listed families, `Allocator` is contract/arena wrapper not a general allocator ABI.
+5. **Parity:** interpreter mirrors native behavior for all new language and standard-library surfaces covered by the conformance suite; **known differences and coverage gaps** are audited in `docs/PARITY.md` (eager interpreter tasks, async native-only UDP/DNS/TCP, extern whitelist, pointer/aggregate limits, mutable closure captures, float/overflow arithmetic, static evaluation, compiler-native smart pointer test asymmetry, etc.).
+6. **Performance:** committed benchmark gate still passes against Blood and Rust (see `docs/HANDOFF.md`/`benchmarks/REPORT.md`); `matmul` caveat is open. Documentation pass did not rerun benchmarks.
+
+### Known deviations from the long-term design baseline
+
+- Whole-program loading/checking with no separate-compilation interface files
+  (`.cripi`), no cross-unit PGO, and source import cycles are loaded once rather
+  than diagnosed. `const`/`static` are not compile-time evaluated (native
+  accessors re-evaluate per use; interpreter memoizes).
+- No per-field/case visibility; constructors/cases share one global namespace.
+  Contracts have no associated blueprints/types; orphan/local coherence and full
+  generic-overlap checks are not enforced; custom `Error-From` conversion is not
+  implemented.
+- `view`/`edit` are statically tracked with hidden region schemes and no runtime
+  lease tracking, but the seed borrow checker is approximate (loop moves,
+  closures, stored views) and not a mechanized lattice/soundness proof.
+- Stored views in aggregates and closure-returned views are not soundly checked
+  in the seed compiler; mutable closure captures differ between seed interpreter
+  and native.
+- `Transfer`/`Share` are built-in structural marker derivations, not
+  user-implementable contracts in Prelude. Structured tasks have no language
+  cancellation token; cancellation is library-level.
+- Sanitizer instrumentation is not enabled by default in
+  `tests/run_native_tests.sh`; manual ASan+UBSan evidence is recorded in
+  `docs/SAFETY.md`.
 
 ## 1. Summary
 
@@ -382,7 +418,7 @@ The runtime and standard synchronization primitives use the C++20 atomic memory 
 
 ### 9.4 Cancellation
 
-Structured tasks use standard cooperative cancellation tokens. Cancellation is requested by a parent or peer and observed at suspension points or explicit checks. Long-running CPU or I/O work must check its token at chosen boundaries. Cancellation is a normal error value when requested; ignoring it is possible for code that must finish cleanup. Runtime async file/TCP/UDP waits are cooperative nonblocking/poll operations, and hostname resolution runs on an owned resolver pool whose abandoned requests are reaped and whose workers are joined at shutdown, so cancelled/timed-out operations return promptly without detached helpers or blocked scheduler workers.
+Structured tasks use standard cooperative cancellation tokens. Cancellation is requested by a parent or peer and observed at suspension points or explicit checks. Long-running CPU or I/O work must check its token at chosen boundaries. Cancellation is a normal error value when requested; ignoring it is possible for code that must finish cleanup.
 
 ## 10. Unsafe code
 
@@ -391,7 +427,7 @@ Structured tasks use standard cooperative cancellation tokens. Cancellation is r
 - raw pointers and pointer arithmetic;
 - unchecked indexing, casts, and arithmetic intrinsics;
 - manual allocation and deallocation;
-- inline assembly with GCC/Clang operand constraints and clobbers, and target intrinsics;
+- inline assembly and target intrinsics;
 - calling unsafe canes;
 - implementing marker contracts with invariants the compiler cannot prove.
 

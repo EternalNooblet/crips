@@ -1,0 +1,1084 @@
+# crips 1.0 Language Specification
+
+**Status:** 1.0 implementation specification for the Rust seed compiler
+(`compiler/`), its tree-walking interpreter (`crips test`, `crips run --interp`),
+and its native C11/LLVM backend (`crips run`, `crips build`). This document
+describes what is implemented and tested today, not the full long-term design
+wishlist in `docs/plans/crips-language-plan.md`. Known gaps and deviations are
+called out explicitly throughout and collected in §17; see `docs/SAFETY.md` for
+the safety argument and `docs/PARITY.md` for the test/parity matrix.
+
+Normative terms: **must** / **must not** describe required behaviour of the
+language implementation; **may** describes implementation latitude. "Seed
+implementation" means the Rust compiler plus interpreter/native backend.
+`selfhost/compiler.crips` is an independent crips-written compiler that
+implements a documented subset (see §16.4 and `selfhost/README.md`).
+
+---
+
+## 1. Source model
+
+A program is a set of UTF-8 source files. The entry file is named on the command
+line. The seed compiler loads the entry file, the embedded `Prelude` set (unless
+the entry set itself is named `Prelude`), and every transitively imported set
+before checking the whole program.
+
+There is no preprocessor, no separate interface file format, and no separate
+compilation in the seed implementation: all loaded sets are parsed, macro
+expanded, type checked, and ownership checked as one program. (See §17 item 1.)
+
+---
+
+## 2. Lexical structure
+
+### 2.1 Whitespace and comments
+
+- Whitespace separates tokens; it is otherwise insignificant.
+- `;` starts a line comment that runs to the next newline or end of file.
+- There are no block comments and no doc-comment syntax.
+- Source locations are 1-based line and column numbers.
+
+### 2.2 S-expressions and reader sugar
+
+Code, patterns, and data all use S-expression lists:
+
+- `(` and `)` delimit lists with no dotted-pair syntax.
+- Quote sugar is recognized when one of these characters starts a token:
+
+  | Sugar | Desugars to |
+  |---|---|
+  | `'x` | `(quote x)` |
+  | `` `x `` | `(quasiquote x)` |
+  | `,x` | `(unquote x)` |
+  | `,@x` | `(unquote-splicing x)` |
+
+  Quote forms are meaningful in macro bodies (see §10). Outside a macro
+  evaluator, `quote`/`quasiquote` are ordinary names and are not special forms.
+- Atoms are maximal sequences of characters that are not whitespace, `(`, `)`,
+  `"`, or `;`. Quote characters inside an atom are ordinary atom characters;
+  they only form sugar at the start of a token.
+- There are no infix operators, no dot-call syntax, and no reader-level vectors
+  or maps.
+
+### 2.3 Literals
+
+| Kind | Examples | Notes |
+|---|---|---|
+| Unit | `()`, `unit` | Expression value; type `()` / `Unit`. `()` as an atom or empty list. |
+| Boolean | `true`, `false` | Type `Bool`. |
+| Integer | `42`, `-7`, `0xff`, `0b1010`, `0o77`, `1_000` | Arbitrary `i128` reader range; optional suffix `i8`/`i16`/`i32`/`i64`/`u8`/`u16`/`u32`/`u64`/`isize`/`usize`. Unsuffixed defaults to `Int` (`i64`). |
+| Float | `1.5`, `1e3`, `-2.5e-1` | Must contain `.` or `e`/`E`; optional suffix `f32`/`f64` (and unsuffixed defaults to `Float` = `f64`). |
+| Character | `#\a`, `#\space`, `#\newline`, `#\tab`, `#\return`, `#\nul` | Single Unicode scalar value; type `Char`. |
+| Text | `"hi\n"`, `"\u{1f600}"` | UTF-8 string literal. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\u{HEX}`. No interpolation. |
+| Bytes | `#b"raw"`, `#b"\x00\xff"` | Byte-string literal. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\xHH`; other characters contribute their UTF-8 bytes. |
+
+No other literal syntax exists. Lists, bytes buffers, ranges, and containers are
+created by canes such as `(list ...)`, `(bytes-zero n)`, and `(range a b)`.
+
+### 2.4 Names, keywords, and namespaces
+
+- Symbols are atoms whose text is not recognized as a literal.
+- Set-qualified names use dots, e.g. `H.add` or `Helper.add`, where `H` is an
+  import alias or a whole-set namespace. A dotted name is resolved as a
+  namespace reference first; otherwise it is looked up as an ordinary local or
+  imported name.
+- Reserved special-form heads in expression position are: `do`, `let`, `var`,
+  `put!`, `get`, `if`, `match`, `while`, `loop`, `for`, `break`, `continue`,
+  `return`, `?`, `unsafe`, `spawn`, `await`, `cane`.
+- Reserved top-level/declaration keywords are: `set`, `export`, `use`,
+  `blueprint`, `case`, `contract`, `implement`, `cane`, `unsafe-cane`, `const`,
+  `static`, `test`, `extern`, `macro`, `syntax`.
+- `where`, `->`, `as`, `when`, `or`, `view`, `edit`, `take`, `any` are contextual
+  keywords inside the corresponding type/declaration/pattern forms.
+- Macro expansion runs before parsing, so a user macro whose name matches a
+  special form will intercept list forms with that head in the loaded program.
+
+---
+
+## 3. Grammar summary
+
+The following is the concrete grammar accepted by the seed reader/parser. `x*`
+means zero or more, `[x]` means optional, and `|` is alternation.
+
+```text
+program      := set-form | decl*
+set-form     := (set Name member*)
+member       := (export name+) | (use ...) | decl | macro-def
+use          := (use SetName [(item*)] [as Alias])
+decl         := blueprint | cane | unsafe-cane | contract | implement
+              | const | static | test | extern
+blueprint    := (blueprint header field-or-case*)
+header       := Name | (Name type-param*)
+type-param   := Name | (Name Type)
+field        := (name Type)
+case-clause  := (case CaseName field*)
+cane         := (cane cane-header (param*) -> Type [where-clause] expr*)
+cane-header  := Name | (Name TypeParamName*)
+param        := (name Type) | (name (view Type)) | (name (edit Type)) | (name (take Type))
+unsafe-cane  := (unsafe-cane header (param*) -> Type [where-clause] expr*)
+contract     := (contract contract-header (cane-contract-method)*)
+contract-header := Name | (Name TypeParamName*)
+cane-contract-method := (cane cane-header (param*) -> Type [where-clause] expr*)
+implement    := (implement Contract Type [where-clause] (cane ...)*)
+where-clause := (where (Contract Type*)*)
+const        := (const Name [Type] expr)
+static       := (static Name Type expr)
+test         := (test "name" expr*)
+extern       := (extern ["c" | "abi-text"] Name ((name Type)*) -> Type)
+macro-def    := (macro Name (param-name*) expr*) | (syntax Name (param-name*) expr*)
+
+Type         := Name                       ; primitive, blueprint, or type param
+              | (Name Type*)               ; generic blueprint/container
+              | (view Type) | (edit Type)
+              | (take Type)                ; only valid as a parameter mode in practice
+              | (cane (mode-Type*) -> Type) | (Cane (mode-Type*) -> Type)
+              | (any Contract Type*)
+
+expr         := literal | name | (expr expr*)
+              | (do expr*)
+              | (let name [Type] expr) | (var name [Type] expr)
+              | (put! name expr) | (put! name field expr)
+              | (get expr field)
+              | (if expr expr expr)
+              | (match expr arm*)
+              | (while expr expr*) | (loop expr*) | (for pattern expr expr*)
+              | (break [expr]) | (continue) | (return [expr])
+              | (cane (param*) -> Type [where-clause] expr*)
+              | (? expr) | (unsafe expr*) | (spawn expr) | (await expr)
+arm          := (pattern [(when expr)] expr+)
+pattern      := _ | name | true | false | int-literal | char-literal
+              | text-literal | (or pattern+) | (Ctor pattern*)
+```
+
+Notes and parser rules:
+
+- A file containing exactly one top-level `(set Name ...)` form defines that
+  set. Otherwise all top-level forms are treated as declarations of an implicit
+  fully-exported set named `Main`; mixing a `set` form with other forms is an
+  error.
+- Top-level executable statements are forbidden. `test` forms are allowed in
+  sets and are only executed by `crips test`; they are ignored by native builds.
+- `export` and `use` are only valid inside a `(set ...)` member list. Bare
+  `(use ...)` forms are allowed in implicit-`Main` files.
+- `macro`/`syntax` forms are collected and removed before AST parsing (§10).
+- Cane bodies are non-empty for top-level `cane`/`unsafe-cane` declarations;
+  contract methods may omit the body (required method) or provide one (default
+  method); implementation methods must have a body.
+- A `Const`/`Static` value is an ordinary expression, not a restricted constant
+  expression; see §11.6 and §17 for implementation caveats.
+- `(Array T N)` is recognized as a type constructor name, but `N` is parsed as
+  a type expression, not an integer literal; the `Array` surface is a minimal
+  placeholder (see §17).
+
+---
+
+## 4. Sets and modules
+
+### 4.1 Loading and names
+
+- Set files are located by searching the entry file's directory and nearby
+  `lib/`, `sets/`, and `src/` directories, walking up from the entry file,
+  then `$CRIPS_HOME/lib`, the current working directory's `lib/` and
+  `compiler/lib/`, and the repository's `lib/` relative to the compiler build.
+  Candidate filenames are `<Set>.crips`, dotted paths translated to
+  directories, the last dotted component `<Set>.crips`, and `<Set>/mod.crips`.
+- The embedded `Prelude` always loads first unless the entry set is `Prelude`.
+  `Prelude` exports `Outcome`, `Problem`, `Maybe`, `Ordering`, `Release`,
+  `Copy`, `Iterator`, `is-ok`, `is-err`, `is-some`, `is-none`.
+- A set name must be unique across loaded files. Re-importing an already loaded
+  set reuses it; a source cycle is therefore loaded once rather than diagnosed
+  as a cycle error. (The plan's "import cycles are forbidden" is not enforced
+  as a dedicated diagnostic; see §17 item 1.)
+- `(use Set)` brings `Set` into scope as a namespace (and also its short last
+  dotted component). `(use Set (a b))` imports exported names directly.
+  `(use Set as Alias)` installs an alias namespace; selective list and `as` can
+  be combined in one `use`.
+- Selective imports require the target set to export the item (except the
+  always-visible `Prelude`). Importing a missing item, unknown set, or a name
+  that collides with another import or a local declaration is an error.
+- `(export name ...)` is validated: every exported name must be declared in the
+  set. Only exported names can be reached through another set's import;
+  unexported canes/blueprints/contracts/consts/statics are private to their
+  set.
+
+### 4.2 Visibility limits
+
+- Blueprint fields and choice cases have no per-field/per-case visibility
+  modifiers. All declared field and case names are usable wherever the
+  blueprint is accessible, and constructors/case names share one program-wide
+  namespace (duplicate blueprint/case names are rejected).
+- There are no explicit interface files or `.cripi`-style artifacts; whole
+  program loading is required for checking and monomorphization (§17 item 1).
+
+---
+
+## 5. Types and values
+
+### 5.1 Primitive and built-in types
+
+| Type spelling | Meaning |
+|---|---|
+| `Int` (alias `i64`) | 64-bit signed integer |
+| `I8`, `I16`, `I32`, `I64`, `ISize` (lowercase aliases accepted) | Signed integers; `ISize` is 64-bit on supported hosts |
+| `U8`/`Byte`, `U16`, `U32`, `U64`, `USize` | Unsigned integers; `USize` is 64-bit on supported hosts |
+| `Float` (alias `f64`, `F64`) | 64-bit IEEE-754 float |
+| `F32` (alias `f32`) | 32-bit IEEE-754 float |
+| `Bool` | Boolean |
+| `Char` | Unicode scalar value |
+| `Text` (alias `String`) | Immutable UTF-8 text |
+| `Bytes` | Mutable byte buffer (`len` bytes, byte indexing yields `U8`) |
+| `Unit` / `()` | Unit value |
+| `Never` | Type of expressions that do not return (panic, break, continue, return) |
+| `(Range T)` | Integer range created by `(range start end)` (exclusive end) |
+| `(List T)` (alias `(Vec T)`) | Growable owning list |
+| `(Box T)` | Owned heap box, created by `(box expr)` |
+| `(Outcome T E)` | `Ok value` / `Err error`; `E` defaults to `Problem` |
+| `(Maybe T)` | `Some value` / `None` |
+| `(Rc T)`, `(Arc T)`, `(Weak T)` | Reference-counted shared/weak pointers (compiler-native; §12.5) |
+| `(Cell T)`, `(RefCell T)` | Interior-mutability cells |
+| `(Mutex T)`, `(RwLock T)` | Declared built-in type names; no safe constructors/methods beyond library wrappers currently |
+| `(Arena T)` | Append/get arena handle |
+| `(Map K V)`, `(Set T)`, `(Deque T)` | Compiler-native ordered/linear collections (`HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases exist; see §12.5 and §17) |
+| `(Array T N)` | Minimal placeholder; see §17 |
+| `(RawPtr T)` (alias `(Ptr T)`) | Unsafe raw pointer (numeric address representation) |
+| `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` | 128-bit SIMD vector types |
+
+`(view T)` and `(edit T)` are stored/returned reference types (read-only and
+exclusive respectively); `(take T)` is a parameter-mode spelling and produces a
+diagnostic if used as an ordinary type annotation. `(Task T)` appears in
+inferred types/diagnostics for task handles but a user-written `(Task T)` type
+annotation is not resolved by the seed checker; infer task types from `spawn`.
+`(any Contract [Args...])` is a type-erased contract handle (§7.3).
+
+### 5.2 Nominal blueprints and generics
+
+Records, choices, and generic constructors are nominal types defined by
+`blueprint` (§6). A value of a blueprint type has exactly the declared fields
+or one declared case. Type arguments are inferred from constructor/cane usage;
+explicit type-application syntax such as `(identity Int 5)` is not supported.
+Unsuffixed integer/float literals adapt to an expected numeric type when one is
+available, with a compile-time range check for integers; typed values do not
+implicitly convert between widths. Use `to-i64`, `to-u8`, `to-f64`, etc. for
+explicit conversions.
+
+### 5.3 Copy classification
+
+The following are `Copy`:
+
+- `Unit`, `Bool`, `Char`, all fixed-width integer types, `Float`/`F32/`F64`,
+  `Never`, `Range`, views and edits (as aliases/loans), `(any Contract)`,
+  `RawPtr`, SIMD vector types;
+- a user blueprint that explicitly implements `Copy`, provided every record
+  field or choice-case field is `Copy` and it does not also implement
+  `Release`.
+
+`Text`, `Bytes`, `List`, `Box`, `Rc`, `Arc`, `Weak`, `Cell`, `RefCell`,
+`Arena`, `Map`, `Set`, `Deque`, `Cane`/closures, `Task`, and ordinary
+(non-`Copy`) blueprints are move-only. `Release` can only be implemented by
+move-only blueprints with the signature `((self (edit Self))) -> ()`; a
+blueprint implementing both `Copy` and `Release` is rejected.
+
+### 5.4 Numeric and text semantics
+
+- Integer arithmetic is specified as checked overflow and checked
+  divide/modulo-by-zero, trapping via `panic` on failure (§9.2). Current
+  implementation gaps in this guarantee (notably interpreter binary overflow
+  and native `INT_MIN / -1`) are listed in §17 item 7 and `docs/SAFETY.md`.
+- Floats use IEEE-754 arithmetic in native code; the interpreter traps on float
+  division by zero (a parity difference, §17 item 7).
+- `Text` is UTF-8. `text-len`, `at` on text, and `text-slice` use Unicode scalar
+  value indices; `len` on `Bytes` is byte count and `at` on `Bytes` yields the
+  byte (`U8`). Text comparison is lexicographic by UTF-8 bytes.
+- `==`/`!=` are structural for data values where the backends synthesize
+  equality helpers; use explicit comparison canes for abstract/contract types.
+- `format` supports `~a`, `~s`, and `~d` as display substitutions, `~~` for a
+  literal tilde, and appends extra arguments separated by spaces. There is no
+  width/precision formatting mini-language.
+
+---
+
+## 6. Blueprints: records and choices
+
+### 6.1 Declaration and construction
+
+```scheme
+(blueprint Point (x Int) (y Int))
+(blueprint Shape
+  (case Circle (radius Float))
+  (case Rect (width Float) (height Float)))
+(blueprint (Pair A B) (first A) (second B))
+(blueprint (Outcome T (E Problem))
+  (case Ok (value T))
+  (case Err (error E)))
+```
+
+- A record blueprint contains only `(field Type)` clauses; a choice blueprint
+  contains only `(case Name (field Type) ...)` clauses. Mixing the two is an
+  error. A choice must have at least one case.
+- Construction is positional: `(Point 1 2)`, `(Circle 2.0)`, `(Pair "x" 3)`.
+  A zero-field constructor may be used as a value or called with no arguments
+  (`(None)` / `None`, `(Empty)` / `Empty`).
+- Generic blueprints may declare default type arguments: `(Name T (E Problem))`.
+  Defaults are applied when a still-unresolved type parameter is used after
+  context unification.
+- Duplicate field names within a record/case, duplicate blueprint names, and
+  case names colliding with any blueprint/case are errors. All blueprint/case
+  names share a single program-wide constructor namespace.
+- Recursive blueprints must use explicit indirection (`Box`, `List`, `Rc`,
+  `Arc`, `Arena`, etc.). The front end does not perform an infinite-size check;
+  a by-value recursive layout is rejected later by the native C compiler.
+
+### 6.2 Access and mutation
+
+- `(get object field)` reads a record field. Applying `get` to a choice is an
+  error; use `match` to inspect a choice case. If `object` is a view/edit and
+  the field is non-`Copy`, the result is a `(view FieldType)`.
+- `(put! binding value)` replaces a `var` binding (or writes through an `edit`
+  parameter). `(put! object field value)` replaces a record field of a mutable
+  binding/edit parameter (or a boxed allocation in the interpreter).
+- Targets of `put!` must be a binding name (not an arbitrary expression).
+  Immutable `let` bindings and read-only views reject writes.
+- Writing through a mutable place is checked against live stored views (§11).
+
+### 6.3 Pattern matching
+
+Patterns support:
+
+- `_` wildcard; variable binding `name`; booleans `true`/`false`; signed
+  integer literals; character literals; text literals;
+- constructor patterns `(Point x y)`, `(Circle r)`, `(None)`, recursive nested
+  patterns, and the unit pattern `()`;
+- or-patterns `(or p1 p2 ...)`, whose alternatives must bind the same names;
+- arm guards written as `(pattern (when cond) body...)` (the guard is the second
+  list element and must evaluate to `Bool`).
+
+Byte patterns and float patterns are not supported. Matching is checked for
+exhaustiveness: wildcard/variable catch-alls; both booleans; all cases of a
+choice recursively; record fields recursively; integer/character/text matches
+require a catch-all. Guarded arms do not contribute to exhaustiveness. The
+unreachable-arm check currently only reports arms after an unguarded catch-all
+wildcard/variable (it does not detect all redundant literal combinations). A
+non-exhaustive match is a compile-time error; a runtime fallback panic remains
+as a defensive check in generated code.
+
+---
+
+## 7. Contracts, implementations, and dispatch
+
+### 7.1 Contract declarations
+
+```scheme
+(contract Show
+  (cane show ((self (view Self))) -> Text))
+
+(contract (Iterator T)
+  (cane next ((self (edit Self))) -> (Maybe T)))
+```
+
+- A contract has an optional type parameter list and one or more method `cane`
+  declarations. The receiver type is the special type name `Self`; the first
+  method parameter is conventionally `self`.
+- A contract method may omit its body (required method) or provide one (default
+  method). Default methods are inherited by an implementation that omits the
+  method; implementations may override them.
+- Contracts do not currently support associated types/blueprints. `Self` is
+  only valid in contract/implementation signatures, not as an ordinary cane's
+  return type.
+
+### 7.2 Implementations
+
+```scheme
+(implement Show Point
+  (cane show ((self (view Point))) -> Text ...))
+(implement Show (List T)
+  (cane show ((self (view (List T)))) -> Text ...))
+```
+
+- `(implement Contract Type [where-clause] method...)` implements a contract
+  for a concrete or generic type. Every non-default method must be provided;
+  unknown/extra methods and missing methods are errors.
+- Generic implementations infer type parameters from short uppercase names
+  (one or two characters) appearing in the implemented type, unless the name
+  resolves to a declared blueprint or built-in type. Bounds on implementations
+  use `(where (Contract T) ...)`.
+- Duplicate implementations with the same `Contract@type-display` key are
+  rejected. The seed implementation does **not** enforce the plan's
+  "implementation must live in the defining set of blueprint or contract"
+  orphan rule across sets, and generic overlap checks are limited to the key
+  comparison (§17 item 3).
+- `implement Copy T` marks a user blueprint as `Copy` after field validation.
+  `implement Release T` must provide the exact infallible signature
+  `((self (edit Self))) -> ()`; implementing both is rejected.
+
+### 7.3 Static, bounded, and dynamic dispatch
+
+- Contract method calls use ordinary prefix syntax `(show x)`; there is no
+  method-call dot syntax. The checker resolves the method name across known
+  contracts and picks the first matching contract/implementation that fits the
+  receiver and arguments (method names are effectively shared across contracts;
+  avoid ambiguous duplicate method names).
+- Concrete receiver types dispatch statically to the matching implementation.
+- Inside generic code, `(where (Contract T))` bounds permit bound-method
+  dispatch; bounds are checked at call sites when concrete types are known.
+- `(any Contract [Args...])` is an explicit type-erased handle. Coercion of a
+  concrete value to `(any Contract)` requires that the concrete type implements
+  the contract. Passing/declaring `(view (any Contract))` or
+  `(edit (any Contract))` supports read/edit dispatch.
+- Dynamic dispatch boxes the concrete value at coercion. For direct mutable
+  places, edit-through-`any` writes back to the originating place; immutable
+  origins are defensively copied. A handle that escapes through returns,
+  closures, or containers clears its writeback origin and falls back to copy
+  semantics. Dynamic dispatch of a method returning `Self` is rejected.
+  Generic implementations are dynamically dispatched by compile-time
+  enumeration of concrete types collected from the program.
+- `(any ...)` is not a value constructor expression; use a typed binding
+  `(let a (any Show) value)` or a parameter of type `(any Show)`.
+
+---
+
+## 8. Generics
+
+- Blueprint and cane headers introduce type parameters:
+
+  ```scheme
+  (blueprint (Pair A B) (first A) (second B))
+  (cane (identity T) ((x (take T))) -> T x)
+  (cane (maybe-or T) ((m (take (Maybe T))) (d (take T))) -> T ...)
+  ```
+
+- Blueprint parameters may have defaults `(E Problem)`.
+- Cane type parameters are inferred from argument types (and unified with
+  expected result types where context commands it); there is no explicit type
+  application syntax. Generic canes are monomorphized/specialized per concrete
+  type at compile time and may be passed as first-class values (the seed
+  backend specializes them on use; `tests/conformance/AnyGeneric.crips`).
+- `where` bounds on canes/closures/implementations state required contracts,
+  e.g. `(where (Show T))`. They are checked at concrete call sites and carried
+  as assumptions inside generic bodies.
+- Generic blueprints/canes are supported by both interpreter and native backend
+  via monomorphization; recursive generic types must use indirection as above.
+
+---
+
+## 9. Canes, closures, and parameter modes
+
+### 9.1 Cane declarations and calls
+
+```scheme
+(cane open ((owner (take Text)) (amount Int)) -> Account
+  (Account owner amount))
+```
+
+- Parameters are `(name Type)` with the default read-only mode, or
+  `(name (view Type))`, `(name (edit Type))`, `(name (take Type))`.
+- A cane body is a sequence of expressions; the final expression is the result.
+  `return` may return early with a value matching the declared return type.
+- Named canes are first-class values: `(let f identity)`, `(let g add1)`,
+  calling via `(f x)`, passing to higher-order canes.
+- Calling an `unsafe-cane` requires an `unsafe` context (§13).
+- Extern canes are imported as unsafe by default (§14.2).
+
+### 9.2 Parameter modes
+
+| Mode | Caller requirement | Callee view | Effect |
+|---|---|---|---|
+| `(x T)` / `(x (view T))` | value or place can be read | read-only view for the call; `Copy` values are passed by value | no move; edit conflicts checked |
+| `(x (edit T))` | mutable place (`var` or edit parameter) or unique temporary | exclusive mutable borrow | caller must not read/edit/move while loan is live |
+| `(x (take T))` | owned value, not a non-`Copy` view | ownership transfers | caller binding becomes moved/unusable until reinitialized by `put!` |
+
+Mode syntax is only at the declaration site; callers write `(f a b)` without
+mode markers. `view`/`edit` can also appear as field/return types to express
+stored or returned references. Stored-view fields and closure view returns are
+only partially supported by the seed borrow checker and native lowering; see
+§17 items 5–6.
+
+### 9.3 Closures and first-class canes
+
+```scheme
+(let inc (cane ((x Int)) -> Int (+ x 1)))
+(cane adder ((n Int)) -> (Cane (Int) -> Int)
+  (cane ((x Int)) -> Int (+ x n)))
+```
+
+- Closure type spelling is `(Cane (T (edit U)) -> R)` or `(cane ...)`; parameter
+  modes are part of the type.
+- Closures capture free variables from enclosing scopes. In the native seed
+  backend captures are cloned into a reference-counted closure environment
+  (`crips_env_alloc`/`retain`/`release`) whose destructor drops owning
+  captures; the interpreter closure environment shares bindings through its
+  environment frames.
+- Capturing/mutating an outer mutable variable is inconsistent between seed
+  backends (native snapshot vs interpreter shared cell) and is not a supported
+  portable feature; the self-hosted compiler implements shared locked cells for
+  mutable captures (`selfhost/README.md`). Treat mutable captures as a known
+  parity gap (§17 item 5).
+- Closures that return borrowed views of locals are not rejected by the seed
+  borrow checker; native lowering currently fails at C compilation for such
+  patterns. Do not rely on closure-stored/returned views in the seed
+  implementation (§17 items 5–6 and `docs/SAFETY.md`).
+
+---
+
+## 10. Macros and hygiene
+
+### 10.1 Syntax and evaluation
+
+```scheme
+(macro twice (expr)
+  `(do (let tmp ,expr) (+ tmp tmp)))
+
+(macro make-list3 (a b c)
+  (let xs (list a b c) `(list ,@xs)))
+```
+
+- `(macro name (params...) body...)` (and alias `syntax`) defines a compile-time
+  macro over syntax values. Macro definitions are collected from all loaded
+  files and stripped before expansion; duplicate macro names are errors.
+- Macro bodies are evaluated in a pure, sandboxed syntax evaluator with no
+  filesystem, network, clock, randomness, or runtime state. Available
+  operations include: `quote`, `quasiquote`, `unquote`, `unquote-splicing`,
+  `list`, `cons`, `append`, `car`/`first`, `cdr`/`rest`, `len`, `empty?`,
+  `atom?`, `symbol?`, `number?`, `text?`, `to-text`, `from-text`, `concat`,
+  `gensym`, `if`, `let`, `begin`/`do`, `and`/`or`/`not`, integer
+  `+ - * / % min max` (wrapping for arithmetic), `= != < <= > >=`, and `error`.
+- Evaluation fuel is 100,000 steps per macro invocation and expansion depth is
+  limited to 128; exceeding either is a compile-time error. Macros cannot
+  define or call arbitrary helper functions or perform compile-time I/O.
+- Macro arguments are substituted as syntax; a macro returning a form that
+  starts with another macro name triggers further expansion (subject to the
+  depth limit).
+
+### 10.2 Hygiene model
+
+- During quasiquote capture, template syntax receives a fresh hygiene mark per
+  macro invocation. Between expansion and the next round, binders introduced by
+  template `let`/`var`, sequence forms (`do`/`unsafe`), anonymous `cane`
+  parameters, `for` pattern bindings, and `match` arm bindings/patterns are
+  alpha-renamed to fresh `name#N` symbols, and references to those binders in
+  the template are rewritten consistently. `gensym` produces explicit fresh
+  names.
+- Call-site syntax supplied through unquoted macro arguments is not renamed, so
+  a macro-introduced binder does not capture a user binding of the same name
+  (`tests/conformance/Macros.crips`).
+- **Hygiene limit:** free identifiers introduced by a template (not binders)
+  keep their source spelling and resolve at the use site; there is no
+  definition-site binding resolution for arbitrary template symbols. Typed
+  `let`/`var` forms in templates and some complex nested binding shapes are not
+  renamed by the expander's sequence rule. Treat binder hygiene as the
+  supported guarantee and free-reference hygiene as an open limitation.
+
+---
+
+## 11. Ownership, territories, views, and cleanup
+
+### 11.1 Model
+
+crips has no user-written lifetime annotations. Every cane call, `do` block,
+loop iteration, and task is a territory (scope) with an inferred lifetime.
+Values are owned by the scope/binding that created or received them; moves
+transfer ownership; `view`/`edit` borrow values for a statically checked live
+range.
+
+### 11.2 Moves and loans
+
+- Passing an owned non-`Copy` value to a `take` parameter moves it; the old
+  binding cannot be read, moved, or borrowed again until reinitialized with
+  `put!`.
+- Initializing a binding from a non-`Copy` variable, constructing records/lists,
+  pushing/storing non-`Copy` values, `box`, spawning with a non-`Copy`
+  transferred capture, and returning/moving a local follow ownership transfer
+  rules.
+- `edit` arguments require a mutable binding or edit parameter (or a unique
+  temporary). While an edit loan is active, reads/edits/aliases of the same
+  owner conflict; two `edit` loans of the same owner in one call and an edit
+  plus a read of the same owner in one call are rejected.
+- Stored views bind to their origin roots. Edits conflict with stored views
+  that are still live; liveness uses non-lexical last-use information within a
+  body (approximate; see §17 item 6).
+- A cane returning `(view T)`/`(edit T)` must return something whose origin is
+  an input `view`/`edit` parameter, not a local value or `take` parameter. The
+  compiler records which input parameters a returned view may point into as a
+  hidden region scheme (`view_deps`) and refines callers' dependency tracking
+  with it. Schemes are solved to a fixed point across canes and implementation
+  methods over the whole program.
+- Borrow checking is entirely static; there is no runtime lease tracking for
+  `view`/`edit`.
+
+### 11.3 Known checker precision limits
+
+The seed borrow checker is an engineering implementation, not a complete
+region calculus: loop move analysis merges one body pass rather than solving a
+repeated-iteration fixed point across all paths; closure bodies and stored
+views in aggregates are only partially tracked; last-use propagation through
+closures/helpers is approximate; orphan/coherence checks are incomplete. A
+concrete loop-move counterexample and its recovery plan are documented in
+`docs/SAFETY.md` and `docs/PARITY.md`. The self-hosted compiler implements a
+more complete repeated-iteration move analysis for its supported subset.
+
+### 11.4 Deterministic cleanup and `Release`
+
+- Locals release in reverse declaration order at scope/function exit (including
+  early `return` in normal execution); record fields and choice payload fields
+  release in declaration order; replacement via `put!` evaluates the new value,
+  releases the old value, then stores the new one.
+- `take` parameters own transferred values and release them at callee exit;
+  moving/returning a local disables cleanup for the source binding.
+- A blueprint can implement `Release` with
+  `(cane release ((self (edit Self))) -> ())`. Release canes must be infallible
+  (return `()`). Cleanup failures are the responsibility of explicit `close`
+  canes returning `Outcome`.
+- Native backend drops `Text`, `Bytes`, `Box`, `List` (recursively), closures
+  (refcounted environments and captured drops), `Rc`/`Arc`/`Weak`,
+  `Cell`/`RefCell`/`Arena`, `Map`/`Set`/`Deque`, user blueprints, and
+  `Release` implementations through generated guards/helpers. Text allocations
+  use owner-tracked temporary frames for scope-exact reclamation of temporaries
+  and owned bindings.
+- Allocator-registered runtime allocations have a final `crips_runtime_cleanup`
+  at process exit; this is a safety net, not a substitute for deterministic
+  drops. Panics abort without guaranteed unwinding/cleanup (§9.2).
+- Memory leaks are safe in the language model (not memory unsafety), though
+  tests and ownership rules aim to avoid them.
+
+### 11.5 `Copy` and `Release` interactions
+
+`Copy` blueprints are validated field-by-field as described in §5.3 and cannot
+implement `Release`. `Release` implementations must have the exact receiver
+edit signature and are run on deterministic cleanup. A blueprint may contain
+non-`Copy` fields and still be moved; copying requires explicit `clone` or
+`Copy` status.
+
+### 11.6 `const` and `static`
+
+- `(const Name [Type] expr)` declares an immutable named value; optional type
+  is checked against/used to type the value.
+- `(static Name Type expr)` declares a typed immutable named value.
+- Both are checked as ordinary expressions in the set context. The interpreter
+  evaluates and memoizes them on first use. The native backend lowers them to
+  zero-argument accessor functions called at each use; it does not perform
+  compile-time constant folding or guarantee one-time initialization. Do not
+  put side effects or fresh mutable handles in `const`/`static` if you rely on
+  shared identity; mutable global state with a synchronized type is not
+  soundly supported in the seed backend (§17 item 8).
+
+### 11.7 Interior mutability (`Cell`, `RefCell`, synchronization)
+
+- `Cell<T>` provides single-task value mutation (`cell-new`/`Cell`,
+  `cell-get`, `cell-set!`).
+- `RefCell<T>` provides dynamically checked borrow flags
+  (`refcell-borrow-read!`, `refcell-borrow-write!`,
+  `refcell-release-read!`, `refcell-release-write!`, `refcell-get`,
+  `refcell-set!`). Conflicting borrows/accesses panic; violations are
+  programming bugs, not recoverable errors.
+- Cross-task mutation uses explicit synchronization types/primitives:
+  `Arc`, atomics, mutexes/rwlocks, channels, condition variables, and barriers
+  (`lib/Concurrency.crips`, §12.4). Raw pointers are not automatically
+  transferable or shareable.
+
+---
+
+## 12. Tasks, concurrency, and async I/O
+
+### 12.1 Structured tasks
+
+```scheme
+(let task (spawn (cane () -> Int 42)))
+(let value (await task))
+```
+
+- `(spawn expr)` expects a zero-argument cane value and returns a `Task` whose
+  result type is the cane's return type (inferred; no explicit `Task` type
+  annotation in seed syntax).
+- `(await task)` waits for completion and yields the result. Awaiting the same
+  task twice panics ("already awaited"/"task with no result").
+- Task handles are runtime-shared cores in native code; copying a handle shares
+  the same task. Structured task scopes in native code install a cleanup list
+  that joins every task spawned in the scope at scope exit (including returns
+  and breaks), so un-awaited tasks are still joined.
+- There are no detached tasks. The interpreter executes `spawn` eagerly inline
+  (storing the result for a later `await`); it does not run concurrent
+  coroutines or auto-join pending tasks. Native uses the runtime scheduler.
+
+### 12.2 Runtime model (native)
+
+- Stackful user-level coroutines run on a work-stealing pool of pthread worker
+  threads. `CRIPS_WORKERS` selects 1–16 workers (default CPU count capped at
+  16); queued tasks can be stolen, a running task stays on its worker, and
+  `await`/async I/O waits suspend the coroutine rather than blocking a worker
+  (workers help run other tasks while waiting).
+- Synchronous blocking syscalls (file/TCP/stdio runtime helpers) execute on a
+  dedicated blocking pool when called from a task, so scheduler workers are not
+  blocked.
+- `lib/Async.crips` starts async file/TCP/UDP/DNS jobs on a lazy helper pool
+  (`CRIPS_IO_WORKERS` 1–16, default 4) with generation-tagged slots, reference
+  counting, release/slot reuse, shrinking slot tables, cancellation, and
+  deadline wrappers. Async helper blocking calls run on that pool; cancellation
+  or deadline returns to the caller without waiting for the helper to finish.
+- The interpreter emulates async file jobs deterministically (status, cancel,
+  timeout, release/stale handle, slot stats) and rejects async UDP/DNS/TCP as
+  native-only.
+
+### 12.3 `Transfer` and `Share`
+
+Two auto-derived marker properties govern cross-task values:
+
+- `Transfer`: a value may be moved to another task/worker.
+- `Share`: a read-only view may be shared across tasks.
+
+Auto-derivation rules in the seed compiler:
+
+- `Transfer`: scalars, `Text`, `Bytes`, `Range`, SIMD, `Task<T>` (if `T`
+  transferable), `Arc<T>` when `T` is both `Transfer` and `Share`, `Mutex<T>`/
+  `RwLock<T>` when `T` is `Transfer`, records/choices whose fields are all
+  `Transfer`. `Rc`, `Weak`, `RefCell`, `Cell`, `RawPtr`, views of non-`Share`
+  data, `Cane`/`Any`, `Edit`, and generic type parameters are not transferable.
+- `Share`: scalars, `Text`, `Bytes`, `Range`, SIMD, `View<T>` if `T` is
+  `Share`, `Arc<T>` when `T` is both `Transfer` and `Share`, records/choices
+  whose fields are all `Share`. `Rc`, `List`, `Box`, `Map`, `Set`, `Mutex`,
+  `RwLock`, `Cell`, `RefCell`, `RawPtr`, `Edit`, `Cane`/`Any`, `Task`, and
+  generic parameters are not shareable by this derivation.
+- `Transfer`/`Share` are built-in marker classifications only: no `Transfer` or
+  `Share` contract declarations exist in `Prelude`/`lib` today, so user-written
+  `implement Transfer`/`implement Share` is not available (the checker requires
+  a declared contract). Custom transfer/share is limited to blueprints with
+  derived fields; unsafe wrappers use runtime synchronization primitives instead.
+- `spawn` capture checking rejects moving a non-`Transfer` value into a task;
+  capturing a view/borrow of a value requires its inner type to be `Share`.
+  Spawn captures are cloned into the closure environment in native code and the
+  source owned binding is marked moved where applicable.
+- Mutable cross-task access must go through an exclusive move or synchronized
+  standard types (atomics, locks, channels) whose internal unsafe code
+  establishes the invariant. Raw pointers are neither `Transfer` nor `Share`.
+
+### 12.4 Cancellation and synchronization
+
+- Language-level cooperative task cancellation is **not** implemented: there
+  is no implicit cancellation token on `Task`, no cancellation propagation at
+  `await`, and no detached-task cancellation. The standard library exposes a
+  `Concurrency` cancellation token (`cancel-new`, `cancel-request!`,
+  `cancel-requested?`) and `Async` job `job-cancel`/`job-release!` with
+  timeouts; callers must poll/check them explicitly.
+- `lib/Concurrency.crips` wraps runtime primitives: mutexes, rwlocks, atomic
+  integers with default sequentially-consistent convenience operations and
+  explicit `AtomicOrdering` (`Relaxed`, `Acquire`, `Release`, `AcqRel`,
+  `SeqCst`) ordered operations plus `atomic-fence`; condition variables
+  (`cond-wait`, `cond-wait-timeout`, notify); barriers; cancellation tokens;
+  int/text channels; loopback TCP listeners/streams. Channel receive in the
+  eager interpreter panics instead of blocking; native supports blocking
+  cross-task channels.
+
+### 12.5 Compiler-native containers and smart pointers
+
+The compiler provides built-in generic types with direct native/tree-walker
+support (separate from the `lib/SmartPointers.crips` handle wrappers):
+
+- `Rc<T>`, `Arc<T>`, `Weak<T>` (`rc-new`/`Rc`, `arc-new`/`Arc`, `rc-clone`,
+  `arc-clone`, `rc-get`, `arc-get`, `rc-downgrade`, `arc-downgrade`,
+  `rc-upgrade`, `arc-upgrade`, `rc/arc-strong-count`, `rc/arc-weak-count`,
+  `weak-strong-count`, `weak-weak-count`). `Arc` strong/weak counts are atomic;
+  `Rc` is single-task. Using a dropped shared pointer or double-dropping an
+  explicit handle panics in native runtime helpers; weak upgrade returns
+  `Maybe<Rc/Arc<T>>`.
+- `Cell<T>` (`cell-new`/`Cell`, `cell-get`, `cell-set!`), `RefCell<T>`
+  (`refcell-new`/`RefCell`, get/set, borrow/release flags), `Arena<T>`
+  (`arena-new`/`Arena`, `arena-push!`, `arena-get`, `arena-set!`, `arena-len`,
+  `arena-clear!`).
+- `Map`/`HashMap`/`OrderedMap` (`map-new`/aliases, `map-put!` returns whether
+  key existed, `map-get` returns `Maybe V`, `map-get-or`, `map-contains?`,
+  `map-remove!`, `map-len`, `map-clear!`, `map-key-at`, `map-value-at`),
+  `Set`/`HashSet`/`OrderedSet` (`set-new`/aliases, `set-insert!`,
+  `set-contains?`, `set-remove!`, `set-len`, `set-clear!`, `set-at`),
+  `Deque<T>` (`deque-new`/`Deque`, push/pop/peek front/back, `deque-len`,
+  `deque-clear!`, `deque-at`, `deque-is-empty?`). Map/Set/Deque are
+  insertion-ordered linear storage today, **not** bucketed hash tables; the
+  `HashMap`/`HashSet` names are aliases for the same semantics and asymptotics
+  differ for large keyspaces (§17).
+- `List<T>` operations: `(list ...)`, `len`, `empty?`, `at`, `set-at!`,
+  `push!`, `pop!`, `clear!`, `clone`; `Box<T>`: `(box expr)`; `Bytes`:
+  `bytes-zero`, `bytes-filled`, `len`, `empty?`, `at`, `set-at!`; `Range`:
+  `(range start end)`.
+- SIMD families `F32x4` (`Vec4f`), `F64x2` (`Vec2d`), `I32x4` (`Vec4i`),
+  `I64x2`, `U8x16`: sugar constructors `(F32x4 a b c d)` etc.,
+  `splat-*`, `simd-add/sub/mul/div/min/max`, `simd-neg/sqrt/abs`, `simd-fma`,
+  `simd-lane`, `simd-set-lane`, `simd-reduce-add`, `simd-dot`. Lane indices are
+  bounds-checked; integer lane arithmetic follows the backend's lane semantics
+  (wrapping in the runtime/interpreter implementations). Explicit SIMD is the
+  supported breadth; exotic target intrinsics are not exposed (§17).
+
+---
+
+## 13. Errors, `Outcome`, `?`, and panic
+
+### 13.1 `Outcome` and `Problem`
+
+`Prelude` defines:
+
+```scheme
+(blueprint Problem (code Text) (message Text) (context (List Text)))
+(blueprint (Outcome T (E Problem))
+  (case Ok (value T))
+  (case Err (error E)))
+```
+
+`(problem "message" extra...)` creates a `Problem` with code `"error"` and
+displayed extras appended to `context`; `(with-context p "note")` appends
+context. `is-ok`, `is-err`, `is-some`, `is-none` are prelude helpers.
+`read-file`/`write-file`/`parse-int`/`parse-float` return `Outcome` with
+`Problem` errors; `read-text!`/`write-file!`-style panic wrappers exist for
+infallible-use cases (`read-text!`, `write-text!`).
+
+### 13.2 `?`
+
+`(? expr)` requires `expr` to have type `(Outcome T E)` and the nearest
+enclosing cane/closure to return an `Outcome` with a compatible error type. On
+`Ok value` it yields `value`. On `Err e` it returns `Err` from the enclosing
+cane immediately. Error conversion implemented today:
+
+- identical error types propagate unchanged;
+- a `Text` error converts to `Problem` (code `"error"`, message = the text)
+  when the enclosing cane returns `(Outcome U Problem)`;
+- the checker contains a hook for a contract named `Error-From`, but no
+  `Error-From` contract exists in the Prelude/stdlib and the backends do not
+  invoke a conversion method; **custom `Error-From` conversions are not
+  implemented** (§17 item 4).
+
+`?` on a non-`Outcome`, or when the enclosing return type is not a compatible
+`Outcome`, is a compile-time error.
+
+### 13.3 `panic` and assertions
+
+- `(panic text)` aborts the process immediately with a `panic: ...` message.
+- `(assert cond)` / `(assert cond message)` aborts via panic when `cond` is
+  false; the optional message is printed with `assertion failed:`.
+- There is no exception unwinding and panics are not catchable. Destructors and
+  `Release` canes are not guaranteed to run after a panic; the OS reclaims
+  process resources. The interpreter skips drop frames on a panic trap.
+- Safe runtime checks that abort through panic include bounds checks
+  (`at`, `set-at!`, `pop!`, text slice/index, SIMD lane, arena/deque/map/set
+  index), integer overflow/divide/modulo checks in native checked arithmetic,
+  RefCell borrow violations, failed exhaustiveness fallback, and explicit
+  assertion/panic. Unsafe unchecked operations disable these checks (§14).
+
+---
+
+## 14. Unsafe code
+
+### 14.1 Unsafe contexts
+
+An `unsafe` expression block or an `unsafe-cane` body enables unsafe operations.
+Calling an `unsafe-cane` or an unsafe builtin outside an unsafe context is a
+compile-time error. Safe code cannot issue raw pointer operations or unchecked
+operations directly.
+
+### 14.2 Unsafe operations
+
+Only inside unsafe contexts:
+
+- **Raw pointers:** `(RawPtr T)`/`(Ptr T)`, `ptr-null`, `ptr-from-int`,
+  `ptr-to-int`, `ptr-add`, `ptr-sub`, `ptr-offset`, `ptr-diff`, `ptr-eq?`,
+  `ptr-read`, `ptr-write!`, `ptr-copy!`, `ptr-addr` (address of an addressable
+  local in native code; model addresses in interpreter), `ptr-cast`.
+- **Manual memory:** `alloc` (returns `RawPtr U8`), `realloc`, `dealloc`
+  (native uses raw `malloc`/`realloc`/`free`; interpreter models an address
+  space and heap allocations).
+- **Unchecked arithmetic/casts/indexing:** `unchecked-add`, `unchecked-sub`,
+  `unchecked-mul`, `unchecked-div`, `unchecked-rem`, `unchecked-neg`,
+  `unchecked-at`, `unchecked-set-at!`, and `unchecked-i8`/`i16`/`i32`/`i64`/
+  `u8`/`u16`/`u32`/`u64`/`isize`/`usize`/`f32`/`f64`/`char`/`bool`.
+- **Inline assembly:** `(asm "literal template")` accepts only a text literal.
+  Native emits `__asm__ volatile("...")`; it is a literal statement template
+  with no operand constraints, clobbers, or register/operand mapping. The
+  interpreter accepts only empty/`nop` templates and rejects other assembly as
+  native-only.
+- **Target intrinsics:** `popcount`, `clz`, `ctz`, `byte-swap`, `fence`
+  (64-bit integer intrinsics; `clz`/`ctz` return 64 for zero; `fence` is a full
+  memory fence).
+- **Extern canes:** `(extern [abi] name ((p T)...) -> R)` declares a C-ABI
+  symbol (default `"c"`), accessible only from unsafe contexts. The native
+  backend emits an `extern` declaration and links against the runtime/C ABI; the
+  interpreter emulates a fixed set of runtime `crips_*` primitives used by the
+  standard library and rejects other extern calls as native-only.
+
+Unchecked operations have no safety checks: out-of-bounds writes, invalid
+pointer reads/writes, double frees, data races through raw pointers, and
+invalid assembly are undefined behaviour. The standard library wraps unsafe
+runtime externs in safe wrappers whose contracts are documented by `docs/SAFETY.md`.
+
+---
+
+## 15. Standard library
+
+The standard library lives in `lib/` as crips sets. There are 30 `.crips` files
+including `Prelude` (29 standard sets plus `Prelude`).
+
+- **Prelude:** `Outcome`, `Problem`, `Maybe`, `Ordering`, `Release`, `Copy`,
+  generic `(Iterator T)` with `next -> (Maybe T)`, and outcome/maybe predicates.
+- **Iterator contract:** any blueprint implementing `Iterator` with `next`
+  taking `(self (edit Self))` can be iterated by `for`, including destructuring
+  and `break`/`continue`. `for` also iterates ranges and lists directly.
+- **Core data/text sets:** `Math`, `TextUtil`, `Json`, `JsonParse`, `Iter`,
+  `Unicode`, `Result`, `Csv`, `Path`, `Collections`, `CollectionsExtra`,
+  `Bitset`, `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`, `Random`, `Http`,
+  `Reader`, `Strings`, `Io`, `Net`, `Sql`.
+- **Concurrency/async/etc.:** `Concurrency`, `Async`, `SmartPointers`,
+  `Allocator`, `Parallel`. `Allocator` declares an `Allocator` contract with
+  `alloc-int`/`alloc-count`/`alloc-reset!` and provides `BumpArena` (wrapping
+  `SmartPointers.ArenaInt`) plus `BumpList`; it is not a general allocator-ABI
+  replacement. `SmartPointers` provides `CellInt`, `RefCellInt`, `RcInt`,
+  `ArcInt`, `WeakInt`, `ArenaInt` handle wrappers over runtime primitives.
+  `Parallel` provides task-parallel list map/sum/count helpers using `spawn`/
+  `await`.
+- **Built-in prelude/library canes** are ordinary definitions or compiler
+  builtins; no undocumented standard-only syntax magic exists beyond the
+  compiler builtins listed in §5–§12 and §14. Runtime/extern primitives are
+  declared with `extern` and gated by `unsafe` inside the library sets.
+- **Declared contracts:** only `Release`, `Copy`, and generic `Iterator` in
+  `Prelude` and `Allocator` in `lib/Allocator.crips`. The broader contract
+  catalog sketched in the plan (equality, ordering, hashing, formatting,
+  collection building, error conversion, etc.) is not implemented as named
+  contracts; corresponding operations are plain canes/builtins (`==`, `<`,
+  builtins) or set-local helpers.
+
+See `lib/*.crips` headers for exact exported names, and
+`tests/conformance/Stdlib*.crips` for tested contracts.
+
+---
+
+## 16. Execution, build, and CLI
+
+### 16.1 Compiler pipeline
+
+1. **Reader** (`sexpr.rs`): S-expressions, spans, comments, literals, quote sugar.
+2. **Expander** (`expand.rs`): collect and expand hygienic macros with fuel/depth limits.
+3. **AST parser** (`ast.rs`): sets/declarations/types/patterns/expressions.
+4. **Loader/checker** (`loader.rs`, `check.rs`, `ty.rs`): set loading and imports,
+   macro-expanded whole-program registration, type/contract/generics/exhaustiveness/
+   unsafe/transfer checks and resolution side tables.
+5. **Ownership checker** (`borrow.rs`): moves, edits, stored-view live conflicts,
+   view escapes, fixed-point cross-set region schemes, transfer/share capture rules.
+6. **Execution backends:**
+   - `interp.rs`: tree-walking interpreter using the same checked AST/resolution
+     tables; used by `crips test` and `crips run --interp`.
+   - `codegen.rs` + `runtime.c`: native C11 lowering compiled by clang/LLVM
+     with `-std=gnu11 -O3 -march=native -flto -fuse-ld=lld -s
+     -fno-asynchronous-unwind-tables -fno-unwind-tables -pthread` and `-lm`
+     (fallback omits `-march=native` if rejected). Runtime supports work-stealing
+     tasks, blocking pool, async helper pool, checked arithmetic traps, text
+     ownership, deterministic drops, reference-counted smart pointers/containers,
+     SIMD lane helpers, and concurrency externs. `range.rs` performs checked
+     overflow-check elision only for operations proven safe; unproven operations
+     retain checks.
+
+### 16.2 CLI commands
+
+| Command | Purpose |
+|---|---|
+| `crips check <file.crips>` | Load, expand, type/contract/exhaustiveness check, ownership check |
+| `crips test <file.crips>` | Run `(test "name" body...)` forms in the interpreter |
+| `crips run [--interp] <file.crips> [args...]` | Compile and run natively, or interpret |
+| `crips build <file.crips> [-o out]` | Build native executable (default output `<stem>`) |
+| `crips bench <file> [--runs N]` | Native benchmark runner (median/mean/min ms) |
+| `crips profile <file> [--runs N]` | Native timing + binary size/section profile |
+| `crips version` | Print compiler version (`crips 0.1.0` currently) |
+
+Compiler build: `cargo build --release --manifest-path compiler/Cargo.toml`
+(producing `compiler/target/release/crips`; debug build works too). Native
+execution requires `clang` (plus `lld` and `libm`, pthreads). Test commands are
+documented in `docs/CONFORMANCE.md` and `docs/PARITY.md`.
+
+### 16.3 Entry point and process exit
+
+`main` is the entry cane, looked up by short name `main` in any loaded
+non-Prelude set (preferring set `Main`). Accepted return types:
+`()`, an integer (exit status truncated to int), or `(Outcome T E)` (on `Ok`,
+exit 0 unless `T` is an integer return value; on `Err`, print `error: ...` and
+exit 1 in native/interpreter). Other return types are treated permissively
+(native ignores the value and exits 0). `crips test` runs each test in a fresh
+interpreter with a clean environment; tests must evaluate to `()`.
+
+### 16.4 Self-hosted compiler
+
+`selfhost/compiler.crips` compiles crips (including itself) to C11 and
+clang, verified by `bash selfhost/build.sh` (stage2 = stage3 byte-identical).
+It implements a documented subset (sets/imports, consts, records/choices,
+pattern matching, loops, floats, prelude `Outcome`/`Maybe`/`Problem`/`Ordering`
+with `?`, generic blueprints/canes, contracts/defaults/generic impls, macros
+without gensym/text helpers, closures with refcounted environments and locked
+refcounted mutable captures, inline spawn/await on a work-stealing pool,
+move/view/Copy checks with repeated-iteration loop fixed points, unreachable
+code, basic static checking). It does not implement the full Rust seed surface
+or stdlib sets; see `selfhost/README.md` for exact supported/unsupported
+features and known export-visibility caveats.
+
+---
+
+## 17. Known limits and deviations (summary)
+
+This section is deliberately negative: features from the long-term plan that
+are not implemented or that have implementation gaps must not be assumed.
+
+1. **Whole-program compilation only.** No `.cripi` interface files, no separate
+   compilation/checking of sets, no LTO/PGO across separately compiled units
+   beyond clang's single-program `-flto`; source import cycles are loaded once
+   rather than diagnosed.
+2. **Field/case/constructor privacy.** Only set-level exports are enforced;
+   fields/cases have no visibility modifiers; constructors/cases share a global
+   short-name namespace.
+3. **No associated types/blueprints in contracts; no orphan/local coherence
+   rule; no full generic-overlap coherence; contract method names are resolved
+   globally by name; `Transfer`/`Share` are built-in derived markers, not
+   user-implementable contracts in the Prelude.**
+4. **`Error-From` custom conversions are not implemented**; only `Text` →
+   `Problem` conversion in `?`.
+5. **Stored views and closure view returns are incomplete** in the seed checker
+   and native lowering; closure mutable captures differ between interpreter and
+   native and are unsupported as a portable feature (§9.3, §11.3).
+6. **Borrow-checker holes/approximations.** Loop move analysis is not a
+   repeated-iteration fixed point; a take inside a loop without reinitialization
+   is accepted by the seed checker and can double-free/use-after-free at runtime
+   (confirmed with a local ASan reproducer; see `docs/SAFETY.md` §6.1).
+   Closure bodies and aggregate-stored views are only partially checked; last-use
+   NLL is approximate.
+7. **Arithmetic implementation gaps.** Interpreter binary `+ - * / %` on
+   integers does not enforce overflow (casts through `i128`), and native division
+   does not trap `INT_MIN / -1` even though the runtime has a checked helper.
+   Native float arithmetic follows IEEE-754 (no zero-division trap) while the
+   interpreter traps on float division by zero. Safe-code checked-arithmetic
+   claims must be read with these gaps in mind.
+8. **`const`/`static` semantics.** Native lowers them to accessor functions
+   re-evaluated on each use; interpreter memoizes on first use. There is no
+   compile-time constant evaluator restriction or shared initialized global
+   storage guarantee; mutable global state via synchronized types is not soundly
+   supported in the seed backend.
+9. **Task cancellation is library-level only.** No task cancellation tokens,
+   propagation, or cancellation at `await`; `Async` cancel/timeout plus
+   `Concurrency` cancellation token are explicit APIs. Interpreter tasks are
+   eager and do not model concurrency, blocking pools, work stealing, or
+   auto-join.
+10. **Async interpreter parity.** The interpreter emulates async file jobs and
+    deterministic cancel/timeout/release behavior; async UDP/DNS/TCP are
+    native-only (`lib/Async.crips`).
+11. **Native/async runtime cancellation caveat.** Cancellation/deadline returns
+    promptly but the underlying helper blocking call may continue on the helper
+    pool; the scheduler worker is not blocked.
+12. **`asm` has no operand constraints/clobbers**; it is a literal template.
+    Non-`nop` assembly is rejected by the interpreter.
+13. **SIMD breadth** is the listed explicit 128-bit families/intrinsics;
+    exotic target-specific intrinsics are not exposed. **`Array<T, N>`** is a
+    minimal placeholder (its size argument is parsed as a type expression and
+    there is no working literal/constructor surface). **`Map`/`Set`** are
+    insertion-ordered linear storage, not bucketed hash tables, so
+    `Hash*`/`Ordered*` aliases have the same asymptotics.
+14. **Dynamic dispatch limits.** Coercion boxing/writeback works for direct
+    mutable places; escaped containers/returns/closures fall back to copy.
+    Generic dynamic dispatch enumerates concrete program types at compile time.
+15. **Interpreter vs native semantic differences** are listed exhaustively in
+    `docs/PARITY.md` (including float division, overflow, mutable closure
+    captures, static caching, eager tasks, `asm`, extern/async restrictions,
+    pointer modeling, and checked arithmetic).
+16. **Sanitizer instrumentation is not enabled by the default native test
+    script.** `tests/run_native_tests.sh` sets `ASAN_OPTIONS`, but `crips build`
+    does not pass `-fsanitize=address`; manual ASan+UBSan runs on generated C
+    are documented in `docs/SAFETY.md`.
+17. **Self-hosted compiler subset.** `selfhost/` is a separate implementation
+    with its own documented limitations (e.g., export visibility not enforced,
+    no gensym/text macro helpers, partial hygiene, no full stdlib surface).
