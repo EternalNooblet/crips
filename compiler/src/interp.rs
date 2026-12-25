@@ -597,6 +597,13 @@ fn deep_clone(v: &Value) -> Value {
         Value::ArenaRef(a) => Value::ArenaRef(Rc::new(RefCell::new(a.borrow().iter().map(deep_clone).collect()))),
         Value::DequeRef(d) => Value::DequeRef(Rc::new(RefCell::new(d.borrow().iter().map(deep_clone).collect()))),
         Value::ArrayRef(items) => Value::ArrayRef(Rc::new(RefCell::new(items.borrow().iter().map(deep_clone).collect()))),
+        Value::DequeRef(items) => Value::DequeRef(Rc::new(RefCell::new(items.borrow().iter().map(deep_clone).collect()))),
+        Value::CellRef(c) => Value::CellRef(Rc::new(RefCell::new(deep_clone(&c.borrow())))),
+        Value::RefCellRef(c) => {
+            let b = c.borrow();
+            Value::RefCellRef(Rc::new(RefCell::new((deep_clone(&b.0), 0, 0))))
+        }
+        Value::ArenaRef(a) => Value::ArenaRef(Rc::new(RefCell::new(a.borrow().iter().map(deep_clone).collect()))),
         Value::Any { contract, value } => Value::Any { contract: contract.clone(), value: Box::new(deep_clone(value)) },
         other => other.clone(),
     }

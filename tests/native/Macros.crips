@@ -1,0 +1,40 @@
+(set NativeMacros
+  (export main)
+
+  (macro twice (expr)
+    `(do
+       (let __v ,expr)
+       (+ __v __v)))
+
+  (macro with-hidden (body)
+    `(do
+       (let temp 99)
+       ,body))
+
+  (macro make-list3 (a b c)
+    (let xs (list a b c)
+      `(list ,@xs)))
+
+  (macro add-with-fresh (a b)
+    (let t (gensym "tmp")
+      `(do
+         (let ,t ,a)
+         (+ ,t ,b))))
+
+  (macro shadow-x (body)
+    `(do
+       (let x 100)
+       (+ x ,body)))
+
+  (cane main () -> ()
+    (let temp 10)
+    (let hidden (with-hidden (+ temp 1)))
+    (let __v 7)
+    (let xs (make-list3 4 5 6))
+    (let x 7)
+    (println (format "basic=~a:~a" (twice 21) (twice (+ 1 2))))
+    (println (format "hygiene=~a:~a" temp hidden))
+    (println (format "binder=~a:~a" (twice 3) __v))
+    (println (format "splice=~a:~a:~a" (len xs) (at xs 0) (at xs 2)))
+    (println (format "gensym=~a:~a" (add-with-fresh 1 2) (add-with-fresh 10 20)))
+    (println (format "shadow=~a:~a" x (shadow-x x)))))

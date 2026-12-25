@@ -5084,7 +5084,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let drop_old = if drop_h.is_empty() { String::new() } else { format!("{}(&__p->data[__i]); ", drop_h) };
                 let ect = self.ctype(&elem);
                 format!(
-                    "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) {{ false; }} else {{ {} __nv = {}; {}__p->data[__i] = __nv; true; }} }})",
+                    "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); bool __ok = false; if (__p && __i >= 0 && (size_t)__i < __p->len) {{ {} __nv = {}; {}__p->data[__i] = __nv; __ok = true; }} __ok; }})",
                     bp, bp, val, idx, ect, nv, drop_old
                 )
             }

@@ -17,7 +17,9 @@ source (.crips)
   → borrow.rs     territories: moves, edit exclusivity, stored-view liveness,
                   view-escape/region-scheme inference, task capture rules
   → interp.rs     tree-walking interpreter (same typed AST/resolution tables)
-  → codegen.rs    native lowering to C11 (compiled by clang/LLVM -O3 -flto)
+  → codegen.rs    native lowering to C11 (compiled by clang/LLVM -O3 -flto;
+                  optional -fsanitize=address,undefined or thread via
+                  --sanitize/CRIPS_SANITIZE)
   → runtime.c     tiny runtime: strings, bytes, checked arithmetic traps, threads
 ```
 
@@ -33,8 +35,8 @@ Supporting modules: `range.rs` (interval/overflow-elision analysis), `loader.rs`
 - **Exhaustiveness** checks choices, booleans, nested records/choices, or-patterns, and unreachable arms.
 - **Ownership/territories** tracks moves (take params, constructors, returns, put! reinitialisation), exclusive edits, shared stored views with last-use (non-lexical) expiry, view-return dependencies and escape rejection, plus Transfer/Share capture validation for `spawn`.
 - **Interpreter** shares the resolved side tables (`expr_ty`, `resolved`, `call_modes`, `call_impls`) so semantics match compiled code; used for `test` and `run --interp`.
-- **Native backend** emits unboxed monomorphized C with checked arithmetic/division/bounds across fixed widths (including signed `MIN / -1` guards and IEEE float division), match lowering, closures with reference-counted env structs and generated capture destructors, generic cane/impl monomorphization, static and dynamic contract dispatch (concrete + generic impls, edit-through-`any` writeback), bytes/list/box/array/container helpers, deterministic `Release`/List/Bytes/Box/container cleanup guards, scope temp frames for `Text`, reference-counted `Cell`/`RefCell` handles, and spawn/await tasks on a stackful `ucontext` work-stealing worker pool with structured scope auto-join, a dedicated blocking-syscall pool, and a lazy async I/O helper pool whose file/TCP/UDP helpers use cancellation-aware poll loops and whose DNS requests live in an owned resolver pool. clang/LLVM performs optimization, bounds-check elimination, inlining and vectorization. `const`/`static` initialize lazily exactly once via `pthread_once` into process-lifetime static storage (not compile-time folded; see limits).
-- **Range analysis** (`range.rs`) computes intervals over mutable locals, loop guards, monotone counters and accumulators to elide provably-safe overflow checks for `+ - *`; unproven operations retain checked semantics matching the interpreter. Remaining unchecked edge operations (`abs(INT_MIN)`, shifts/bitwise C signed edges) are documented in `docs/SAFETY.md` §3.3.
+- **Native backend** emits unboxed monomorphized C with checked arithmetic/division/bounds, match lowering, closures with reference-counted env structs and generated capture destructors, fixed-size array helpers, bucketed insertion-order map/set helpers with structural hashing, structured `asm` operands, generic cane/impl monomorphization, static and dynamic contract dispatch (concrete + generic impls, edit-through-`any` writeback), bytes/list/box helpers, deterministic `Release`/List/Bytes/Box/container cleanup guards, scope temp frames for `Text`, and spawn/await tasks on a stackful `ucontext` work-stealing worker pool with structured scope auto-join, a dedicated blocking-syscall pool, and cancellation-aware async I/O/resolver helpers. clang/LLVM performs optimization, bounds-check elimination, inlining and vectorization. `const`/`static` lower to accessor functions rather than compile-time constants (see limits). `--sanitize[=SPEC]`/`CRIPS_SANITIZE` expands the clang command with `-fsanitize=address,undefined` (default harness) or `-fsanitize=thread` while retaining `-flto -fuse-ld=lld -pthread`; sanitizer builds drop `-s`/unwind-table suppression and add `-g -fno-omit-frame-pointer` (and `-fno-sanitize-recover=all` for UBSan).
+- **Range analysis** (`range.rs`) computes intervals over mutable locals, loop guards, monotone counters and accumulators to elide provably-safe overflow checks; unproven operations retain checked semantics (with documented arithmetic edge gaps such as native `INT_MIN / -1` and interpreter binary overflow—see `docs/SAFETY.md`).
 - **Optimizations** also include fused checked multiply-add and checked unsigned self-tail accumulator lowering.
 
 ## Self-hosted compiler
@@ -48,12 +50,12 @@ Beating Blood and Rust on speed and binary size is a hard requirement. `benchmar
 ## Tests
 
 - `tests/run_tests.sh` runs interpreter conformance tests (`47` files,
-  `162` tests) and compile-fail cases (`37`, total `199 passed`).
-- `tests/run_native_tests.sh` runs `24` native semantic fixtures plus `10`
-  `native_fail` cases in both native/interpreter modes (`44 passed`) and
-  output-checked worker-mode reruns. It sets `ASAN_OPTIONS` but does not pass
-  sanitizer flags to clang by default; see `docs/SAFETY.md` for manual
-  ASan+UBSan runs.
+  `163` tests) and compile-fail cases (`41`).
+- `tests/run_native_tests.sh` runs native semantic fixtures (`24` files plus
+  `3` `native_fail` files checked in native/interpreter modes and `6`
+  output-checked reruns). It defaults to ASan+UBSan via `CRIPS_SANITIZE` and
+  supports `CRIPS_SANITIZE=thread` for TSan and `CRIPS_SANITIZE=none` to opt
+  out; `docs/SAFETY.md` records sanitizer evidence and fiber caveats.
 - `selfhost/build.sh` and `selfhost/tests/run.sh` verify the selfhost fixed
   point and tests (`23` valid, `48` rejected).
 - Full feature/test parity matrix and open gaps: `docs/PARITY.md` and
@@ -68,15 +70,16 @@ Beating Blood and Rust on speed and binary size is a hard requirement. `benchmar
 - **Open checker gaps:** seed `borrow.rs` analyzes loop bodies once without a
   repeated-iteration move fixed point, so a `take` move in a loop without
   reinitialization is accepted and can use-after-free/double-drop natively
-  (confirmed with a local ASan probe; `docs/SAFETY.md` §6.1). Closure-returned
-  views and aggregate-stored views are only partially checked; native lowering
-  may fail at clang for patterns the checker accepts. Mutable closure captures
-  differ between interpreter and native. Checked arithmetic, float division, and
-  `const`/`static` first-use initialization are aligned between backends;
-  remaining arithmetic edge cases (`abs(INT_MIN)`, shifts/bitwise) are noted in
-  `docs/SAFETY.md`.
+  (reproducible with `crips run --sanitize`; `docs/SAFETY.md` §6.1).
+  Closure-returned views and aggregate-stored views are only partially checked;
+  native lowering may fail at clang for patterns the checker accepts. Mutable
+  closure captures differ between interpreter and native. Arithmetic edge gaps:
+  interpreter binary overflow is unchecked and native inline `/` misses
+  `INT_MIN / -1` (UBSan reports the latter under sanitizer builds).
+  `const`/`static` native accessors re-evaluate per use while the interpreter
+  memoizes.
 - Dynamic dispatch through `(any Contract)` boxes concrete values at coercion; edit-through-`any` writes back for direct mutable places and clears writeback origin on returns/closure captures (escaped container handles fall back to copy semantics). Generic impls are dynamically dispatched by compile-time candidate enumeration.
-- Structured task scopes auto-join un-awaited tasks and share a runtime task core; runtime uses a stackful work-stealing worker pool of user-level coroutines so `await`/async I/O waits suspend without blocking workers. Synchronous blocking syscalls run on a dedicated blocking pool. Async file/TCP/UDP/DNS jobs use generation-tagged refcounted handles with release/slot reuse, cancellation/timeout wrappers, and shrinking slot tables; file/TCP/UDP helpers poll nonblockingly and unwind/release slots promptly on cancel/deadline, while DNS helpers abandon an owned refcounted resolver request (uninterruptible `getaddrinfo` worker joined at shutdown). Language-level task cancellation propagation is not implemented (library APIs only). The interpreter executes tasks eagerly and rejects async UDP/DNS/TCP as native-only.
-- Compiler-native generic containers (`Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`/`Map`/`Set`/`Array`/`Deque`) and SIMD 128-bit/256-bit vector types are lowered directly by the native backend and mirrored by the interpreter (with the noted test-coverage asymmetry for compiler-native smart pointers). `Map`/`Set` are bucketed hash tables preserving deterministic insertion order (aliases share the implementation); `Array<T,N>` is a fixed-size array with literal length and working constructors/operations/cleanup; structured `asm` supports validated `in`/`out`/`in-out` constraints and `clobber` clauses with `%N` operands (interpreter subset simulator); SIMD covers the listed explicit 128-bit and 256-bit families (exotic target intrinsics not exposed).
+- Structured task scopes auto-join un-awaited tasks and share a runtime task core; runtime uses a stackful work-stealing worker pool of user-level coroutines so `await`/async I/O waits suspend without blocking workers. Synchronous blocking syscalls run on a dedicated blocking pool. Async file/TCP/UDP/DNS jobs use generation-tagged refcounted handles with release/slot reuse, cancellation/timeout wrappers, and shrinking slot tables; file/TCP/UDP helpers poll/wait in nonblocking cancellation-aware slices and DNS uses an owned refcounted resolver pool. Language-level task cancellation propagation is not implemented (library APIs only). The interpreter executes tasks eagerly and rejects async UDP/DNS/TCP as native-only.
+- Compiler-native generic containers (`Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`/`Map`/`Set`/`Deque`), fixed-size `Array<T,N>`, structured `asm` operands/clobbers, and 128-/256-bit SIMD vector types are lowered directly by the native backend and mirrored by the interpreter, with interpreter conformance and native parity coverage (including `SmartPointerBuiltins`/`GenericSmartPointers` and `Macros`). `Map`/`Set` use bucketed structural hashing plus deterministic insertion-order traversal; `Array<T,N>` uses a literal length with `(array ...)`/`array-new`/`array-filled` and checked indexing. The interpreter models a scalar subset of `asm` instructions.
 - `lib/Allocator.crips` provides the `Allocator` contract with `BumpArena` and `BumpList`; `lib/Strings.crips` adds text helpers/builders; `lib/Parallel.crips` adds task-parallel reductions.
 - Self-hosting fixed point is verified; selfhost implements a documented subset (`selfhost/README.md`).

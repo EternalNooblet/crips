@@ -1,0 +1,4 @@
+(set CfSmartPointerCellType
+  (cane main () -> ()
+    (let c (cell-new 1))
+    (cell-set! c "wrong")))

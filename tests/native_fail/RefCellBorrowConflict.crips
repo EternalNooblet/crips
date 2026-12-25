@@ -1,0 +1,8 @@
+(set NativeRefCellBorrowConflict
+  (export main)
+
+  (cane main () -> ()
+    (let c (refcell-new 1))
+    (refcell-borrow-read! c)
+    (refcell-borrow-write! c)
+    ()))

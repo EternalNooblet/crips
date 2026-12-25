@@ -1,0 +1,4 @@
+(set CfSmartPointerTypeMismatch
+  (cane main () -> Int
+    (let c (cell-new 1))
+    (rc-get c)))

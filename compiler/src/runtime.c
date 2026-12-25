@@ -169,18 +169,19 @@ typedef struct crips_task_core {
     void* (*fn)(void*);
     void* arg;
     void* result;
-    int done;
-    int joined;
+    _Atomic int done;
+    _Atomic int joined;
     pthread_mutex_t mu;
     pthread_cond_t cv;
     /* User-level stackful coroutine state. A started task stays on one worker
-       thread; yielding swaps back to that worker's scheduler context. */
+       thread; yielding swaps back to that worker's scheduler context. Fields
+       inspected/woken by other workers are atomic to avoid C data races. */
     ucontext_t ctx;
     void* stack;
     int started;
-    int state; /* 0 new, 1 running, 2 suspended, 3 done */
-    int worker;
-    int ready_queued;
+    _Atomic int state; /* 0 new, 1 running, 2 suspended, 3 done */
+    _Atomic int worker;
+    _Atomic int ready_queued;
     int sleeping;
     int64_t wake_at_ms;
     struct crips_task_core* waiters;
@@ -510,11 +511,16 @@ static crips_task_core* crips_task_spawn(void* (*tramp)(void*), void* arg) {
     t->fn = tramp;
     t->arg = arg;
     t->result = NULL;
+    atomic_init(&t->done, 0);
+    atomic_init(&t->joined, 0);
+    atomic_init(&t->state, 0);
+    atomic_init(&t->worker, -1);
+    atomic_init(&t->ready_queued, 0);
     pthread_mutex_init(&t->mu, NULL);
     pthread_cond_init(&t->cv, NULL);
     pthread_mutex_lock(&crips_sched_mu);
     int me = crips_tls_worker;
-    t->worker = -1;
+    atomic_store(&t->worker, -1);
     if (me >= 0 && me < crips_worker_count)
         crips_deque_push_tail(&crips_workers[me].deque, t);
     else
@@ -607,8 +613,8 @@ static void* crips_block_worker_main(void* unused) {
         job->next = NULL;
         pthread_mutex_unlock(&crips_block_mu);
         job->fn(job->arg);
-        atomic_store(&job->done, 1);
         pthread_mutex_lock(&job->mu);
+        atomic_store_explicit(&job->done, 1, memory_order_release);
         pthread_cond_broadcast(&job->cv);
         pthread_mutex_unlock(&job->mu);
         if (crips_sched_started) crips_sched_poke_sleepers();
@@ -653,10 +659,14 @@ static void crips_block_run(void (*fn)(void*), void* arg) {
     pthread_mutex_unlock(&crips_block_mu);
     crips_task_core* task = crips_tls_task;
     if (task) {
-        while (!atomic_load(&job.done)) crips_coro_sleep(task, 1);
+        while (!atomic_load_explicit(&job.done, memory_order_acquire)) crips_coro_sleep(task, 1);
+        /* The worker's last access to this stack-allocated job is its unlock of
+           job.mu after signalling done; synchronize on it before destroying. */
+        pthread_mutex_lock(&job.mu);
+        pthread_mutex_unlock(&job.mu);
     } else {
         pthread_mutex_lock(&job.mu);
-        while (!atomic_load(&job.done)) pthread_cond_wait(&job.cv, &job.mu);
+        while (!atomic_load_explicit(&job.done, memory_order_acquire)) pthread_cond_wait(&job.cv, &job.mu);
         pthread_mutex_unlock(&job.mu);
     }
     pthread_mutex_destroy(&job.mu);

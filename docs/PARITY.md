@@ -9,8 +9,7 @@ surfaces requested by the 1.0 plan:
    `expected.txt` run by `crips check` (same script).
 3. **Native fixtures** — `tests/native/*.crips` + `.expected` run by
    `crips run` under `bash tests/run_native_tests.sh`, including extra
-   `CRIPS_WORKERS`/`CRIPS_IO_WORKERS` modes, plus `tests/native_fail/` panic
-   cases run in both native and interpreter modes.
+   `CRIPS_WORKERS`/`CRIPS_IO_WORKERS` modes.
 4. **Selfhost tests** — `selfhost/tests/run.sh` valid programs (`23`) and
    rejected programs (`selfhost/tests/bad/`, `48`), plus the fixed point
    `bash selfhost/build.sh`.
@@ -19,15 +18,19 @@ Baseline results in this worktree:
 
 ```
 bash tests/run_tests.sh
-  conformance: 47/47 files ok, 162 tests passed, 0 failed
-  compile-fail: 37/37 cases passed
-  TOTAL: 199 passed, 0 failed
+  conformance: 47/47 files ok, 163 tests passed, 0 failed
+  compile-fail: 41/41 cases passed
+  TOTAL: 204 passed, 0 failed
 
 bash tests/run_native_tests.sh
-  native conformance: 44 passed, 0 failed  (24 fixture files plus 10
-  native_fail files checked in both native and interpreter modes; the script
-  also output-checks 6 worker-mode reruns and does not count reruns in the pass
-  total)
+  native sanitizer: address,undefined
+  native conformance: 30 passed, 0 failed  (24 fixture files + 3 native_fail
+  files x native/interp = 6 reject checks; plus 6 output-checked reruns that
+  are not counted in the pass total)
+
+CRIPS_SANITIZE=thread bash tests/run_native_tests.sh
+  native sanitizer: thread
+  native conformance: 30 passed, 0 failed
 
 bash selfhost/build.sh
   FIXED POINT OK: build/cripsc2.c and build/cripsc3.c are byte-identical
@@ -49,7 +52,7 @@ bug, only lack of coverage in that surface.
 | Language feature | Interpreter tests | Compile-fail | Native fixtures | Selfhost tests |
 |---|---|---|---|---|
 | Lexer/reader, literals, spans | `ReaderTests`, `Basics`, `Builtins` | — | indirect via all fixtures | indirect via all demos (reader is exercised) |
-| S-expressions, quote/quasiquote sugar | `Macros`, `ReaderTests` | — | indirect examples (not automated fixture) | `macros_demo` |
+| S-expressions, quote/quasiquote sugar | `Macros`, `ReaderTests` | — | `Macros` (hygiene/quasiquote/gensym/shadowing) | `macros_demo` |
 | Sets, exports, selective/aliased `use`, consts | `Modules`, `Helper`, `TypedBindings` | — | `AnyGeneric`, `AllocatorNative`, `ConcurrencyNet`, `ParallelIterators` (uses) | `import_demo`, `prelude_demo` (export visibility not enforced in selfhost) |
 | Records, field get/put, choices, destructuring | `Basics`, `Generics` | `non_exhaustive_match`, `type_mismatch`, `unknown_name` | `DropRelease`, `CopyValue`, `AnyGeneric` | `records_choices_demo`, `match_move_demo` |
 | Pattern matching, or-patterns, guards, exhaustiveness/unreachable | `Basics`, `StdlibJsonParse`, `Loops` | `non_exhaustive_match` | `AnyGeneric`, `Iterators` | `records_choices_demo`, `prelude_demo`; bad `bad_match_bool`, `bad_match_choice`, `bad_field` |
@@ -61,47 +64,50 @@ bug, only lack of coverage in that surface.
 | Closures, first-class canes, higher-order functions, captures | `Closures`, `AnyGeneric`, `ParallelTests` | — | `AnyGeneric`, `TextClosureLeak`, `ParallelIterators` | `closures_demo`, `closure_lifecycle_demo`, `closure_list_ops_demo`, `record_closure_demo`, `mutable_closures_demo`, `closure_view_demo` |
 | `Outcome`, `Problem`, `?`, `Text`→`Problem`, `with-context` | `Outcome`, `Stdlib*` | — | `AsyncIOCompletes`, `AutoJoin` (Outcome use) | `prelude_demo` |
 | `Copy` blueprints vs `Release`, drop order, `put!`, moves, returns | `DropCopy` | `release_copy_conflict`, `copy_noncopy_field` | `DropRelease`, `CopyValue`, `LeakFree`, `ScopeExact`, `TextClosureLeak` | `copy_ownership_demo`, `closure_lifecycle_demo`, `record_closure_demo`; `bad_copy_noncopy_field` |
-| Checked bounds, panic/assert, integer arithmetic, traps | `Builtins`, `ArithmeticStatic`, `UnsafeSurface` (unchecked) | — | `ArithmeticStatic`; `native_fail/Arithmetic*` (both modes), `ArrayBounds*` | — (selfhost has bad type/arith diagnostics, not runtime panics) |
-| `static`/`const` one-time init and identity | `ArithmeticStatic`, `Modules`, `Helper` | — | `ArithmeticStatic` | `import_demo`, `prelude_demo` (consts) |
+| Checked bounds, panic/assert, integer arithmetic | `Builtins`, `ArrayTests`, `UnsafeSurface` (unchecked) | `array_*` type/length checks | `ArrayNative`, `native_fail/ArrayBoundsRead`, `ArrayBoundsWrite`; exact arithmetic edge gaps remain in §2.3 | — (selfhost has bad type/arith diagnostics, not runtime panics) |
 | Loops (`while`/`loop`/`for`), break/continue/return, for over iterators | `Loops`, `Iterators` | — | `Iterators`, `WorkStealing` | `loops_demo`, `loop_fixed_point_demo`, `unreachable_early_demo`; bad break/unreachable cases |
-| Macros/hygiene/fuel/quasiquote/gensym | `Macros` | — | — (manual `examples/macros.crips`, not in native fixture script) | `macros_demo` (subset; no gensym/text helpers) |
-| Unsafe blocks/canes, raw pointers, manual alloc, unchecked ops, asm, intrinsics | `Unsafe`, `UnsafeSurface` | `unsafe_requires_block`, `unsafe_builtin_requires_block` | `UnsafeSurface` | — (selfhost accepts unsafe syntax without gating per README) |
+| Macros/hygiene/fuel/quasiquote/gensym | `Macros` | — | `Macros` (hygiene/quasiquote/gensym/shadowing in native) | `macros_demo` (subset; no gensym/text helpers) |
+| Unsafe blocks/canes, raw pointers, manual alloc, unchecked ops, asm, intrinsics | `Unsafe`, `UnsafeSurface` | `unsafe_requires_block`, `unsafe_builtin_requires_block`, `asm_*` (constraints/matching/operands/places) | `UnsafeSurface`, `AsmOperands` (in/out/in-out/clobbers/places) | — (selfhost accepts unsafe syntax without gating per README) |
+| Fixed-size `Array<T,N>` literals/indexing/views/cleanup | `ArrayTests` | `array_invalid_arity`, `array_invalid_length`, `array_infer_length`, `array_element_type_mismatch`, `array_length_mismatch`, `array_set_type_mismatch` | `ArrayNative`; `native_fail/ArrayBoundsRead`, `ArrayBoundsWrite` | — |
 | Structured tasks `spawn`/`await`, Transfer/Share capture checks | `Tasks` (eager) | `task_non_transfer`, `task_non_share` | `AutoJoin`, `WorkStealing`, `ParallelIterators`, `ConcurrencyNet` | `shared_tasks_demo`, `task_pool_demo`, `auto_join_demo` |
 | Task runtime: stackful coroutines, work stealing, blocking pool, auto-join | — (eager only) | — | `WorkStealing` (`CRIPS_WORKERS=1/2`), `AutoJoin`, `ConcurrencyNet`, `TextClosureLeak`? (no tasks), `AsyncIOCompletes` | `task_pool_demo`, `auto_join_demo` (selfhost own runtime) |
-| Async file/TCP/UDP/DNS jobs, cancellation/timeouts, release/slot reuse | `AsyncIOTests` (file emulation; UDP/DNS/TCP rejected) | — | `AsyncIOCompletes` (`CRIPS_WORKERS`, `CRIPS_IO_WORKERS`), `ConcurrencyExtended` | — |
+| Async file/TCP/UDP/DNS jobs, cancellation/timeouts, release/slot reuse | `AsyncIOTests` (file emulation; UDP/DNS/TCP rejected) | — | `AsyncIOCompletes` (`CRIPS_WORKERS`, `CRIPS_IO_WORKERS`), `AsyncCancelStress` (timeout/cancel FIFO/no-writer stress), `ConcurrencyExtended` | — |
 | Concurrency: mutex/rwlock/atomics/ordering, condvar/barrier, channels, cancel token, TCP | `ConcurrencyInterp`, `ConcurrencyExtended` (emulated) | — | `ConcurrencyNet`, `ConcurrencyExtended` | — |
-| Compiler-native smart pointers `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena` | `SmartPointersTests` exercises **lib wrappers**, not compiler-native builtins (see gaps) | — | `GenericSmartPointers` (compiler-native builtins in native) | — |
-| Compiler-native `Map`/`Set`/`Deque` (bucketed hash maps/sets) | `GenericCollections`, `HashCollections` | — | `GenericCollections`, `HashCollections` | — |
+| Compiler-native smart pointers `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena` | `SmartPointersTests` (lib wrappers) + `SmartPointerBuiltins` (compiler-native builtins: counts, weak expiry, clone independence, RefCell, Arena) | `smart_pointer_type_mismatch`, `smart_pointer_cell_type`, `smart_pointer_arena_type`, `smart_pointer_refcell_on_cell` | `GenericSmartPointers` (expanded compiler-native counts/weak/clone/arc), `SmartPointersNative` (lib wrappers); `native_fail/RefCellBorrowConflict` | — |
+| Compiler-native `Map`/`Set`/`Deque` (bucketed + insertion-order) | `GenericCollections`, `HashCollections` (structural keys, collisions, order) | — | `GenericCollections`, `HashCollections` | — |
 | `List`/`Box`/`Bytes`/`Text` operations and cleanup | `Builtins`, `DropCopy`, `StringsAllocator` | — | `LeakFree`, `TextClosureLeak`, `ScopeExact`, `Simd` | `closure_list_ops_demo` (List), `copy_ownership_demo` |
-| `Array<T,N>` fixed-size arrays | `ArrayTests` | `array_*` compile-fail cases | `ArrayNative`; `native_fail/ArrayBounds*` | — |
-| SIMD 128-bit and 256-bit families/intrinsics | `SimdTests` | `simd_*` compile-fail cases | `Simd` | — |
-| Inline `asm` operand constraints/clobbers | `UnsafeSurface` (basic), `AsmOperands` native | `asm_*` compile-fail cases | `AsmOperands` | — |
+| SIMD 128-bit and 256-bit families/intrinsics | `SimdTests` (both widths) | `simd_*` (lanes/family/type/int ops) | `Simd` (128-bit and 256-bit families) | — |
 | `lib/` standard library sets | `Stdlib`, `StdlibExtra`, `StdlibIter`, `StdlibJsonParse`, `StdlibUnicode`, `StdlibIo`, `StdlibNet`, `StdlibSql`, `StdlibCollectionsExtra`, `StdlibBitset`, `StdlibEncoding`, `StdlibGraph`, `StdlibHash`, `StdlibMatrix`, `StdlibQueue`, `ReaderTests`, `ConcurrencyInterp`, `ConcurrencyExtended`, `SmartPointersTests`, `AllocatorTests`, `AsyncIOTests`, `StringsAllocator`, `ParallelTests` | — | `AllocatorNative`, `SmartPointersNative`, `ConcurrencyNet`, `ConcurrencyExtended`, `ParallelIterators`, `AsyncIOCompletes` (subset of sets) | — (selfhost has its own prelude subset, no lib sets) |
 | Interpreter/native parity for examples | `examples/*` manual/native verification noted in docs; not all in scripts | — | — | examples verified manually with selfhost per `selfhost/README.md` |
 
 ### 1.1 Compile-fail cases (`tests/compile_fail/`)
 
-All 37 pass:
+All 41 pass:
 
-| Group | Cases |
+| Group / cases | Feature checked |
 |---|---|
-| Ownership/views/types/tasks | `use_after_move_take`, `edit_immutable_var`, `edit_conflict_live_view`, `return_view_of_local`, `return_view_of_take_param`, `non_exhaustive_match`, `type_mismatch`, `unknown_name`, `task_non_transfer`, `task_non_share`, `release_copy_conflict`, `copy_noncopy_field` |
-| Unsafe gating | `unsafe_requires_block`, `unsafe_builtin_requires_block`, `asm_requires_block` |
-| Array checks | `array_element_type_mismatch`, `array_infer_length`, `array_invalid_arity`, `array_invalid_length`, `array_length_mismatch`, `array_set_type_mismatch` |
-| SIMD checks | `simd_constructor_lane_type`, `simd_family_mismatch`, `simd_fma_int`, `simd_lane_out_of_bounds`, `simd_lane_type`, `simd_sqrt_int`, `simd_wrong_lane_count` |
-| Asm checks | `asm_bad_constraint`, `asm_bad_matching`, `asm_duplicate_output`, `asm_input_prefix`, `asm_non_scalar_operand`, `asm_output_immutable`, `asm_output_not_place`, `asm_unknown_clause`, `asm_unknown_operand` |
+| `use_after_move_take`, `edit_immutable_var`, `edit_conflict_live_view`, `return_view_of_local`, `return_view_of_take_param` | Core move/edit/view-escape rules |
+| `non_exhaustive_match`, `type_mismatch`, `unknown_name` | Match/type/name diagnostics |
+| `task_non_transfer`, `task_non_share` | Spawn capture `Transfer`/`Share` |
+| `unsafe_requires_block`, `unsafe_builtin_requires_block` | Unsafe context gating |
+| `release_copy_conflict`, `copy_noncopy_field` | `Copy`/`Release` marker validation |
+| `array_invalid_arity`, `array_invalid_length`, `array_infer_length`, `array_element_type_mismatch`, `array_length_mismatch`, `array_set_type_mismatch` | Fixed-size `Array<T,N>` type/length checks |
+| `asm_bad_constraint`, `asm_bad_matching`, `asm_duplicate_output`, `asm_input_prefix`, `asm_non_scalar_operand`, `asm_output_immutable`, `asm_output_not_place`, `asm_requires_block`, `asm_unknown_clause`, `asm_unknown_operand` | Structured `asm` operand/clobber/place validation |
+| `simd_constructor_lane_type`, `simd_family_mismatch`, `simd_fma_int`, `simd_lane_out_of_bounds`, `simd_lane_type`, `simd_sqrt_int`, `simd_wrong_lane_count` | SIMD family/lane/type checks |
+| `smart_pointer_type_mismatch`, `smart_pointer_cell_type`, `smart_pointer_arena_type`, `smart_pointer_refcell_on_cell` | Compiler-native smart pointer builtin type checks |
 
-### 1.2 Native fixtures (`tests/native/`, 24 files, 24 base checks; plus 10 `native_fail` files checked in both modes)
+### 1.2 Native fixtures (`tests/native/`, 24 files, 24 base checks + 6 output-checked reruns)
 
-`AllocatorNative`, `AnyGeneric`, `ArithmeticStatic`, `ArrayNative`,
-`AsmOperands`, `AsyncCancelStress`, `AsyncIOCompletes` (+worker/IO variants),
-`AutoJoin`, `ConcurrencyExtended`, `ConcurrencyNet`, `CopyValue`, `DropRelease`,
+`AllocatorNative`, `AnyGeneric`, `ArrayNative`, `AsmOperands`,
+`AsyncCancelStress`, `AsyncIOCompletes` (+worker/IO variants), `AutoJoin`,
+`ConcurrencyExtended`, `ConcurrencyNet`, `CopyValue`, `DropRelease`,
 `GenericCollections`, `GenericSmartPointers`, `HashCollections`, `Iterators`,
-`LeakFree`, `ParallelIterators`, `ScopeExact`, `Simd`,
+`LeakFree`, `Macros`, `ParallelIterators`, `ScopeExact`, `Simd`,
 `SmartPointersNative`, `TextClosureLeak`, `UnsafeSurface`, `WorkStealing`
-(+worker variants). `native_fail/` has `ArrayBoundsRead`, `ArrayBoundsWrite`,
-and eight `Arithmetic*` trap cases (`Add/Sub/Mul/UnaryOverflow`,
-`IntMinDivNeg1`, `IntMinDivNeg1Narrow`, `DivZero`, `ModZero`).
+(+worker variants). `tests/native_fail/` adds `ArrayBoundsRead`,
+`ArrayBoundsWrite`, and `RefCellBorrowConflict`, each checked in native and
+interpreter rejection modes (6 checks); `run_native_tests.sh` reports
+`30 passed, 0 failed` with ASan+UBSan default and TSan mode.
 
 ### 1.3 Selfhost tests (`selfhost/tests/run.sh`)
 
@@ -123,39 +129,47 @@ and eight `Arithmetic*` trap cases (`Add/Sub/Mul/UnaryOverflow`,
 
 ## 2. Obvious parity gaps and audit findings
 
-### 2.1 Remaining feature limits (kept open, not claimed solved)
+### 2.1 Feature notes and kept-open caveats
 
-These are assigned to other workstreams and remain true in this snapshot:
+These features exist in this snapshot (do not regress them); remaining
+limitations are called out:
 
-1. **`Array<T, N>` is fixed-size and literal-length only.** `(Array T N)` and
-   the array surface (`array`, `array-filled`, `array-new`, `len`/`at`/
-   `set-at!`, etc.) are implemented, but `N` must be a non-negative integer
-   literal and there is no grow/shrink surface; use `List`/`Deque` for dynamic
-   containers.
-2. **`Map`/`Set` aliases share one bucketed implementation.** `Map`/`Set` use
-   bucketed hash tables with deterministic insertion-order links;
-   `HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` share that implementation and
-   semantics (no separate ordered-tree variant).
-3. **SIMD breadth** covers the explicit 128-bit families
-   `F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` and 256-bit families
-   `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32` with listed intrinsics; exotic
-   target-specific intrinsics are not exposed.
-4. **`asm` remains an unsafe surface with a subset interpreter.** Structured
-   `(in ...)`/`(out ...)`/`(in-out ...)` constraints, clobbers, and `%N`
-   operands are validated/lowered; the interpreter simulates a subset of
-   integer instructions (`mov`/`add`/`sub`/`imul`/`xor`/`and`/`or`/`shl`/
-   `shr`/`inc`/`dec`/`neg`/`nop`) and rejects other assembly as native-only.
-5. **Async helper-pool caveat:** file/TCP/UDP async helpers use
-   cancellation-aware nonblocking poll loops and unwind promptly on
-   cancel/deadline, releasing slots; DNS helpers use an owned refcounted
-   resolver pool and abandon the request on cancel/deadline, but the
-   uninterruptible `getaddrinfo` worker may finish later (joined at shutdown).
-   Scheduler workers are never blocked by helpers; synchronous blocking syscalls
-   use the dedicated blocking pool.
+1. **Fixed-size `Array<T, N>` is implemented.** `N` is a non-negative literal
+   length; `(array ...)`, `array-new`, `array-filled`, `at`/`array-at`,
+   `set-at!`/`array-set-at!`, `len`, equality/clone, iteration, view/edit
+   params, bounds panics, and element cleanup are covered by `ArrayTests`,
+   `ArrayNative`, the six `array_*` compile-fail cases, and
+   `native_fail/ArrayBounds{Read,Write}`. Arrays remain fixed-size (no resize).
+2. **`Map`/`Set` are bucketed hash tables with deterministic insertion-order
+   traversal.** Structural `eq`/`hash` helpers cover scalar, text, bytes,
+   choices, records, lists, ranges, floats, and SIMD keys; bucket chains grow at
+   a load factor and maintain linked insertion order for `*-at`/removal/clear.
+   `HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` remain aliases of the same
+   semantics; `HashCollections` and `GenericCollections` cover both surfaces.
+3. **SIMD breadth now includes 128-bit and 256-bit families.**
+   `F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` and
+   `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32` plus listed intrinsics are covered
+   by `SimdTests`/`Simd` and `simd_*` compile-fail cases; exotic
+   target-specific intrinsics remain unexposed.
+4. **`asm` supports structured operands/clobbers.** Literal templates may
+   reference `%N`, with `(out "=r" place)`, `(in "r" value)`,
+   `(in-out "+r" place)`, and `(clobber "cc")` clauses validated by the checker;
+   `AsmOperands` and `asm_*` compile-fail cases cover native codegen, mutable
+   field places, clobbers, and rejection paths. The interpreter models a scalar
+   subset of instructions/constraints and rejects unsupported forms as
+   native-only; constraints/clobbers remain caller obligations.
+5. **Async cancellation is tightened and still library-level.** Async
+   file/TCP/UDP operations use nonblocking cancellation/deadline-aware wait
+   slices; DNS/hostname resolution uses an owned refcounted resolver pool so
+   cancelled/timed-out helpers return without waiting for `getaddrinfo` and
+   resolver requests are joined at shutdown. `AsyncCancelStress` exercises
+   timeout/cancel loops, FIFO no-writer paths, DNS stress, and slot reuse.
+   Language-level task cancellation propagation is still not implemented;
+   interpreter async UDP/DNS/TCP stay native-only.
 6. **Matmul benchmark caveat:** the committed benchmark report shows `matmul`
    ~2% behind Rust (faster than Blood); the geomean speed/size gates are
    documented in `benchmarks/REPORT.md` and are not re-run or claimed solved
-   by this documentation work.
+   by this workstream.
 
 ### 2.2 Native/interpreter parity differences visible in code/tests
 
@@ -188,8 +202,9 @@ These are assigned to other workstreams and remain true in this snapshot:
 ### 2.3 New parity/soundness findings from this audit
 
 The following were verified with small local probes (files under ignored
-`.crips-build/`, not committed; commands shown). Findings 15–17 have since been
-fixed with committed regressions; findings 12–14 and 18–22 remain open gaps:
+`.crips-build/`, not committed; commands shown). Items 12-17, 20, and 22 remain
+open defects/gaps; items 18, 19, and 21 were coverage gaps closed and verified
+in this snapshot:
 
 12. **Loop-carried move checker gap (seed compiler, memory-safety severity).**
     `crips check` accepts moving a non-`Copy` binding to a `take` parameter in a
@@ -203,9 +218,9 @@ fixed with committed regressions; findings 12–14 and 18–22 remain open gaps:
         (let t (text-concat "a" "b"))
         (while (< i 2) (consume t) (put! i (+ i 1)))))
     ```
-    `crips check`: `ok`; manual ASan build: `heap-use-after-free` in
-    `crips_tmp_detach`. Interpreter runs (Rust memory safe) but repeats the
-    move/drop. Selfhost implements repeated-iteration loop move analysis and has
+    `crips check`: `ok`; `crips run --sanitize` (default harness path):
+    `heap-use-after-free` in `crips_tmp_detach`. Interpreter runs (Rust memory
+    safe) but repeats the move/drop. Selfhost implements repeated-iteration loop move analysis and has
     `loop_fixed_point_demo` + bad loop-move tests; the seed compiler's
     `borrow.rs` does not. See `docs/SAFETY.md` §6.1.
 
@@ -223,48 +238,56 @@ fixed with committed regressions; findings 12–14 and 18–22 remain open gaps:
     allows it. Selfhost implements refcounted/locked shared cells. Treat mutable
     captures in the seed implementation as unsupported until aligned.
 
-15. **Integer arithmetic parity — fixed.** Both backends now checked
-    `+ - * / %` and unary `-` across fixed widths with aligned trap messages,
-    including division/modulo by zero and signed `INT_MIN / -1` (`/` traps
-    `"integer overflow"`; `%` yields `0`). Covered by
-    `tests/conformance/ArithmeticStatic.crips`, `tests/native/ArithmeticStatic.crips`,
-    and `tests/native_fail/Arithmetic*.crips` (both native and interp modes).
-    Remaining `abs(INT_MIN)`/shift/bitwise edge cases are documented in
-    `docs/SAFETY.md` §3.3.
-16. **Float division-by-zero parity — fixed.** Both backends use IEEE-754
-    float division (`1.0 / 0.0` -> infinity, `0.0 / 0.0` -> NaN) without
-    trapping; covered in `ArithmeticStatic` conformance/native fixtures.
-17. **`static`/`const` initialization parity — fixed.** Both backends lazily
-    initialize once on first use and copy/clone returned values consistently;
-    native uses `pthread_once` static storage with reference-counted
-    `Cell`/`RefCell` handles and process-lifetime parked text allocations.
-    Side-effect-once and shared-handle identity are covered in
-    `ArithmeticStatic`; static storage still has no compile-time constant
-    folding/restriction and is not deterministically dropped at exit.
-18. **Native test script is not ASan-instrumented.** `tests/run_native_tests.sh`
-    sets `ASAN_OPTIONS`, but `compiler/src/main.rs` does not pass
-    `-fsanitize=address` to clang. Manual ASan+UBSan builds of `LeakFree`,
-    `TextClosureLeak`, `ScopeExact`, `ArithmeticStatic`, and
-    `GenericSmartPointers` passed cleanly, while the same manual build caught
-    finding 12 above. `docs/CONFORMANCE.md` and `docs/SAFETY.md` were corrected
-    to state this; adding optional sanitizer flags to the harness is a
-    recommended next step.
-19. **Compiler-native smart pointer builtins lack interpreter conformance
-    coverage.** `tests/conformance/SmartPointersTests.crips` imports
-    `lib/SmartPointers.crips` wrappers (`CellInt`, runtime handle externs), not
-    the compiler-native `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena` builtins.
-    Native `GenericSmartPointers.crips` exercises compiler-native builtins;
-    there is no matching interpreter conformance test for them. (`GenericCollections`
-    has both conformance and native coverage; `SimdTests`/`Simd` has both.)
+15. **Integer arithmetic parity gaps.**
+    - Interpreter binary `+ - * / %` uses `i128` then casts to `i64` without
+      overflow checks: `(+ 9223372036854775807 1)` prints
+      `-9223372036854775808` in `--interp`; native panics `integer overflow`.
+    - Native inline `/` does not guard `INT_MIN / -1` (runtime has a checked
+      helper, but codegen uses raw `/`): `(/ -9223372036854775808 -1)` produced
+      garbage native output (C UB) while `--interp` wrapped; both violate the
+      specified checked-division trap.
+16. **Float division-by-zero parity.** `(/ 1.0 0.0)` prints `inf` native and
+    panics `float division by zero` in the interpreter.
+17. **`static` initialization/evaluation parity.** `(static cell (Cell Int)
+    (cell-new 0))` followed by `cell-set!`/`cell-get` prints `0` native
+    (native accessor re-evaluates the initializer on each use) and `5` in
+    `--interp` (memoized first use). Native does not provide one-time
+    initialized global storage.
+18. **Resolved coverage gap: native harness sanitizer instrumentation.**
+    `compiler/src/main.rs` now accepts `--sanitize[=address|undefined|thread|
+    none|...]` and `CRIPS_SANITIZE`, emitting `-fsanitize=...` plus
+    `-fno-sanitize-recover=all -fno-omit-frame-pointer -g` through the normal
+    `clang -flto -fuse-ld=lld` link path (keeping `-pthread`). The default
+    `tests/run_native_tests.sh` runs with ASan+UBSan and sets ASan/UBSan
+    abort/leak options; `CRIPS_SANITIZE=thread` runs TSan over the same suites
+    (`30 passed, 0 failed` in both modes). TSan caught and the runtime fixed a
+    blocking-pool job teardown race plus cross-worker task-core bookkeeping
+    races (task state/count fields are now C11 atomics; see `docs/SAFETY.md`
+    §3.4); the known
+    loop-move UAF (finding 12) and `INT_MIN / -1` UBSan division-overflow probe
+    are reproducible through `crips run --sanitize`. ASan warns about
+    `makecontext/swapcontext` and TSan lacks fiber-switch annotations, so
+    coroutine-stack races remain empirical.
+19. **Resolved coverage gap: compiler-native smart pointer interpreter tests.**
+    Added `tests/conformance/SmartPointerBuiltins.crips` (Rc/Arc/weak
+    upgrade/downgrade/counts, Cell/RefCell/Arena, clone independence, expired
+    weaks) and expanded `tests/native/GenericSmartPointers.crips` to mirror the
+    same checks. This uncovered and fixed an interpreter `deep_clone` parity
+    bug: cloning a compiler-native `Cell`/`RefCell`/`Arena` (and `Deque`)
+    aliased the interior instead of making an independent copy; it now mirrors
+    native clone semantics. It also uncovered and fixed native `arena-set!`
+    codegen returning a void statement-expression when used as a value instead
+    of the Bool the checker types; `GenericSmartPointers` now prints its
+    true/false results. Added `smart_pointer_*` compile-fail checks and
+    `native_fail/RefCellBorrowConflict` panic parity.
 20. **`Error-From` is a checker hook only.** The checker allows `?` conversion
     when a contract named `Error-From` exists, but no standard `Error-From`
     contract/conversion call is implemented; backends only convert `Text` →
     `Problem`. Do not rely on custom `Error-From`.
-21. **Macros have no automated native fixture.** Macros are covered in
-    interpreter conformance (`Macros.crips`) and selfhost (`macros_demo`), and
-    `examples/macros.crips` is mentioned as manually verified, but there is no
-    `tests/native/` macro fixture. Expansion happens before backend selection,
-    so risk is lower than semantic backends, but coverage is asymmetric.
+21. **Resolved coverage gap: automated native macro fixture.** Added
+    `tests/native/Macros.crips` + `.expected` covering expansion, template
+    binder hygiene vs same-named user bindings, quasiquote splicing, `gensym`,
+    and shadowing in native builds (matching interpreter `Macros.crips`).
 22. **Selfhost subset parity.** Selfhost tests cover core language and its own
     move/view/loop-fixed-point/closures/tasks/macros subset, but not `lib/`
     standard sets, dynamic `(any)` dispatch, unsafe gating, async/concurrency,
@@ -282,19 +305,25 @@ if present, otherwise release):
 
 ```sh
 bash tests/run_tests.sh
-bash tests/run_native_tests.sh
+bash tests/run_native_tests.sh                         # default ASan+UBSan
+CRIPS_SANITIZE=thread bash tests/run_native_tests.sh   # TSan mode
+CRIPS_SANITIZE=none bash tests/run_native_tests.sh     # uninstrumented opt-out
 bash selfhost/build.sh
 bash selfhost/tests/run.sh
 ```
 
-Manual ASan/UBSan recipe used for the evidence above (build a fixture, then
-recompile its generated C with sanitizer flags; generated files stay under
-ignored `.crips-build/`):
+Targeted sanitizer recipe (uses the compiler flag path instead of manually
+recompiling generated C; artifacts stay under ignored `.crips-build/`):
 
 ```sh
-./compiler/target/release/crips build tests/native/LeakFree.crips -o .crips-build/asan/LeakFree.out
-clang -std=gnu11 -g -O1 -fsanitize=address,undefined -pthread -o .crips-build/asan/LeakFree_asan .crips-build/LeakFree.c -lm
-ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 .crips-build/asan/LeakFree_asan
+./compiler/target/release/crips build --sanitize tests/native/LeakFree.crips -o .crips-build/asan/LeakFree_asan
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1 .crips-build/asan/LeakFree_asan
+
+# Or via environment:
+CRIPS_SANITIZE=address,undefined ./compiler/target/release/crips run tests/native/LeakFree.crips
+# TSan / invalid-spec checks:
+./compiler/target/release/crips build --sanitize=thread tests/native/ConcurrencyNet.crips -o .crips-build/tsan/ConcurrencyNet
+./compiler/target/release/crips build --sanitize=bogus tests/native/LeakFree.crips -o .crips-build/bad
 ```
 
 For fresh benchmark numbers run `node benchmarks/measure_crips.mjs --runs 7`

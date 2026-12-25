@@ -14,6 +14,57 @@ mod ty;
 use std::path::PathBuf;
 use std::process::{exit, Command};
 
+fn parse_sanitize_spec(spec: &str) -> Result<Option<String>, String> {
+    let s = spec.trim();
+    if s.is_empty() || matches!(s.to_ascii_lowercase().as_str(), "0" | "off" | "none" | "no" | "false") {
+        return Ok(None);
+    }
+    let normalized = match s.to_ascii_lowercase().as_str() {
+        "1" | "on" | "yes" | "true" | "asan" | "asan+ubsan" | "address+undefined" => "address,undefined".to_string(),
+        "ubsan" => "undefined".to_string(),
+        "tsan" | "thread" => "thread".to_string(),
+        _ => {
+            let mut parts: Vec<&str> = Vec::new();
+            for raw in s.split(',') {
+                let p = raw.trim().to_ascii_lowercase();
+                if p.is_empty() {
+                    continue;
+                }
+                let mapped = match p.as_str() {
+                    "address" | "asan" => "address",
+                    "undefined" | "ubsan" => "undefined",
+                    "thread" | "tsan" => "thread",
+                    "leak" => "leak",
+                    other => {
+                        return Err(format!(
+                            "unknown sanitizer '{}' (expected address, undefined, or thread)",
+                            other
+                        ))
+                    }
+                };
+                if !parts.contains(&mapped) {
+                    parts.push(mapped);
+                }
+            }
+            if parts.is_empty() {
+                return Err("empty sanitizer specification".into());
+            }
+            if parts.contains(&"thread") && (parts.contains(&"address") || parts.contains(&"leak")) {
+                return Err("thread sanitizer cannot be combined with address or leak sanitizers".into());
+            }
+            parts.join(",")
+        }
+    };
+    Ok(Some(normalized))
+}
+
+fn sanitize_from_env() -> Result<Option<String>, String> {
+    match std::env::var("CRIPS_SANITIZE") {
+        Ok(v) => parse_sanitize_spec(&v),
+        Err(_) => Ok(None),
+    }
+}
+
 fn report_diagnostics(prog: &check::ProgramInfo) -> bool {
     let mut any = false;
     for d in &prog.diagnostics {
@@ -43,7 +94,21 @@ fn compile_program(entry: &str) -> Result<check::ProgramInfo, i32> {
     Ok(prog)
 }
 
-fn native_build(entry: &str, out: &str) -> Result<PathBuf, i32> {
+fn native_build_with(
+    entry: &str,
+    out: &str,
+    sanitize_override: Option<Option<String>>,
+) -> Result<PathBuf, i32> {
+    let sanitizer = match sanitize_override {
+        Some(s) => s,
+        None => match sanitize_from_env() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: invalid CRIPS_SANITIZE: {}", e);
+                return Err(1);
+            }
+        },
+    };
     let prog = compile_program(entry)?;
     let cg = codegen::Codegen::new(&prog);
     let c_src = match cg.generate_c() {
@@ -77,7 +142,7 @@ fn native_build(entry: &str, out: &str) -> Result<PathBuf, i32> {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let base_args: Vec<String> = vec![
+    let mut base_args: Vec<String> = vec![
         "-std=gnu11".into(),
         "-O3".into(),
         "-march=native".into(),
@@ -89,9 +154,23 @@ fn native_build(entry: &str, out: &str) -> Result<PathBuf, i32> {
         "-pthread".into(),
         "-w".into(),
     ];
-    let try_link = |extra: &[String]| -> std::io::Result<std::process::ExitStatus> {
+    let mut sanitize_args: Vec<String> = Vec::new();
+    if let Some(spec) = &sanitizer {
+        // Keep symbols/unwind info when instrumenting so sanitizer reports are
+        // actionable; keep LTO/lld so the normal link path is exercised too.
+        base_args.retain(|a| {
+            a != "-s" && a != "-fno-asynchronous-unwind-tables" && a != "-fno-unwind-tables"
+        });
+        sanitize_args.push(format!("-fsanitize={}", spec));
+        sanitize_args.push("-fno-omit-frame-pointer".into());
+        sanitize_args.push("-g".into());
+        if spec.split(',').any(|s| s == "undefined") {
+            sanitize_args.push("-fno-sanitize-recover=all".into());
+        }
+    }
+    let try_link = |args: &[String], extra: &[String]| -> std::io::Result<std::process::ExitStatus> {
         Command::new("clang")
-            .args(&base_args)
+            .args(args)
             .args(extra)
             .arg("-o")
             .arg(&out_path)
@@ -99,17 +178,12 @@ fn native_build(entry: &str, out: &str) -> Result<PathBuf, i32> {
             .arg("-lm")
             .status()
     };
-    let mut status = try_link(&[]);
+    let mut status = try_link(&base_args, &sanitize_args);
     if !matches!(&status, Ok(s) if s.success()) {
         // Portable fallback if the host CPU target is rejected.
-        let fallback: Vec<String> = base_args.iter().filter(|a| a.as_str() != "-march=native").cloned().collect();
-        status = Command::new("clang")
-            .args(&fallback)
-            .arg("-o")
-            .arg(&out_path)
-            .arg(&c_path)
-            .arg("-lm")
-            .status();
+        let fallback: Vec<String> =
+            base_args.iter().filter(|a| a.as_str() != "-march=native").cloned().collect();
+        status = try_link(&fallback, &sanitize_args);
     }
     match status {
         Ok(s) if s.success() => Ok(out_path),
@@ -124,19 +198,47 @@ fn native_build(entry: &str, out: &str) -> Result<PathBuf, i32> {
     }
 }
 
+fn native_build(entry: &str, out: &str) -> Result<PathBuf, i32> {
+    native_build_with(entry, out, None)
+}
+
+fn parse_sanitize_flag(arg: &str) -> Option<Result<Option<String>, String>> {
+    if arg == "--sanitize" {
+        return Some(Ok(Some("address,undefined".into())));
+    }
+    if let Some(spec) = arg.strip_prefix("--sanitize=") {
+        return Some(parse_sanitize_spec(spec));
+    }
+    None
+}
+
 fn cmd_run(args: &[String]) -> i32 {
     if args.is_empty() {
-        eprintln!("usage: crips run [--interp] <file.crips> [args...]");
+        eprintln!("usage: crips run [--interp] [--sanitize[=SPEC]] <file.crips> [args...]");
         return 2;
     }
     let mut interp_mode = false;
+    let mut sanitize_override: Option<Option<String>> = None;
     let mut file_idx = 0;
-    if args[0] == "--interp" {
-        interp_mode = true;
-        file_idx = 1;
+    while file_idx < args.len() {
+        if args[file_idx] == "--interp" {
+            interp_mode = true;
+            file_idx += 1;
+        } else if let Some(parsed) = parse_sanitize_flag(&args[file_idx]) {
+            match parsed {
+                Ok(s) => sanitize_override = Some(s),
+                Err(e) => {
+                    eprintln!("crips run: {}", e);
+                    return 2;
+                }
+            }
+            file_idx += 1;
+        } else {
+            break;
+        }
     }
     if file_idx >= args.len() {
-        eprintln!("usage: crips run [--interp] <file.crips> [args...]");
+        eprintln!("usage: crips run [--interp] [--sanitize[=SPEC]] <file.crips> [args...]");
         return 2;
     }
     let entry = &args[file_idx];
@@ -162,7 +264,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let build_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(".crips-build");
     let bin = build_dir.join(format!("{}.run", stem));
     let out = bin.to_string_lossy().to_string();
-    let built = match native_build(entry, &out) {
+    let built = match native_build_with(entry, &out, sanitize_override) {
         Ok(p) => p,
         Err(c) => return c,
     };
@@ -177,27 +279,53 @@ fn cmd_run(args: &[String]) -> i32 {
 
 fn cmd_build(args: &[String]) -> i32 {
     if args.is_empty() {
-        eprintln!("usage: crips build <file.crips> [-o output]");
+        eprintln!("usage: crips build <file.crips> [-o output] [--sanitize[=SPEC]]");
         return 2;
     }
-    let entry = &args[0];
-    let mut out = PathBuf::from(
-        PathBuf::from(entry)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "main".into()),
-    );
-    let mut i = 1;
+    let mut entry: Option<String> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut sanitize_override: Option<Option<String>> = None;
+    let mut i = 0;
     while i < args.len() {
         if args[i] == "-o" && i + 1 < args.len() {
-            out = PathBuf::from(&args[i + 1]);
+            out = Some(PathBuf::from(&args[i + 1]));
             i += 2;
-        } else {
+        } else if let Some(parsed) = parse_sanitize_flag(&args[i]) {
+            match parsed {
+                Ok(s) => sanitize_override = Some(s),
+                Err(e) => {
+                    eprintln!("crips build: {}", e);
+                    return 2;
+                }
+            }
+            i += 1;
+        } else if args[i].starts_with('-') {
             eprintln!("crips build: unknown option {}", args[i]);
+            return 2;
+        } else if entry.is_none() {
+            entry = Some(args[i].clone());
+            i += 1;
+        } else {
+            eprintln!("crips build: unexpected argument {}", args[i]);
             return 2;
         }
     }
-    match native_build(entry, &out.to_string_lossy()) {
+    let entry = match entry {
+        Some(e) => e,
+        None => {
+            eprintln!("usage: crips build <file.crips> [-o output] [--sanitize[=SPEC]]");
+            return 2;
+        }
+    };
+    let out = out.unwrap_or_else(|| {
+        PathBuf::from(
+            PathBuf::from(&entry)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "main".into()),
+        )
+    });
+    match native_build_with(&entry, &out.to_string_lossy(), sanitize_override) {
         Ok(_) => 0,
         Err(c) => c,
     }

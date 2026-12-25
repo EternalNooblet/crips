@@ -17,13 +17,13 @@ Five identical workloads are benchmarked on the same host with verified checksum
 
 | Workload | crips | Blood | Rust | crips binary | Blood / Rust binary |
 |---|---:|---:|---:|---:|---:|
-| fib(35) | **20.8 ms** | 27.2 ms | 22.7 ms | **6.9 KB** | 84 KB / 283 KB |
-| sieve 10M | **13.2 ms** | 18.8 ms | 14.3 ms | **8.1 KB** | 85 KB / 284 KB |
-| mandelbrot 1600×1200 | **123.6 ms** | 129.1 ms | 132.8 ms | **7.7 KB** | 84 KB / 284 KB |
-| matmul 512³ | **26.1 ms** | 48.8 ms | 44.5 ms | **9.4 KB** | 87 KB / 284 KB |
-| text 16 MB | **36.1 ms** | 40.8 ms | 45.6 ms | **8.2 KB** | 85 KB / 284 KB |
+| fib(35) | 22.1 ms | 27.2 ms | 22.7 ms | **7.1 KB** | 84 KB / 283 KB |
+| sieve 10M | **13.0 ms** | 18.8 ms | 14.3 ms | **8.1 KB** | 85 KB / 284 KB |
+| mandelbrot 1600×1200 | **122.7 ms** | 129.1 ms | 132.8 ms | **7.7 KB** | 84 KB / 284 KB |
+| matmul 512³ | 45.5 ms | 48.8 ms | 44.5 ms | **9.0 KB** | 87 KB / 284 KB |
+| text 16 MB | **35.7 ms** | 40.8 ms | 45.6 ms | **8.2 KB** | 85 KB / 284 KB |
 
-Geomean: **1.33× faster than Blood**, **1.22× faster than Rust**; binaries **10.61× smaller than Blood**, **35.33× smaller than Rust**. Raw results are in `benchmarks/REPORT.md` and `benchmarks/out/`. All five workloads beat both Blood and Rust with identical checksums; there is no remaining per-workload speed caveat.
+Geomean: **1.18× faster than Blood**, **1.09× faster than Rust**; binaries **10.65× smaller than Blood**, **35.47× smaller than Rust**. Raw results are in `benchmarks/REPORT.md` and `benchmarks/out/` (committed snapshot; `matmul` is ~2% behind Rust and is the documented caveat). The benchmark harness was not rerun for the documentation update; run `node benchmarks/measure_crips.mjs --runs 7` for fresh numbers.
 
 ## Quick start
 
@@ -46,8 +46,8 @@ bash tests/run_tests.sh
 | Command | Purpose |
 |---|---|
 | `crips check <file.crips>` | Type, contract, exhaustiveness and ownership/territory checks |
-| `crips build <file.crips> [-o out]` | Compile to a native binary |
-| `crips run [--interp] <file.crips> [args...]` | Build and run natively, or interpret |
+| `crips build <file.crips> [-o out] [--sanitize[=SPEC]]` | Compile to a native binary (optional ASan/UBSan/TSan) |
+| `crips run [--interp] [--sanitize[=SPEC]] <file.crips> [args...]` | Build and run natively, or interpret |
 | `crips test <file.crips>` | Run `(test "name" ...)` forms in the interpreter |
 | `crips bench <file.crips> [--runs N]` | Native benchmark runner |
 | `crips profile <file.crips> [--runs N]` | Timing and binary size/section profile |
@@ -70,29 +70,30 @@ bash tests/run_tests.sh
 Tracked v0.2 gaps are implemented; see `docs/HANDOFF.md` for the verified
 baseline, `docs/SPEC.md` for what is actually specified/implemented,
 `docs/SAFETY.md` for the engineering safety case and open defects, and
-`docs/PARITY.md` for test coverage and parity gaps. Checked arithmetic/float
-division and `static`/`const` first-use initialization parity are implemented
-with regressions (`ArithmeticStatic` fixtures and `native_fail/Arithmetic*`
-trap cases). This is not a claim of complete 1.0 soundness: the safety audit
-records remaining open gaps (notably a seed borrow-checker loop-carried move
-defect, closure/stored-view checker gaps, mutable-capture differences, and
-non-sanitized default native tests).
+`docs/PARITY.md` for test coverage and parity gaps. This is not a claim of
+complete 1.0 soundness: the safety audit records open gaps (notably a seed
+borrow-checker loop-carried move defect, closure/stored-view checker gaps,
+and interpreter/native arithmetic and mutable-capture differences). The
+default native test suite is now ASan+UBSan-instrumented with a TSan mode; the
+sanitizer path reproduces the open arithmetic/loop-move defects rather than
+hiding them.
 
-- Memory/ownership: `Text`, temporaries, and closure environments are released at territorial/block scope with refcounted closure environments, and hidden region schemes are solved across sets to a fixed point.
-- Tasks: stackful tasks suspend and resume on `await` and async I/O; synchronous blocking calls use a dedicated blocking pool; async slots shrink when released. File/TCP/UDP async helpers poll nonblockingly and unwind promptly on cancel/deadline; DNS helpers abandon an owned refcounted resolver request (uninterruptible `getaddrinfo` worker joined at shutdown). Language-level task cancellation propagation is not implemented; cancellation/timeouts are library APIs (`Async`, `Concurrency.CancellationToken`), and the interpreter executes tasks eagerly. Mutable closure captures are also inconsistent between seed backends (native snapshot vs interpreter shared env).
-- Unsafe: raw pointers/arithmetic, unchecked arithmetic/casts/indexing, manual allocation, inline `asm` templates with structured `in`/`out`/`in-out` operand constraints and `clobber` clauses, and target intrinsics are exposed behind unsafe contexts (interpreter simulates a subset of integer asm instructions and rejects others as native-only).
-- Standard library: compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`, bucketed insertion-order `Map`/`Set` (`HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` aliases share the implementation), `Deque`, fixed-size `Array<T,N>` (`array`/`array-filled`/`array-new`, checked operations and element cleanup), `Iterator` contract with `for` over custom iterators, `Strings`, `Parallel`, allocator-aware `BumpList`, condition variables/barriers, explicit atomic orderings, and explicit SIMD 128-bit (`F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16`) and 256-bit (`F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32`) types/intrinsics.
-- Remaining limits: `Array<T,N>` is fixed-size with a literal length (no grow/shrink surface); `HashMap`/`OrderedMap` aliases share one bucketed implementation; SIMD covers the explicit 128/256-bit families (exotic target intrinsics are not exposed); interpreter asm covers a subset of integer instructions; the async DNS resolver worker may finish after an abandoned request (joined at shutdown); and `matmul` remains the documented benchmark caveat (~2% behind Rust in the committed report). These limits are left open for other workstreams.
+- Memory/ownership: `Text`, temporaries, and closure environments are released at territorial/block scope with refcounted closure environments, and hidden region schemes are solved across sets to a fixed point. Compiler-native smart pointer builtins have interpreter conformance and expanded native parity tests; cloning `Cell`/`RefCell`/`Arena`/`Deque` now makes an independent copy in the interpreter matching native behavior.
+- Tasks: stackful tasks suspend and resume on `await` and async I/O; synchronous blocking calls use a dedicated blocking pool; async slots shrink when released. Async file/TCP/UDP helpers use nonblocking cancellation/deadline-aware slices and DNS uses an owned refcounted resolver pool; `AsyncCancelStress` exercises cancellation/timeout/no-writer stress. Language-level task cancellation propagation is not implemented; cancellation/timeouts are library APIs (`Async`, `Concurrency.CancellationToken`), and the interpreter executes tasks eagerly. Mutable closure captures are also inconsistent between seed backends (native snapshot vs interpreter shared env).
+- Unsafe: raw pointers/arithmetic, unchecked arithmetic/casts/indexing, manual allocation, structured inline `asm` with in/out/in-out/clobber operands (checker-validated; interpreter models a scalar subset), and target intrinsics are exposed behind unsafe contexts.
+- Standard library: compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`, fixed-size `Array<T,N>`, bucketed insertion-order `Map`/`Set`, `Deque`, `Iterator` contract with `for` over custom iterators, `Strings`, `Parallel`, allocator-aware `BumpList`, condition variables/barriers, explicit atomic orderings, and explicit 128-bit and 256-bit SIMD types/intrinsics (`F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` and `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32`).
+- Remaining caveats: exotic target-specific SIMD intrinsics and unsupported asm forms are not exposed; DNS `getaddrinfo` work is refcounted/joined but uninterruptible once started; and `matmul` remains the documented benchmark caveat (~2% behind Rust in the committed report). These are left open for other workstreams.
 
 ## Verification
 
 ```sh
-bash tests/run_tests.sh              # conformance + compile-fail
-bash tests/run_native_tests.sh       # native semantic fixtures (not ASan-instrumented by default; see docs/SAFETY.md)
-bash selfhost/build.sh               # Rust seed -> stage1 -> stage2 -> stage3 fixed point
-bash selfhost/tests/run.sh           # selfhost valid/reject tests
+bash tests/run_tests.sh                         # conformance + compile-fail
+bash tests/run_native_tests.sh                  # native semantic fixtures, ASan+UBSan default
+CRIPS_SANITIZE=thread bash tests/run_native_tests.sh  # TSan mode over the native fixtures
+bash selfhost/build.sh                          # Rust seed -> stage1 -> stage2 -> stage3 fixed point
+bash selfhost/tests/run.sh                      # selfhost valid/reject tests
 node benchmarks/measure_crips.mjs --runs 7
 ```
 
 See `docs/CONFORMANCE.md` for the current verified counts and
-`docs/SAFETY.md` for the manual ASan+UBSan procedure and results.
+`docs/SAFETY.md` for sanitizer evidence, TSan caveats, and open defects.
