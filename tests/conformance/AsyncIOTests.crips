@@ -109,6 +109,18 @@
       ((Ok got) (assert (== got "cancel-data")))
       ((Err _) (assert false))))
 
+  (test "async timeout deadline expires before polling"
+    (system "mkdir -p .crips-build")
+    (let path ".crips-build/conformance_async_deadline.txt")
+    (assert (is-ok (write-text-async path "deadline-data")))
+    (let job (read-text-start-timeout path 20))
+    (system "sleep 0.05")
+    (assert (== (job-status job) 2))
+    (assert (job-done? job))
+    (assert (not (empty? (job-error job))))
+    (assert (is-err (job-result-text job)))
+    (assert (job-release! job)))
+
   (test "async job release reuses slots and rejects stale handles"
     (system "mkdir -p .crips-build")
     (let path ".crips-build/conformance_async_release.txt")

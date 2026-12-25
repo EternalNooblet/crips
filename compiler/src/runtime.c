@@ -19,8 +19,12 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/stat.h>
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
+#endif
+#ifndef MSG_DONTWAIT
+#define MSG_DONTWAIT 0
 #endif
 #endif
 
@@ -1832,6 +1836,7 @@ static int crips_async_fail_pending(crips_async_job* j, const char* msg) {
     atomic_store(&j->cancelled, 1);
     pthread_cond_broadcast(&j->cv);
     pthread_mutex_unlock(&j->mu);
+    crips_sched_poke_sleepers();
     return 1;
 }
 
@@ -1846,7 +1851,8 @@ static const char* crips_async_abort_reason(crips_async_job* j) {
     return NULL;
 }
 
-static int crips_async_wait_fd(crips_async_job* j, int fd, short events) {
+static int crips_async_wait_fd_events(crips_async_job* j, int fd, short events, short* revents_out) {
+    if (revents_out) *revents_out = 0;
     for (;;) {
         if (crips_async_is_stopping()) return CRIPS_ASYNC_WAIT_STOPPED;
         if (atomic_load(&j->cancelled)) return CRIPS_ASYNC_WAIT_CANCELLED;
@@ -1864,11 +1870,31 @@ static int crips_async_wait_fd(crips_async_job* j, int fd, short events) {
         pfd.revents = 0;
         int r = poll(&pfd, 1, slice);
         if (r > 0) {
+            if (revents_out) *revents_out = pfd.revents;
             if (pfd.revents & POLLNVAL) { errno = EBADF; return CRIPS_ASYNC_WAIT_ERROR; }
             return CRIPS_ASYNC_WAIT_READY;
         }
         if (r < 0 && errno != EINTR) return CRIPS_ASYNC_WAIT_ERROR;
     }
+}
+
+static int crips_async_wait_fd(crips_async_job* j, int fd, short events) {
+    return crips_async_wait_fd_events(j, fd, events, NULL);
+}
+
+static void crips_async_delay_slice(crips_async_job* j) {
+    int slice = CRIPS_ASYNC_POLL_SLICE_MS;
+    if (j->deadline_ms != 0) {
+        if (j->deadline_ms < 0) {
+            slice = 1;
+        } else {
+            int64_t remaining = j->deadline_ms - crips_async_now_ms();
+            if (remaining <= 0) slice = 1;
+            else if (remaining < slice) slice = (int)remaining;
+        }
+    }
+    if (slice < 1) slice = 1;
+    poll(NULL, 0, slice);
 }
 
 static void crips_async_wait_message(int wait, const char* prefix, char* msg, size_t msgcap) {
@@ -1878,6 +1904,294 @@ static void crips_async_wait_message(int wait, const char* prefix, char* msg, si
     else snprintf(msg, msgcap, "%s: %s", prefix, strerror(errno));
 }
 
+/* ---- Owned resolver pool for async DNS and hostname-based I/O ----
+   getaddrinfo() itself is an uninterruptible system call.  Async helpers never
+   call it directly: they submit a refcounted request to this owned pool and
+   wait cooperatively for completion, cancellation, or their deadline.  A
+   cancelled/timed-out helper marks the request abandoned and returns at once;
+   the resolver worker discards the result when getaddrinfo returns, releases
+   the request, and is joined by runtime shutdown.  Requests are never
+   detached, and numeric hosts bypass the pool entirely. */
+#define CRIPS_DNS_DEFAULT_WORKERS 4
+#define CRIPS_DNS_MAX_WORKERS 16
+
+typedef struct crips_dns_request {
+    _Atomic int refs;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int done;
+    int abandoned;
+    int gai;
+    struct addrinfo* res;
+    char* host;
+    char* service;
+    struct addrinfo hints;
+    struct crips_dns_request* q_next;
+} crips_dns_request;
+
+static pthread_mutex_t crips_dns_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t crips_dns_cv = PTHREAD_COND_INITIALIZER;
+static pthread_once_t crips_dns_once = PTHREAD_ONCE_INIT;
+static pthread_t crips_dns_threads[CRIPS_DNS_MAX_WORKERS];
+static int crips_dns_worker_count = 0;
+static int crips_dns_started = 0;
+static int crips_dns_stopping = 0;
+static int crips_dns_busy_count = 0;
+static int crips_dns_queue_len = 0;
+static crips_dns_request* crips_dns_head = NULL;
+static crips_dns_request* crips_dns_tail = NULL;
+
+static char* crips_dns_copy_cstr(const char* s) {
+    if (!s) return NULL;
+    size_t n = strlen(s);
+    char* p = (char*)crips_xmalloc(n + 1);
+    memcpy(p, s, n + 1);
+    return p;
+}
+
+static crips_dns_request* crips_dns_request_new(const char* host, const char* service, const struct addrinfo* hints) {
+    crips_dns_request* req = (crips_dns_request*)crips_xcalloc(1, sizeof(crips_dns_request));
+    atomic_init(&req->refs, 1);
+    pthread_mutex_init(&req->mu, NULL);
+    pthread_cond_init(&req->cv, NULL);
+    req->host = crips_dns_copy_cstr(host);
+    req->service = crips_dns_copy_cstr(service);
+    req->hints = *hints;
+    return req;
+}
+
+static void crips_dns_request_retain(crips_dns_request* req) {
+    atomic_fetch_add(&req->refs, 1);
+}
+
+static void crips_dns_request_release(crips_dns_request* req) {
+    if (!req) return;
+    if (atomic_fetch_sub(&req->refs, 1) != 1) return;
+    if (req->res) freeaddrinfo(req->res);
+    if (req->host) crips_xfree(req->host);
+    if (req->service) crips_xfree(req->service);
+    pthread_mutex_destroy(&req->mu);
+    pthread_cond_destroy(&req->cv);
+    crips_xfree(req);
+}
+
+static int crips_dns_env_workers(void) {
+    const char* env = getenv("CRIPS_DNS_WORKERS");
+    if (env && *env) {
+        char* end = NULL;
+        long v = strtol(env, &end, 10);
+        if (end && *end == 0 && v >= 1 && v <= CRIPS_DNS_MAX_WORKERS) return (int)v;
+    }
+    return CRIPS_DNS_DEFAULT_WORKERS;
+}
+
+static void* crips_dns_worker_main(void* arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&crips_dns_mu);
+        while (!crips_dns_head && !crips_dns_stopping)
+            pthread_cond_wait(&crips_dns_cv, &crips_dns_mu);
+        if (!crips_dns_head && crips_dns_stopping) {
+            pthread_mutex_unlock(&crips_dns_mu);
+            return NULL;
+        }
+        crips_dns_request* req = crips_dns_head;
+        crips_dns_head = req->q_next;
+        if (!crips_dns_head) crips_dns_tail = NULL;
+        req->q_next = NULL;
+        crips_dns_queue_len--;
+        crips_dns_busy_count++;
+        pthread_mutex_unlock(&crips_dns_mu);
+
+        pthread_mutex_lock(&req->mu);
+        int abandoned = req->abandoned;
+        pthread_mutex_unlock(&req->mu);
+        struct addrinfo* res = NULL;
+        int gai = EAI_AGAIN;
+        if (!abandoned) {
+            gai = getaddrinfo(req->host, req->service, &req->hints, &res);
+        }
+        pthread_mutex_lock(&req->mu);
+        if (req->abandoned) {
+            if (res) freeaddrinfo(res);
+            req->res = NULL;
+            req->gai = gai;
+        } else {
+            req->res = res;
+            req->gai = gai;
+        }
+        req->done = 1;
+        pthread_cond_broadcast(&req->cv);
+        pthread_mutex_unlock(&req->mu);
+        crips_dns_request_release(req);
+
+        pthread_mutex_lock(&crips_dns_mu);
+        crips_dns_busy_count--;
+        pthread_mutex_unlock(&crips_dns_mu);
+    }
+}
+
+static void crips_dns_start_worker_locked(void) {
+    if (crips_dns_worker_count >= CRIPS_DNS_MAX_WORKERS) return;
+    int idx = crips_dns_worker_count;
+    if (pthread_create(&crips_dns_threads[idx], NULL, crips_dns_worker_main, NULL) != 0)
+        crips_task_abort("failed to start async resolver worker");
+    crips_dns_worker_count++;
+}
+
+static void crips_dns_init(void) {
+    int configured = crips_dns_env_workers();
+    pthread_mutex_lock(&crips_dns_mu);
+    for (int i = 0; i < configured; i++) crips_dns_start_worker_locked();
+    crips_dns_started = 1;
+    pthread_mutex_unlock(&crips_dns_mu);
+}
+
+static void crips_dns_ensure(void) {
+    pthread_once(&crips_dns_once, crips_dns_init);
+}
+
+static int crips_dns_submit(crips_dns_request* req) {
+    pthread_mutex_lock(&crips_dns_mu);
+    if (!crips_dns_started || crips_dns_stopping) {
+        pthread_mutex_unlock(&crips_dns_mu);
+        return 0;
+    }
+    crips_dns_request_retain(req);
+    req->q_next = NULL;
+    if (crips_dns_tail) crips_dns_tail->q_next = req;
+    else crips_dns_head = req;
+    crips_dns_tail = req;
+    crips_dns_queue_len++;
+    int desired = crips_dns_busy_count + crips_dns_queue_len;
+    if (desired > CRIPS_DNS_MAX_WORKERS) desired = CRIPS_DNS_MAX_WORKERS;
+    while (crips_dns_worker_count < desired) crips_dns_start_worker_locked();
+    pthread_cond_broadcast(&crips_dns_cv);
+    pthread_mutex_unlock(&crips_dns_mu);
+    return 1;
+}
+
+/* Returns 1 when the lookup completed (even with a resolver error in *out_gai),
+   0 when cancelled/timed out/stopping (msg receives the reason). */
+static int crips_dns_lookup(crips_async_job* j, const char* host, const char* service,
+                            const struct addrinfo* hints, struct addrinfo** out_res,
+                            int* out_gai, char* msg, size_t msgcap) {
+    *out_res = NULL;
+    *out_gai = 0;
+    if (host && *host) {
+        struct addrinfo numeric_hints = *hints;
+        numeric_hints.ai_flags |= AI_NUMERICHOST;
+        struct addrinfo* numeric = NULL;
+        int ng = getaddrinfo(host, service, &numeric_hints, &numeric);
+        if (ng == 0 && numeric) {
+            *out_res = numeric;
+            return 1;
+        }
+    }
+    const char* aborted = crips_async_abort_reason(j);
+    if (aborted) {
+        snprintf(msg, msgcap, "%s", aborted);
+        return 0;
+    }
+    crips_dns_ensure();
+    crips_dns_request* req = crips_dns_request_new(host, service, hints);
+    if (!crips_dns_submit(req)) {
+        crips_dns_request_release(req);
+        snprintf(msg, msgcap, "%s",
+                 crips_async_is_stopping() ? "async runtime shutting down" : "async resolver unavailable");
+        return 0;
+    }
+    for (;;) {
+        aborted = crips_async_abort_reason(j);
+        pthread_mutex_lock(&req->mu);
+        if (req->done) {
+            if (aborted) {
+                if (req->res) {
+                    freeaddrinfo(req->res);
+                    req->res = NULL;
+                }
+                req->abandoned = 1;
+                pthread_mutex_unlock(&req->mu);
+                crips_dns_request_release(req);
+                snprintf(msg, msgcap, "%s", aborted);
+                return 0;
+            }
+            *out_res = req->res;
+            req->res = NULL;
+            *out_gai = req->gai;
+            pthread_mutex_unlock(&req->mu);
+            crips_dns_request_release(req);
+            return 1;
+        }
+        if (aborted) {
+            req->abandoned = 1;
+            pthread_mutex_unlock(&req->mu);
+            crips_dns_request_release(req);
+            snprintf(msg, msgcap, "%s", aborted);
+            return 0;
+        }
+        int wait_ms = CRIPS_ASYNC_POLL_SLICE_MS;
+        if (j->deadline_ms != 0) {
+            if (j->deadline_ms < 0) {
+                wait_ms = 1;
+            } else {
+                int64_t rem = j->deadline_ms - crips_async_now_ms();
+                if (rem <= 0) wait_ms = 1;
+                else if (rem < wait_ms) wait_ms = (int)rem;
+            }
+        }
+        if (wait_ms < 1) wait_ms = 1;
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += (time_t)(wait_ms / 1000);
+        ts.tv_nsec += (long)((wait_ms % 1000) * 1000000L);
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&req->cv, &req->mu, &ts);
+        pthread_mutex_unlock(&req->mu);
+    }
+}
+
+static void crips_dns_shutdown(void) {
+    pthread_mutex_lock(&crips_dns_mu);
+    if (!crips_dns_started || crips_dns_stopping) {
+        pthread_mutex_unlock(&crips_dns_mu);
+        return;
+    }
+    crips_dns_stopping = 1;
+    int workers = crips_dns_worker_count;
+    crips_dns_request* queued = crips_dns_head;
+    crips_dns_head = NULL;
+    crips_dns_tail = NULL;
+    crips_dns_queue_len = 0;
+    pthread_cond_broadcast(&crips_dns_cv);
+    pthread_mutex_unlock(&crips_dns_mu);
+    while (queued) {
+        crips_dns_request* next = queued->q_next;
+        queued->q_next = NULL;
+        pthread_mutex_lock(&queued->mu);
+        if (queued->res) {
+            freeaddrinfo(queued->res);
+            queued->res = NULL;
+        }
+        queued->abandoned = 1;
+        queued->done = 1;
+        queued->gai = EAI_AGAIN;
+        pthread_cond_broadcast(&queued->cv);
+        pthread_mutex_unlock(&queued->mu);
+        crips_dns_request_release(queued);
+        queued = next;
+    }
+    for (int i = 0; i < workers; i++) pthread_join(crips_dns_threads[i], NULL);
+    pthread_mutex_lock(&crips_dns_mu);
+    crips_dns_worker_count = 0;
+    crips_dns_busy_count = 0;
+    crips_dns_started = 0;
+    pthread_mutex_unlock(&crips_dns_mu);
+}
+
 static void crips_async_exec_read_file(crips_async_job* j) {
     char msg[256];
     const char* aborted = crips_async_abort_reason(j);
@@ -1885,45 +2199,95 @@ static void crips_async_exec_read_file(crips_async_job* j) {
         crips_async_complete(j, 0, -1, crips_str_empty(), aborted);
         return;
     }
-    FILE* f = fopen(j->arg_text.p, "rb");
-    if (!f) {
+    int fd = open(j->arg_text.p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
         snprintf(msg, sizeof(msg), "cannot read file: %s", strerror(errno));
         crips_async_complete(j, 0, -1, crips_str_empty(), msg);
         return;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        snprintf(msg, sizeof(msg), "cannot seek file: %s", strerror(errno));
-        fclose(f);
-        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
-        return;
+    size_t cap = 4096;
+    struct stat st;
+    int is_fifo = 0;
+    if (fstat(fd, &st) == 0) {
+        is_fifo = S_ISFIFO(st.st_mode) ? 1 : 0;
+        if (S_ISREG(st.st_mode) && st.st_size > 0 &&
+            (uint64_t)st.st_size < (uint64_t)SIZE_MAX - 1) {
+            cap = (size_t)st.st_size + 1;
+        }
     }
-    long n = ftell(f);
-    if (n < 0) {
-        snprintf(msg, sizeof(msg), "cannot size file: %s", strerror(errno));
-        fclose(f);
-        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
-        return;
+    char* buf = (char*)crips_xmalloc(cap);
+    size_t len = 0;
+    for (;;) {
+        aborted = crips_async_abort_reason(j);
+        if (aborted) {
+            close(fd);
+            crips_xfree(buf);
+            crips_async_complete(j, 0, -1, crips_str_empty(), aborted);
+            return;
+        }
+        if (len + 1 >= cap) {
+            if (cap > SIZE_MAX / 2) {
+                close(fd);
+                crips_xfree(buf);
+                crips_async_complete(j, 0, -1, crips_str_empty(), "file too large");
+                return;
+            }
+            cap *= 2;
+            buf = (char*)crips_xrealloc(buf, cap);
+        }
+        ssize_t n = read(fd, buf + len, cap - len - 1);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) {
+                int wr = crips_async_wait_fd(j, fd, POLLIN);
+                if (wr == CRIPS_ASYNC_WAIT_READY) continue;
+                if (wr == CRIPS_ASYNC_WAIT_ERROR)
+                    snprintf(msg, sizeof(msg), "read poll failed: %s", strerror(errno));
+                else
+                    crips_async_wait_message(wr, "read poll failed", msg, sizeof(msg));
+                close(fd);
+                crips_xfree(buf);
+                crips_async_complete(j, 0, -1, crips_str_empty(), msg);
+                return;
+            }
+            snprintf(msg, sizeof(msg), "cannot read file: %s", strerror(e));
+            close(fd);
+            crips_xfree(buf);
+            crips_async_complete(j, 0, -1, crips_str_empty(), msg);
+            return;
+        }
+        if (n == 0) {
+            if (!is_fifo) break;
+            /* A nonblocking FIFO read returns 0 while no writer is attached;
+               wait cooperatively for data or writer-close instead of treating
+               that as EOF, matching blocking open/read semantics. */
+            short revents = 0;
+            int wr = crips_async_wait_fd_events(j, fd, POLLIN, &revents);
+            if (wr == CRIPS_ASYNC_WAIT_READY) {
+                if (revents & POLLIN) continue;
+                break;
+            }
+            if (wr == CRIPS_ASYNC_WAIT_ERROR)
+                snprintf(msg, sizeof(msg), "read poll failed: %s", strerror(errno));
+            else
+                crips_async_wait_message(wr, "read poll failed", msg, sizeof(msg));
+            close(fd);
+            crips_xfree(buf);
+            crips_async_complete(j, 0, -1, crips_str_empty(), msg);
+            return;
+        }
+        len += (size_t)n;
     }
-    rewind(f);
-    size_t need = (size_t)n;
-    char* buf = (char*)crips_xmalloc(need + 1);
-    size_t got = fread(buf, 1, need, f);
-    if (got != need && ferror(f)) {
-        snprintf(msg, sizeof(msg), "cannot read file: %s", strerror(errno));
-        fclose(f);
-        crips_xfree(buf);
-        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
-        return;
-    }
-    fclose(f);
+    close(fd);
     aborted = crips_async_abort_reason(j);
     if (aborted) {
         crips_xfree(buf);
         crips_async_complete(j, 0, -1, crips_str_empty(), aborted);
         return;
     }
-    buf[got] = 0;
-    crips_str out = crips_str_from_raw_owned(buf, got);
+    buf[len] = 0;
+    crips_str out = crips_str_from_raw_owned(buf, len);
     crips_async_complete_owned(j, -1, out);
 }
 
@@ -1934,28 +2298,72 @@ static void crips_async_exec_write_file(crips_async_job* j) {
         crips_async_complete(j, 0, -1, crips_str_empty(), aborted);
         return;
     }
-    FILE* f = fopen(j->arg_text.p, "wb");
-    if (!f) {
-        snprintf(msg, sizeof(msg), "cannot write file: %s", strerror(errno));
+    struct stat pst;
+    int target_fifo = stat(j->arg_text.p, &pst) == 0 && S_ISFIFO(pst.st_mode);
+    int fd = -1;
+    for (;;) {
+        aborted = crips_async_abort_reason(j);
+        if (aborted) {
+            crips_async_complete(j, 0, -1, crips_str_empty(), aborted);
+            return;
+        }
+        fd = open(j->arg_text.p, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK | O_CLOEXEC, 0666);
+        if (fd >= 0) break;
+        int open_err = errno;
+        if (target_fifo && open_err == ENXIO) {
+            /* Nonblocking FIFO write open fails until a reader attaches;
+               wait in cancellation-aware slices like a blocking open. */
+            crips_async_delay_slice(j);
+            continue;
+        }
+        snprintf(msg, sizeof(msg), "cannot write file: %s", strerror(open_err));
         crips_async_complete(j, 0, -1, crips_str_empty(), msg);
         return;
     }
     size_t want = j->arg_text2.len;
-    size_t wrote = want ? fwrite(j->arg_text2.p, 1, want, f) : 0;
-    if (wrote != want) {
-        snprintf(msg, sizeof(msg), "cannot write file: short write");
-        fclose(f);
-        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
-        return;
+    size_t sent = 0;
+    while (sent < want) {
+        aborted = crips_async_abort_reason(j);
+        if (aborted) {
+            close(fd);
+            crips_async_complete(j, 0, -1, crips_str_empty(), aborted);
+            return;
+        }
+        ssize_t n = write(fd, j->arg_text2.p + sent, want - sent);
+        if (n < 0) {
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) {
+                int wr = crips_async_wait_fd(j, fd, POLLOUT);
+                if (wr == CRIPS_ASYNC_WAIT_READY) continue;
+                if (wr == CRIPS_ASYNC_WAIT_ERROR)
+                    snprintf(msg, sizeof(msg), "write poll failed: %s", strerror(errno));
+                else
+                    crips_async_wait_message(wr, "write poll failed", msg, sizeof(msg));
+            } else {
+                snprintf(msg, sizeof(msg), "cannot write file: %s", strerror(e));
+            }
+            close(fd);
+            crips_async_complete(j, 0, -1, crips_str_empty(), msg);
+            return;
+        }
+        if (n == 0) {
+            close(fd);
+            crips_async_complete(j, 0, -1, crips_str_empty(), "cannot write file: short write");
+            return;
+        }
+        sent += (size_t)n;
     }
-    if (fclose(f) != 0) {
-        snprintf(msg, sizeof(msg), "cannot close file: %s", strerror(errno));
-        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
-        return;
-    }
+    int close_rc = close(fd);
+    int close_err = close_rc != 0 ? errno : 0;
     aborted = crips_async_abort_reason(j);
     if (aborted) {
         crips_async_complete(j, 0, -1, crips_str_empty(), aborted);
+        return;
+    }
+    if (close_rc != 0) {
+        snprintf(msg, sizeof(msg), "cannot close file: %s", strerror(close_err));
+        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
         return;
     }
     crips_async_complete(j, 1, -1, crips_str_empty(), NULL);
@@ -1977,7 +2385,11 @@ static int crips_async_do_connect(crips_async_job* j, const char* host, int64_t 
     hints.ai_socktype = SOCK_STREAM;
     char pstr[32];
     snprintf(pstr, sizeof(pstr), "%lld", (long long)port);
-    int gai = getaddrinfo((host && *host) ? host : "127.0.0.1", pstr, &hints, &res);
+    int gai = 0;
+    if (!crips_dns_lookup(j, (host && *host) ? host : "127.0.0.1", pstr, &hints,
+                          &res, &gai, msg, msgcap)) {
+        return -1;
+    }
     if (gai != 0 || !res) {
         if (gai != 0) snprintf(msg, msgcap, "resolve failed: %s", gai_strerror(gai));
         else snprintf(msg, msgcap, "resolve failed: no addresses");
@@ -2115,7 +2527,7 @@ static void crips_async_exec_tcp_send(crips_async_job* j) {
             failed = 1;
             break;
         }
-        ssize_t n = send(fd, j->arg_text.p + sent, j->arg_text.len - sent, MSG_NOSIGNAL);
+        ssize_t n = send(fd, j->arg_text.p + sent, j->arg_text.len - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n < 0) {
             int e = errno;
             if (e == EINTR || e == EAGAIN || e == EWOULDBLOCK) continue;
@@ -2165,7 +2577,7 @@ static void crips_async_exec_tcp_recv(crips_async_job* j) {
             crips_async_complete(j, 0, -1, crips_str_empty(), msg);
             return;
         }
-        ssize_t n = recv(fd, buf, (size_t)max_bytes, 0);
+        ssize_t n = recv(fd, buf, (size_t)max_bytes, MSG_DONTWAIT);
         if (n < 0) {
             int e = errno;
             if (e == EINTR || e == EAGAIN || e == EWOULDBLOCK) continue;
@@ -2210,7 +2622,11 @@ static void crips_async_exec_udp_send(crips_async_job* j) {
     char pstr[32];
     snprintf(pstr, sizeof(pstr), "%lld", (long long)port);
     const char* host = (j->arg_text.p && j->arg_text.len) ? j->arg_text.p : "127.0.0.1";
-    int gai = getaddrinfo(host, pstr, &hints, &res);
+    int gai = 0;
+    if (!crips_dns_lookup(j, host, pstr, &hints, &res, &gai, msg, sizeof(msg))) {
+        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
+        return;
+    }
     if (gai != 0 || !res) {
         if (gai != 0) snprintf(msg, sizeof(msg), "resolve failed: %s", gai_strerror(gai));
         else snprintf(msg, sizeof(msg), "resolve failed: no addresses");
@@ -2221,18 +2637,33 @@ static void crips_async_exec_udp_send(crips_async_job* j) {
     int sent_ok = 0;
     int last_err = 0;
     for (struct addrinfo* ai = res; ai; ai = ai->ai_next) {
-        aborted = crips_async_abort_reason(j);
-        if (aborted) break;
-        ssize_t n = sendto(fd, j->arg_text2.p, j->arg_text2.len, 0, ai->ai_addr, ai->ai_addrlen);
-        if (n >= 0) {
-            if ((size_t)n == j->arg_text2.len) {
-                sent_ok = 1;
+        for (;;) {
+            aborted = crips_async_abort_reason(j);
+            if (aborted) break;
+            ssize_t n = sendto(fd, j->arg_text2.p, j->arg_text2.len, MSG_DONTWAIT, ai->ai_addr, ai->ai_addrlen);
+            if (n >= 0) {
+                if ((size_t)n == j->arg_text2.len) {
+                    sent_ok = 1;
+                    break;
+                }
+                last_err = EIO;
                 break;
             }
-            last_err = EIO;
-        } else {
-            last_err = errno;
+            int e = errno;
+            if (e == EINTR) continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) {
+                int wr = crips_async_wait_fd(j, fd, POLLOUT);
+                if (wr == CRIPS_ASYNC_WAIT_READY) continue;
+                if (wr == CRIPS_ASYNC_WAIT_CANCELLED) aborted = "async operation cancelled";
+                else if (wr == CRIPS_ASYNC_WAIT_TIMED_OUT) aborted = "async operation timed out";
+                else if (wr == CRIPS_ASYNC_WAIT_STOPPED) aborted = "async runtime shutting down";
+                else last_err = errno;
+                break;
+            }
+            last_err = e;
+            break;
         }
+        if (aborted || sent_ok) break;
     }
     freeaddrinfo(res);
     if (aborted) {
@@ -2275,7 +2706,7 @@ static void crips_async_exec_udp_recv(crips_async_job* j) {
         }
         struct sockaddr_storage peer;
         socklen_t plen = sizeof(peer);
-        ssize_t n = recvfrom(fd, buf, (size_t)max_bytes, 0, (struct sockaddr*)&peer, &plen);
+        ssize_t n = recvfrom(fd, buf, (size_t)max_bytes, MSG_DONTWAIT, (struct sockaddr*)&peer, &plen);
         if (n < 0) {
             int e = errno;
             if (e == EINTR || e == EAGAIN || e == EWOULDBLOCK) continue;
@@ -2312,7 +2743,11 @@ static void crips_async_exec_dns_resolve(crips_async_job* j) {
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    int gai = getaddrinfo(j->arg_text.p, NULL, &hints, &res);
+    int gai = 0;
+    if (!crips_dns_lookup(j, j->arg_text.p, NULL, &hints, &res, &gai, msg, sizeof(msg))) {
+        crips_async_complete(j, 0, -1, crips_str_empty(), msg);
+        return;
+    }
     if (gai != 0 || !res) {
         if (gai != 0) snprintf(msg, sizeof(msg), "resolve failed: %s", gai_strerror(gai));
         else snprintf(msg, sizeof(msg), "resolve failed: no addresses");
@@ -2997,6 +3432,7 @@ static void crips_async_shutdown(void) {
     pthread_cond_broadcast(&crips_async_cv);
     pthread_mutex_unlock(&crips_async_mu);
     for (int i = 0; i < helpers; i++) pthread_join(crips_async_threads[i], NULL);
+    crips_dns_shutdown();
     pthread_mutex_lock(&crips_async_mu);
     for (size_t i = 0; i < crips_async_slot_count; i++) {
         crips_async_slot* slot = &crips_async_slots[i];

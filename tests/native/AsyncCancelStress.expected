@@ -1,0 +1,6 @@
+timeout-stress=true
+cancel-stress=true
+probe=true
+fifo-no-writer=true
+dns-stress=true
+tables=true

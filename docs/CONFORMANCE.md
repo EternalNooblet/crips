@@ -27,12 +27,12 @@ compile-fail expectation is not met.
 Current result:
 
 ```
-conformance: 46/46 files ok, 158 tests passed, 0 failed
+conformance: 46/46 files ok, 159 tests passed, 0 failed
 compile-fail: 37/37 cases passed
-TOTAL: 195 passed, 0 failed
+TOTAL: 196 passed, 0 failed
 ```
 
-Additional checks: `./tests/run_native_tests.sh` (all native fixtures including `ArrayNative.crips`, `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `HashCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`, `AsmOperands.crips`, plus `tests/native_fail/` runtime bounds-rejection checks), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
+Additional checks: `./tests/run_native_tests.sh` (all native fixtures including `ArrayNative.crips`, `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `HashCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `AsyncCancelStress.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`, `AsmOperands.crips`, plus `tests/native_fail/` runtime bounds-rejection checks), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
 
 New conformance coverage includes `ArrayTests.crips`, `UnsafeSurface.crips`, `RegionInference.crips` (cross-set `RegionHelper`), `GenericCollections.crips`, `HashCollections.crips`, `ConcurrencyExtended.crips`, `Iterators.crips`, `StringsAllocator.crips`, `ParallelTests.crips`, and `SimdTests.crips` (128-bit and 256-bit SIMD constructors, arithmetic, lanes, reductions, and float-only ops).
 
@@ -72,11 +72,11 @@ New conformance coverage includes `ArrayTests.crips`, `UnsafeSurface.crips`, `Re
 | `tests/conformance/ConcurrencyInterp.crips` | 4 | `Concurrency` mutex/rwlock/atomics/cancellation/channels in interpreter |
 | `tests/conformance/SmartPointersTests.crips` | 5 | `SmartPointers` Cell/RefCell/Rc/Arc/Weak/Arena primitives, weak upgrade/liveness, borrow/use-after-drop behavior |
 | `tests/conformance/AllocatorTests.crips` | 1 | `Allocator` contract with `BumpArena` implementation over arena primitives |
-| `tests/conformance/AsyncIOTests.crips` | 6 | `Async` file job starts/results, polling/await/error accessors, invalid handles, cancellation/timeouts, job release/stale-handle and slot reuse |
+| `tests/conformance/AsyncIOTests.crips` | 7 | `Async` file job starts/results, polling/await/error accessors, invalid handles, cancellation/timeouts, wall-clock deadline expiration, job release/stale-handle and slot reuse |
 | `tests/conformance/HashCollections.crips` | 6 | Bucketed `Map`/`Set` insertion order, updates/removals/clear, structural key hashing/equality, and large keyspaces with collisions/growth |
 | `tests/conformance/ArrayTests.crips` | 7 | Fixed-size `Array<T,N>` literals/filled/new creation, length/indexing aliases, writes, edits, iteration, clone/equality/nesting, text/unchecked access, deterministic element Release |
 
-Total: 46 conformance files (158 tests) plus 37 compile-fail cases.
+Total: 46 conformance files (159 tests) plus 37 compile-fail cases.
 Negative cases cover `release_copy_conflict`, `copy_noncopy_field`, SIMD family/lane/type misuse, fixed-size `Array` arity/length/type misuse, and inline `asm` constraint/operand misuse (unsafe gating, malformed constraints, immutable/non-place outputs, non-scalar operands, duplicate outputs, bad matching constraints, out-of-range placeholders, unknown clauses).
 Examples are verified natively (and via interpreter where useful):
 
@@ -107,6 +107,22 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `release_copy_conflict` | `implements Release and cannot also be Copy` |
 | `copy_noncopy_field` | `has a non-Copy field` |
 | `unsafe_builtin_requires_block` | `requires an unsafe block` |
+| `simd_wrong_lane_count` | `F32x8 expects 8 argument(s)` |
+| `simd_constructor_lane_type` | `F32x8 lane 8 expects F32, found Int` |
+| `simd_family_mismatch` | `simd-add arguments must have the same SIMD vector type` |
+| `simd_lane_type` | `simd-set-lane value for F32x8 expects F32, found Int` |
+| `simd_lane_out_of_bounds` | `simd-lane index 8 out of bounds for F32x8 (8 lanes)` |
+| `simd_sqrt_int` | `simd-sqrt requires a floating-point SIMD vector` |
+| `simd_fma_int` | `simd-fma requires a floating-point SIMD vector` |
+| `asm_requires_block` | `requires an unsafe block` |
+| `asm_bad_constraint` | `asm out constraint 'r' must start with '='` |
+| `asm_input_prefix` | `asm input constraint must not start with '+'` |
+| `asm_output_immutable` | `asm output operand 'x' is not mutable` |
+| `asm_output_not_place` | `asm output operand must be a mutable variable or field place` |
+| `asm_unknown_operand` | `asm template references operand %2 but only 2 operand(s) are declared` |
+| `asm_non_scalar_operand` | `asm operands must have a scalar type, found Text` |
+| `asm_duplicate_output` | `asm output place 'x' appears more than once` |
+| `asm_bad_matching` | `asm input matching constraint '0' must refer to an output operand` |
 | `asm_unknown_clause` | `unknown asm clause 'read'; expected in, out, in-out, or clobber` |
 | `array_invalid_arity` | `Array expects 2 type argument(s), got 1` |
 | `array_invalid_length` | `Array length must be a non-negative integer literal` |
@@ -134,6 +150,7 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `tests/native/AsmOperands.crips` | Inline `asm` input/output/read-write payload constraints, multi-instruction templates, record-field operands, and clobbers |
 | `tests/native/ArrayNative.crips` | Fixed-size `Array<T,N>` literal/filled/new creation, view/edit parameters, bounds-checked read/write aliases, iteration, zero-length arrays, nested arrays, Text elements, clone/equality/formatting, and deterministic `Release` cleanup |
 | `tests/native_fail/ArrayBoundsRead.crips`, `ArrayBoundsWrite.crips` | Bounds-checked array read and write rejections in native and interpreter (`array index out of bounds`) |
+| `tests/native/AsyncCancelStress.crips` | Repeated FIFO read cancellation (100 cycles) and deadline timeouts (40 cycles) with cancelled/timed-out jobs released, single-helper probe proving helper unwind, blocking no-writer FIFO read/write cancel/timeout cycles, DNS cancel/timeout stress against the owned resolver pool, slot-table cleanup, and cleanup of the FIFO writer; also run with `CRIPS_WORKERS=1 CRIPS_IO_WORKERS=1 CRIPS_DNS_WORKERS=1` under a 30s bound |
 
 ## Known gaps / native caveats
 
@@ -156,12 +173,17 @@ compiler/target/debug/crips run --interp examples/tasks.crips
   adds text builders/helpers and `lib/Parallel.crips` adds parallel iterator reductions.
 - Tasks run as stackful user-level coroutines on a stackful work-stealing worker pool: `await` and
   async I/O waits suspend the coroutine rather than blocking the worker; synchronous blocking
-  file/TCP calls run on a dedicated blocking pool. `tests/native/WorkStealing.crips`,
-  `AsyncIOCompletes.crips`, and `ConcurrencyExtended.crips` verify threads, atomics, channels,
-  loopback TCP/UDP, nested spawn/await/join, async file/TCP/UDP/DNS completions, generation-tagged
-  release/slot reuse, cancellation/timeouts, dynamic pool growth, blocking-pool execution and
-  coroutine suspension. The interpreter emulates async file jobs with deterministic
-  cancellation/timeout/release behavior and rejects async UDP/DNS/TCP as native-only.
+  file/TCP calls run on a dedicated blocking pool. Async file/TCP/UDP helpers use cooperative
+  nonblocking/poll waits, and hostname resolution (DNS, async connect, async UDP send) runs on an
+  owned resolver pool (`CRIPS_DNS_WORKERS`, default 4, max 16); cancelled/timed-out lookups are
+  abandoned and reaped, resolver workers are joined at shutdown, and no helper threads are detached.
+  `tests/native/WorkStealing.crips`, `AsyncIOCompletes.crips`, `AsyncCancelStress.crips`, and
+  `ConcurrencyExtended.crips` verify threads, atomics, channels, loopback TCP/UDP, nested
+  spawn/await/join, async file/TCP/UDP/DNS completions, generation-tagged release/slot reuse,
+  cancellation/timeouts, helper unwind and resolver cleanup, dynamic pool growth, blocking-pool
+  execution and coroutine suspension. The interpreter emulates async file jobs with deterministic
+  cancellation/timeout/release behavior plus wall-clock deadline expiration and rejects async
+  UDP/DNS/TCP as native-only.
 - `Copy` blueprints require all fields Copy and cannot also implement `Release`; `Release` must be
   infallible `((self (edit Self))) -> ()`.
 - Native backend emits C11 + clang/LLVM. Self-hosting is complete:

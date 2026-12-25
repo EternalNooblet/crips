@@ -192,9 +192,13 @@ alpha-renamed, so a macro `let` cannot capture a user variable of the same name.
 `spawn` takes a zero-argument cane and returns a `Task`; `await` obtains the result. Captures obey
 `Transfer`/`Share`. Native tasks run as stackful coroutines on a work-stealing worker pool; `await`
 and async I/O waits suspend the coroutine instead of blocking the worker thread. Synchronous
-blocking file/network calls execute on a dedicated blocking pool. Structured task scopes auto-join
-every task spawned in the scope at scope exit (including returns/breaks), and copied `Task` handles
-share one runtime task core. The interpreter executes eagerly.
+blocking file/network calls execute on a dedicated blocking pool. Async file/TCP/UDP operations use
+cooperative nonblocking/poll waits, while DNS and hostname-based connect/UDP lookups run on an owned
+resolver pool; cancellation/deadlines return promptly, cancelled lookups are abandoned and reaped,
+and no helper threads are detached. Structured task scopes auto-join every task spawned in the scope
+at scope exit (including returns/breaks), and copied `Task` handles share one runtime task core. The
+interpreter executes eagerly and mirrors async file cancellation, timeout, and wall-clock deadline
+expiration.
 
 ### Unsafe
 
@@ -301,7 +305,7 @@ implementing `Iterator` can be consumed with `for`:
 - `Concurrency`: `MutexHandle`, `RwLockHandle`, `AtomicInt`, `CancellationToken`, `ChannelInt`, `ChannelText`, `TcpListener`, `TcpStream` safe wrappers.
 - `SmartPointers`: `CellInt`, `RefCellInt`, `RcInt`, `ArcInt`, `WeakInt`, `ArenaInt` handles/canes.
 - `Allocator`: `Allocator` contract with `alloc-int`/`alloc-count`/`alloc-reset!` methods and a `BumpArena` implementation.
-- `Async`: `AsyncJob` handles for async file/TCP/UDP/DNS operations with status/poll/await/error/result accessors, generation-safe release/slot reuse, cancellation, timeouts, and wrappers.
+- `Async`: `AsyncJob` handles for async file/TCP/UDP/DNS operations with status/poll/await/error/result accessors, generation-safe release/slot reuse, cancellation/timeouts with cooperative helper unwind and owned resolver-pool cleanup, and wrappers.
 - `Io`, `Net`, `Sql`, `Random`, `Http`, `Reader`: file/line helpers, URL/HTTP helpers, SQL escaping/query builders, LCG random, HTTP request helpers, and in-language S-expression reader.
 
 ```scheme
@@ -331,7 +335,7 @@ Additional checks: `bash tests/run_native_tests.sh`, `bash selfhost/build.sh`,
 
 - Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, fixed-size `Array`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
-- Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink.
+- Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool and an owned resolver pool (`CRIPS_DNS_WORKERS`, default 4, max 16): file/TCP/UDP waits cooperate with cancellation/deadlines, abandoned resolver lookups are reaped and joined at shutdown, and released async slot tables shrink. Once started, the OS `getaddrinfo` call itself is uninterruptible and occupies its owned resolver worker until it returns; numeric hosts bypass the resolver pool.
 - `Map`/`Set` are bucketed hash tables with structural hashing/equality matching `==` and deterministic insertion-order key/value/at indexing. SIMD covers the listed 128-bit and 256-bit families.
 - Inline `asm` emits GCC/Clang extended asm with escaped templates, constraints, and clobbers. The interpreter emulates a small integer instruction subset (`nop`, `mov`, `add`, `sub`, `imul`, `xor`, `and`, `or`, shifts, `inc`, `dec`, `neg` with `%N` operands and `$imm`) for conformance tests; other templates execute natively only.
 - Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness).

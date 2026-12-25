@@ -7,6 +7,7 @@ use crate::ty::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub type Cell = Rc<RefCell<Value>>;
 
@@ -413,7 +414,7 @@ struct DropEntry {
 
 struct AsyncJobState {
     op: Option<AsyncFileOp>,
-    expired: bool,
+    deadline: Option<Instant>,
     done: bool,
     ok: bool,
     result_text: String,
@@ -1290,7 +1291,7 @@ impl<'a> Interp<'a> {
 
         let async_job_apply_expired = |jobs: &mut HashMap<i64, AsyncJobState>, handle: i64| {
             if let Some(job) = jobs.get_mut(&handle) {
-                if !job.done && job.expired {
+                if !job.done && job.deadline.map(|d| Instant::now() >= d).unwrap_or(false) {
                     job.done = true;
                     job.ok = false;
                     job.error = "async operation timed out".to_string();
@@ -1301,7 +1302,7 @@ impl<'a> Interp<'a> {
         };
         let async_job_fail = |jobs: &mut HashMap<i64, AsyncJobState>, handle: i64, msg: &str| -> bool {
             if let Some(job) = jobs.get_mut(&handle) {
-                if !job.done && !job.expired {
+                if !job.done {
                     job.done = true;
                     job.ok = false;
                     job.error = msg.to_string();
@@ -1513,10 +1514,15 @@ impl<'a> Interp<'a> {
             ))),
             "crips_async_read_file" | "crips_async_read_file_timeout" => {
                 let path = self.as_text(&arg(0))?;
-                let expired = if name == "crips_async_read_file_timeout" {
-                    int_arg(1)? <= 0
+                let deadline = if name == "crips_async_read_file_timeout" {
+                    let timeout_ms = int_arg(1)?;
+                    if timeout_ms <= 0 {
+                        Some(Instant::now())
+                    } else {
+                        Instant::now().checked_add(Duration::from_millis(timeout_ms as u64))
+                    }
                 } else {
-                    false
+                    None
                 };
                 let h = self.next_runtime_handle;
                 self.next_runtime_handle += 1;
@@ -1524,7 +1530,7 @@ impl<'a> Interp<'a> {
                     h,
                     AsyncJobState {
                         op: Some(AsyncFileOp::Read((*path).clone())),
-                        expired,
+                        deadline,
                         done: false,
                         ok: false,
                         result_text: String::new(),
@@ -1536,10 +1542,15 @@ impl<'a> Interp<'a> {
             "crips_async_write_file" | "crips_async_write_file_timeout" => {
                 let path = self.as_text(&arg(0))?;
                 let content = self.as_text(&arg(1))?;
-                let expired = if name == "crips_async_write_file_timeout" {
-                    int_arg(2)? <= 0
+                let deadline = if name == "crips_async_write_file_timeout" {
+                    let timeout_ms = int_arg(2)?;
+                    if timeout_ms <= 0 {
+                        Some(Instant::now())
+                    } else {
+                        Instant::now().checked_add(Duration::from_millis(timeout_ms as u64))
+                    }
                 } else {
-                    false
+                    None
                 };
                 let h = self.next_runtime_handle;
                 self.next_runtime_handle += 1;
@@ -1547,7 +1558,7 @@ impl<'a> Interp<'a> {
                     h,
                     AsyncJobState {
                         op: Some(AsyncFileOp::Write((*path).clone(), (*content).clone())),
-                        expired,
+                        deadline,
                         done: false,
                         ok: false,
                         result_text: String::new(),

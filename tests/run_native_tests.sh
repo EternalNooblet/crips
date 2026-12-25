@@ -63,6 +63,18 @@ if [ -f tests/native/AsyncIOCompletes.crips ]; then
     fail=$((fail + 1))
   fi
 fi
+if [ -f tests/native/AsyncCancelStress.crips ]; then
+  f="tests/native/AsyncCancelStress.crips"
+  expected="${f%.crips}.expected"
+  echo -n "native AsyncCancelStress.crips (CRIPS_WORKERS=1 CRIPS_IO_WORKERS=1 CRIPS_DNS_WORKERS=1) ... "
+  if out="$(CRIPS_WORKERS=1 CRIPS_IO_WORKERS=1 CRIPS_DNS_WORKERS=1 timeout 30 "$CRIPS" run "$f" 2>&1)" && diff -u "$expected" <(printf '%s\n' "$out") >/dev/null; then
+    echo "ok"
+  else
+    echo "FAILED"
+    printf '%s\n' "$out"
+    fail=$((fail + 1))
+  fi
+fi
 for f in tests/native_fail/*.crips; do
   [ -f "$f" ] || continue
   name="$(basename "$f")"
