@@ -1,0 +1,1 @@
+simd-add arguments must have the same SIMD vector type

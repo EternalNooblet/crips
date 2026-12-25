@@ -21,7 +21,7 @@ A working v0.2 bootstrap exists. It is not a complete 1.0 implementation. Curren
 1. **Memory/ownership completion:** implemented — scope-exact `Text`/temporary cleanup via ownership + temp frames, refcounted closure environments, and fixed-point cross-set hidden region inference.
 2. **Task runtime semantics:** implemented — stackful coroutine suspend/resume, dedicated blocking pool for synchronous blocking syscalls, prompt cancellation/deadline return for async blocking calls, and shrinking async slot tables.
 3. **Unsafe surface:** implemented — raw pointers/arithmetic, unchecked indexing/casts/arithmetic, manual alloc/dealloc, literal `asm` templates, and target intrinsics behind unsafe contexts.
-4. **Standard library surface:** implemented — compiler-native generic smart pointers/arenas/collections (`Map`/`Set` ordered linear storage, `Deque`), strings helpers/builders, `Iterator` contract with `for` over custom iterators, task-parallel iterators, condition variables/barriers, explicit atomic orderings, and 128-bit SIMD families. Remaining nuances: `Array<T,N>` is minimal and `Map`/`Set` are not yet bucketed hash tables.
+4. **Standard library surface:** implemented — compiler-native generic smart pointers/arenas/collections (`Map`/`Set` ordered linear storage, `Deque`), strings helpers/builders, `Iterator` contract with `for` over custom iterators, task-parallel iterators, condition variables/barriers, explicit atomic orderings, and 128-bit and 256-bit SIMD families. Remaining nuances: `Array<T,N>` is minimal and `Map`/`Set` are not yet bucketed hash tables.
 5. **Parity:** interpreter mirrors native behavior for the above surfaces.
 6. **Performance:** benchmark gate still passes against Blood and Rust (see `docs/HANDOFF.md`).
 

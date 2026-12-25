@@ -309,7 +309,30 @@ pub fn val_eq(a: &Value, b: &Value) -> bool {
         (Value::Any { value: x, .. }, y) => val_eq(x, y),
         (x, Value::Any { value: y, .. }) => val_eq(x, y),
         (Value::Range(a1, b1), Value::Range(a2, b2)) => a1 == a2 && b1 == b2,
+        (Value::Simd(k1, a), Value::Simd(k2, b)) => {
+            k1 == k2 && a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| val_eq(x, y))
+        }
         _ => false,
+    }
+}
+
+fn simd_is_f32(kind: &str) -> bool {
+    kind.starts_with("F32")
+}
+
+fn simd_float_lane(kind: &str, v: f64) -> f64 {
+    if simd_is_f32(kind) {
+        (v as f32) as f64
+    } else {
+        v
+    }
+}
+
+fn simd_int_lane(kind: &str, v: i128) -> i64 {
+    match kind {
+        "I32x4" | "I32x8" => (v as i32) as i64,
+        "U8x16" | "U8x32" => (v as u8) as i64,
+        _ => v as i64,
     }
 }
 
@@ -3300,35 +3323,53 @@ impl<'a> Interp<'a> {
                 }
                 other => Err(Trap::Panic(format!("arena-clear! expects an Arena, got {}", other.map(display_value).unwrap_or_default()))),
             },
-            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i" => {
+            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i"
+            | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => {
                 let canon = match name {
                     "F32x4" | "Vec4f" => "F32x4",
                     "F64x2" | "Vec2d" => "F64x2",
                     "I32x4" | "Vec4i" => "I32x4",
                     "I64x2" => "I64x2",
-                    _ => "U8x16",
+                    "U8x16" => "U8x16",
+                    "F32x8" => "F32x8",
+                    "F64x4" => "F64x4",
+                    "I32x8" => "I32x8",
+                    "I64x4" => "I64x4",
+                    _ => "U8x32",
                 };
                 let float_lanes = canon.starts_with('F');
                 let mut lanes = Vec::new();
                 for v in vals.iter() {
                     if float_lanes {
-                        lanes.push(Value::Float(self.as_float(v, name)?));
+                        let f = self.as_float(v, name)?;
+                        lanes.push(Value::Float(simd_float_lane(canon, f)));
                     } else {
-                        lanes.push(Value::Int(self.as_int(v, name)? as i64));
+                        let i = self.as_int(v, name)?;
+                        lanes.push(Value::Int(simd_int_lane(canon, i)));
                     }
                 }
                 Ok(Value::Simd(canon.into(), lanes))
             }
-            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16" => {
+            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16"
+            | "splat-f32x8" | "splat-f64x4" | "splat-i32x8" | "splat-i64x4" | "splat-u8x32" => {
                 let (canon, count) = match name {
                     "splat-f32x4" => ("F32x4", 4),
                     "splat-f64x2" => ("F64x2", 2),
                     "splat-i32x4" => ("I32x4", 4),
                     "splat-i64x2" => ("I64x2", 2),
-                    _ => ("U8x16", 16),
+                    "splat-u8x16" => ("U8x16", 16),
+                    "splat-f32x8" => ("F32x8", 8),
+                    "splat-f64x4" => ("F64x4", 4),
+                    "splat-i32x8" => ("I32x8", 8),
+                    "splat-i64x4" => ("I64x4", 4),
+                    _ => ("U8x32", 32),
                 };
                 let v = vals.first().cloned().unwrap_or(Value::Int(0));
-                let lane = if canon.starts_with('F') { Value::Float(self.as_float(&v, name)?) } else { Value::Int(self.as_int(&v, name)? as i64) };
+                let lane = if canon.starts_with('F') {
+                    Value::Float(simd_float_lane(canon, self.as_float(&v, name)?))
+                } else {
+                    Value::Int(simd_int_lane(canon, self.as_int(&v, name)?))
+                };
                 Ok(Value::Simd(canon.into(), vec![lane; count]))
             }
             "simd-add" | "simd-sub" | "simd-mul" | "simd-div" | "simd-min" | "simd-max" | "simd-dot" => {
@@ -3337,22 +3378,41 @@ impl<'a> Interp<'a> {
                     _ => return Err(Trap::Panic(format!("{} expects SIMD vectors", name))),
                 };
                 let float_lanes = kind.starts_with('F');
+                let f32_lanes = simd_is_f32(&kind);
                 let mut out = Vec::new();
                 for (x, y) in a.iter().zip(b.iter()) {
                     if float_lanes {
                         let xf = self.as_float(x, name)?;
                         let yf = self.as_float(y, name)?;
-                        let r = match name {
-                            "simd-add" => xf + yf,
-                            "simd-dot" => xf * yf,
-                            "simd-sub" => xf - yf,
-                            "simd-mul" => xf * yf,
-                            "simd-div" => {
-                                if yf == 0.0 { return Err(Trap::Panic("SIMD division by zero".into())); }
-                                xf / yf
+                        let r = if f32_lanes {
+                            let xf = xf as f32;
+                            let yf = yf as f32;
+                            let r = match name {
+                                "simd-add" => xf + yf,
+                                "simd-dot" => xf * yf,
+                                "simd-sub" => xf - yf,
+                                "simd-mul" => xf * yf,
+                                "simd-div" => {
+                                    if yf == 0.0 { return Err(Trap::Panic("SIMD division by zero".into())); }
+                                    xf / yf
+                                }
+                                "simd-min" => xf.min(yf),
+                                _ => xf.max(yf),
+                            };
+                            r as f64
+                        } else {
+                            match name {
+                                "simd-add" => xf + yf,
+                                "simd-dot" => xf * yf,
+                                "simd-sub" => xf - yf,
+                                "simd-mul" => xf * yf,
+                                "simd-div" => {
+                                    if yf == 0.0 { return Err(Trap::Panic("SIMD division by zero".into())); }
+                                    xf / yf
+                                }
+                                "simd-min" => xf.min(yf),
+                                _ => xf.max(yf),
                             }
-                            "simd-min" => xf.min(yf),
-                            _ => xf.max(yf),
                         };
                         out.push(Value::Float(r));
                     } else {
@@ -3370,22 +3430,28 @@ impl<'a> Interp<'a> {
                             "simd-min" => xi.min(yi),
                             _ => xi.max(yi),
                         };
-                        out.push(Value::Int(r as i64));
+                        out.push(Value::Int(simd_int_lane(&kind, r)));
                     }
                 }
                 if name == "simd-dot" {
                     if float_lanes {
                         let mut acc = 0.0f64;
                         for l in &out {
-                            if let Value::Float(f) = l { acc += *f; }
+                            if let Value::Float(f) = l {
+                                acc = if f32_lanes {
+                                    ((acc as f32) + (*f as f32)) as f64
+                                } else {
+                                    acc + *f
+                                };
+                            }
                         }
                         Ok(Value::Float(acc))
                     } else {
-                        let mut acc = 0i64;
+                        let mut acc = 0i128;
                         for l in &out {
-                            if let Value::Int(i) = l { acc = acc.wrapping_add(*i); }
+                            if let Value::Int(i) = l { acc = acc.wrapping_add(*i as i128); }
                         }
-                        Ok(Value::Int(acc))
+                        Ok(Value::Int(simd_int_lane(&kind, acc)))
                     }
                 } else {
                     Ok(Value::Simd(kind, out))
@@ -3397,19 +3463,20 @@ impl<'a> Interp<'a> {
                     _ => return Err(Trap::Panic("simd-fma expects SIMD vectors".into())),
                 };
                 let float_lanes = kind.starts_with('F');
+                if !float_lanes {
+                    return Err(Trap::Panic("simd-fma requires a floating-point SIMD vector".into()));
+                }
                 let mut out = Vec::new();
                 for i in 0..a.len() {
-                    if float_lanes {
-                        let x = self.as_float(&a[i], name)?;
-                        let y = self.as_float(&b[i], name)?;
-                        let z = self.as_float(&c[i], name)?;
-                        out.push(Value::Float(x * y + z));
+                    let x = self.as_float(&a[i], name)?;
+                    let y = self.as_float(&b[i], name)?;
+                    let z = self.as_float(&c[i], name)?;
+                    let r = if simd_is_f32(&kind) {
+                        ((x as f32) * (y as f32) + (z as f32)) as f64
                     } else {
-                        let x = self.as_int(&a[i], name)?;
-                        let y = self.as_int(&b[i], name)?;
-                        let z = self.as_int(&c[i], name)?;
-                        out.push(Value::Int(x.wrapping_mul(y).wrapping_add(z) as i64));
-                    }
+                        x * y + z
+                    };
+                    out.push(Value::Float(r));
                 }
                 Ok(Value::Simd(kind, out))
             }
@@ -3419,32 +3486,53 @@ impl<'a> Interp<'a> {
                     _ => return Err(Trap::Panic(format!("{} expects a SIMD vector", name))),
                 };
                 let float_lanes = kind.starts_with('F');
+                let f32_lanes = simd_is_f32(&kind);
+                if name == "simd-sqrt" && !float_lanes {
+                    return Err(Trap::Panic("simd-sqrt requires a floating-point SIMD vector".into()));
+                }
                 if name == "simd-reduce-add" {
                     if float_lanes {
                         let mut acc = 0.0f64;
-                        for x in &a { acc += self.as_float(x, name)?; }
+                        for x in &a {
+                            let xv = self.as_float(x, name)?;
+                            acc = if f32_lanes {
+                                ((acc as f32) + (xv as f32)) as f64
+                            } else {
+                                acc + xv
+                            };
+                        }
                         return Ok(Value::Float(acc));
                     }
-                    let mut acc = 0i64;
-                    for x in &a { acc = acc.wrapping_add(self.as_int(x, name)? as i64); }
-                    return Ok(Value::Int(acc));
+                    let mut acc = 0i128;
+                    for x in &a { acc = acc.wrapping_add(self.as_int(x, name)?); }
+                    return Ok(Value::Int(simd_int_lane(&kind, acc)));
                 }
                 let mut out = Vec::new();
                 for x in &a {
                     if float_lanes {
                         let xf = self.as_float(x, name)?;
-                        out.push(Value::Float(match name {
-                            "simd-neg" => -xf,
-                            "simd-sqrt" => xf.sqrt(),
-                            _ => xf.abs(),
-                        }));
+                        let r = if f32_lanes {
+                            let xf = xf as f32;
+                            (match name {
+                                "simd-neg" => -xf,
+                                "simd-sqrt" => xf.sqrt(),
+                                _ => xf.abs(),
+                            }) as f64
+                        } else {
+                            match name {
+                                "simd-neg" => -xf,
+                                "simd-sqrt" => xf.sqrt(),
+                                _ => xf.abs(),
+                            }
+                        };
+                        out.push(Value::Float(r));
                     } else {
-                        let xi = self.as_int(x, name)? as i64;
-                        out.push(Value::Int(match name {
+                        let xi = self.as_int(x, name)?;
+                        let r = match name {
                             "simd-neg" => xi.wrapping_neg(),
-                            "simd-sqrt" => 0,
                             _ => xi.abs(),
-                        }));
+                        };
+                        out.push(Value::Int(simd_int_lane(&kind, r)));
                     }
                 }
                 Ok(Value::Simd(kind, out))
@@ -3467,7 +3555,11 @@ impl<'a> Interp<'a> {
                         return Err(Trap::Panic("simd lane out of bounds".into()));
                     }
                     let v = vals.get(2).cloned().unwrap_or(Value::Unit);
-                    let lane = if kind.starts_with('F') { Value::Float(self.as_float(&v, name)?) } else { Value::Int(self.as_int(&v, name)? as i64) };
+                    let lane = if kind.starts_with('F') {
+                        Value::Float(simd_float_lane(&kind, self.as_float(&v, name)?))
+                    } else {
+                        Value::Int(simd_int_lane(&kind, self.as_int(&v, name)?))
+                    };
                     out[i as usize] = lane;
                     Ok(Value::Simd(kind.clone(), out))
                 }

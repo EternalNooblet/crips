@@ -66,6 +66,7 @@ text (`"hi"`, escapes `\n`, `\"`, `\u{...}`), chars (`#\a`, `#\newline`), bytes 
 Types: `Int` (i64), `Float` (f64), `Bool`, `Char`, `Text`, `Bytes`, `Unit`, `U8..U64`, `I8..I64`,
 `F32`, `F64`, `USize`, `(List T)`, `(Box T)`, `(Outcome T E)` (default `E = Problem`), `(Maybe T)`,
 `(Range T)`, `(view T)`, `(edit T)`, `(take T)`, `(Cane (T) -> R)`, `(any Contract)`.
+SIMD types: 128-bit `F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` (aliases `Vec4f`/`Vec2d`/`Vec4i`) and 256-bit `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32`.
 
 ### Blueprints and patterns
 
@@ -246,9 +247,11 @@ implementing `Iterator` can be consumed with `for`:
   atomic orderings (`AtomicOrdering` cases `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`;
   `atomic-load-ordered`, `atomic-store-ordered!`, `atomic-add-ordered!`, `atomic-cas-ordered!`,
   `atomic-exchange-ordered!`, `atomic-fence`).
-- SIMD types `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` with constructors,
-  `splat-*`, `simd-add/sub/mul/div/neg/sqrt/abs/min/max/fma`, `simd-lane`, `simd-set-lane`,
-  `simd-reduce-add`, `simd-dot`.
+- 128-bit SIMD types `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` and
+  256-bit types `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32` with constructors, `splat-*`,
+  `simd-add/sub/mul/div/neg/sqrt/abs/min/max/fma`, `simd-lane`, `simd-set-lane`,
+  `simd-reduce-add`, and `simd-dot`. `simd-sqrt` and `simd-fma` are float-only; constant lane
+  indices are checked at compile time and runtime indices are bounds-checked.
 - `lib/Strings.crips` provides text join/split/replace/pad/chars helpers and `StringBuilder`;
   `lib/Parallel.crips` provides task-parallel list reductions/maps; `lib/Allocator.crips` adds
   allocator-aware `BumpList`.
@@ -300,6 +303,6 @@ Additional checks: `bash tests/run_native_tests.sh`, `bash selfhost/build.sh`,
 - Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
 - Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink.
-- `Map`/`Set` use deterministic insertion-order linear associative storage (ordered semantics, not bucketed hash tables yet); `Array<T, N>` remains minimal. SIMD covers the listed 128-bit families and literal `asm` templates do not take operand constraints.
+- `Map`/`Set` use deterministic insertion-order linear associative storage (ordered semantics, not bucketed hash tables yet); `Array<T, N>` remains minimal. SIMD covers the listed 128-bit and 256-bit families and literal `asm` templates do not take operand constraints.
 - Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness).
 - Native backend emits C11 compiled by clang/LLVM. Self-hosting is complete: the crips-written compiler compiles crips and its own source to a fixed point.

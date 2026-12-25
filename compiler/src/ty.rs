@@ -11,6 +11,11 @@ pub fn is_simd_canon(c: &str) -> bool {
             | "Prelude.I32x4"
             | "Prelude.I64x2"
             | "Prelude.U8x16"
+            | "Prelude.F32x8"
+            | "Prelude.F64x4"
+            | "Prelude.I32x8"
+            | "Prelude.I64x4"
+            | "Prelude.U8x32"
             | "Prelude.Vec4f"
             | "Prelude.Vec2d"
             | "Prelude.Vec4i"
@@ -29,6 +34,11 @@ pub fn simd_info(ty: &Ty) -> Option<(&'static str, usize, Ty)> {
         "Prelude.I32x4" | "Prelude.Vec4i" => ("I32x4", 4, Ty::Int(IntWidth::I32)),
         "Prelude.I64x2" => ("I64x2", 2, Ty::Int(IntWidth::I64)),
         "Prelude.U8x16" => ("U8x16", 16, Ty::Int(IntWidth::U8)),
+        "Prelude.F32x8" => ("F32x8", 8, Ty::Float(FloatWidth::F32)),
+        "Prelude.F64x4" => ("F64x4", 4, Ty::Float(FloatWidth::F64)),
+        "Prelude.I32x8" => ("I32x8", 8, Ty::Int(IntWidth::I32)),
+        "Prelude.I64x4" => ("I64x4", 4, Ty::Int(IntWidth::I64)),
+        "Prelude.U8x32" => ("U8x32", 32, Ty::Int(IntWidth::U8)),
         _ => return None,
     })
 }
@@ -496,7 +506,7 @@ pub fn is_transfer(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: 
                 "Rc" | "Weak" | "RefCell" | "Cell" | "RawPtr" => false,
                 "Arc" => args.iter().all(|a| is_transfer(a, blueprints, impls) && is_share(a, blueprints, impls)),
                 "Mutex" | "RwLock" => args.iter().all(|a| is_transfer(a, blueprints, impls)),
-                "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" => true,
+                "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => true,
                 _ => {
                     if impls.iter().any(|i| i.contract == "Transfer" && i.ty == *ty) {
                         return true;
@@ -538,7 +548,7 @@ pub fn is_share(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: &[I
             let short = canon.rsplit('.').next().unwrap_or(canon);
             match short {
                 "Arc" => args.iter().all(|a| is_transfer(a, blueprints, impls) && is_share(a, blueprints, impls)),
-                "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" => true,
+                "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => true,
                 "Rc" | "List" | "Box" | "Map" | "Set" | "Mutex" | "RwLock" | "Cell" | "RefCell" | "RawPtr" => false,
                 _ => {
                     if impls.iter().any(|i| i.contract == "Share" && i.ty == *ty) {

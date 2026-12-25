@@ -4360,13 +4360,19 @@ impl<'a> Codegen<'a> {
                     bp, bp, val, loop_drop
                 )
             }
-            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i" => {
+            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i"
+            | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => {
                 let canon = match name {
                     "F32x4" | "Vec4f" => "F32x4",
                     "F64x2" | "Vec2d" => "F64x2",
                     "I32x4" | "Vec4i" => "I32x4",
                     "I64x2" => "I64x2",
-                    _ => "U8x16",
+                    "U8x16" => "U8x16",
+                    "F32x8" => "F32x8",
+                    "F64x4" => "F64x4",
+                    "I32x8" => "I32x8",
+                    "I64x4" => "I64x4",
+                    _ => "U8x32",
                 };
                 let vty = Ty::Named(format!("Prelude.{}", canon), vec![]);
                 let (_, lanes, scalar) = simd_info(&vty).unwrap();
@@ -4379,13 +4385,19 @@ impl<'a> Codegen<'a> {
                 }
                 format!("(({}){{ {} }})", vct, parts.join(", "))
             }
-            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16" => {
+            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16"
+            | "splat-f32x8" | "splat-f64x4" | "splat-i32x8" | "splat-i64x4" | "splat-u8x32" => {
                 let canon = match name {
                     "splat-f32x4" => "F32x4",
                     "splat-f64x2" => "F64x2",
                     "splat-i32x4" => "I32x4",
                     "splat-i64x2" => "I64x2",
-                    _ => "U8x16",
+                    "splat-u8x16" => "U8x16",
+                    "splat-f32x8" => "F32x8",
+                    "splat-f64x4" => "F64x4",
+                    "splat-i32x8" => "I32x8",
+                    "splat-i64x4" => "I64x4",
+                    _ => "U8x32",
                 };
                 let vty = Ty::Named(format!("Prelude.{}", canon), vec![]);
                 let (_, lanes, scalar) = simd_info(&vty).unwrap();
@@ -4420,7 +4432,7 @@ impl<'a> Codegen<'a> {
                         if let Some(b) = &b { pre.push_str(&format!("{} __b = {}; ", vct, b)); }
                         if let Some(c) = &c { pre.push_str(&format!("{} __c = {}; ", vct, c)); }
                         let op = match name {
-                            "simd-sqrt" => if short == "F32x4" { format!("sqrtf((float)__a[__i])") } else { format!("sqrt((double)__a[__i])") },
+                            "simd-sqrt" => if short.starts_with("F32") { format!("sqrtf((float)__a[__i])") } else { format!("sqrt((double)__a[__i])") },
                             "simd-abs" => if is_float { format!("({})fabs((double)__a[__i])", sct) } else { "(__a[__i] < 0 ? -__a[__i] : __a[__i])".to_string() },
                             "simd-min" => format!("(__a[__i] < __b[__i] ? __a[__i] : __b[__i])"),
                             "simd-max" => format!("(__a[__i] > __b[__i] ? __a[__i] : __b[__i])"),
@@ -5134,6 +5146,11 @@ impl<'a> Codegen<'a> {
         c.push_str("typedef int32_t crips_I32x4 __attribute__((vector_size(16)));\n");
         c.push_str("typedef int64_t crips_I64x2 __attribute__((vector_size(16)));\n");
         c.push_str("typedef uint8_t crips_U8x16 __attribute__((vector_size(16)));\n");
+        c.push_str("typedef float crips_F32x8 __attribute__((vector_size(32)));\n");
+        c.push_str("typedef double crips_F64x4 __attribute__((vector_size(32)));\n");
+        c.push_str("typedef int32_t crips_I32x8 __attribute__((vector_size(32)));\n");
+        c.push_str("typedef int64_t crips_I64x4 __attribute__((vector_size(32)));\n");
+        c.push_str("typedef uint8_t crips_U8x32 __attribute__((vector_size(32)));\n");
         c.push_str("static int crips_argc = 0;\nstatic char** crips_argv = NULL;\n");
         // forward typedefs for named structs
         for key in self.named_order.clone() {

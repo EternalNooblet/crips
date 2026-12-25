@@ -283,7 +283,9 @@ fn is_builtin_name(name: &str) -> bool {
             | "deque-new" | "deque-push-back!" | "deque-push-front!" | "deque-pop-back" | "deque-pop-front"
             | "deque-peek-back" | "deque-peek-front" | "deque-len" | "deque-clear!" | "deque-at" | "deque-is-empty?"
             | "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i"
+            | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32"
             | "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16"
+            | "splat-f32x8" | "splat-f64x4" | "splat-i32x8" | "splat-i64x4" | "splat-u8x32"
             | "simd-add" | "simd-sub" | "simd-mul" | "simd-div" | "simd-neg" | "simd-sqrt"
             | "simd-abs" | "simd-min" | "simd-max" | "simd-fma" | "simd-lane" | "simd-set-lane"
             | "simd-reduce-add" | "simd-dot"
@@ -806,6 +808,11 @@ impl Checker {
                         "I32x4" | "Vec4i" => return Ty::Named("Prelude.I32x4".into(), vec![]),
                         "I64x2" => return Ty::Named("Prelude.I64x2".into(), vec![]),
                         "U8x16" => return Ty::Named("Prelude.U8x16".into(), vec![]),
+                        "F32x8" => return Ty::Named("Prelude.F32x8".into(), vec![]),
+                        "F64x4" => return Ty::Named("Prelude.F64x4".into(), vec![]),
+                        "I32x8" => return Ty::Named("Prelude.I32x8".into(), vec![]),
+                        "I64x4" => return Ty::Named("Prelude.I64x4".into(), vec![]),
+                        "U8x32" => return Ty::Named("Prelude.U8x32".into(), vec![]),
                         _ => {}
                     }
                 }
@@ -3836,44 +3843,70 @@ impl Checker {
                 }
                 Ty::Unit
             }
-            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i" => {
+            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i"
+            | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => {
                 let canon = match name {
                     "F32x4" | "Vec4f" => "F32x4",
                     "F64x2" | "Vec2d" => "F64x2",
                     "I32x4" | "Vec4i" => "I32x4",
                     "I64x2" => "I64x2",
-                    _ => "U8x16",
+                    "U8x16" => "U8x16",
+                    "F32x8" => "F32x8",
+                    "F64x4" => "F64x4",
+                    "I32x8" => "I32x8",
+                    "I64x4" => "I64x4",
+                    _ => "U8x32",
                 };
                 let info_ty = Ty::Named(format!("Prelude.{}", canon), vec![]);
                 let (_, lanes, scalar) = simd_info(&info_ty).unwrap();
                 self.expect_arity(call, name, args, lanes);
-                for (i, t) in resolved.iter().enumerate() {
-                    if !(t.is_numeric() || t == &Ty::Error) { // literals already typed; allow numeric
-                        self.err(args[i].span, format!("{} expects numeric lane arguments", name));
-                    } else if !self.coerce(&args[i], t.clone(), scalar.clone()) && t.is_numeric() {
-                        // allow explicit numeric conversion via cast? require matching type
-                        if matches!(t.deref(), Ty::Int(_) | Ty::Float(_)) {
-                        }
+                for (i, t) in resolved.iter().enumerate().take(lanes) {
+                    if *t == Ty::Error {
+                        continue;
+                    }
+                    if !self.coerce(&args[i], t.clone(), scalar.clone()) {
+                        self.err(
+                            args[i].span,
+                            format!(
+                                "{} lane {} expects {}, found {}",
+                                name,
+                                i + 1,
+                                ty_display(&scalar),
+                                ty_display(t)
+                            ),
+                        );
                     }
                 }
                 info_ty
             }
-            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16" => {
+            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16"
+            | "splat-f32x8" | "splat-f64x4" | "splat-i32x8" | "splat-i64x4" | "splat-u8x32" => {
                 self.expect_arity(call, name, args, 1);
                 let canon = match name {
                     "splat-f32x4" => "F32x4",
                     "splat-f64x2" => "F64x2",
                     "splat-i32x4" => "I32x4",
                     "splat-i64x2" => "I64x2",
-                    _ => "U8x16",
+                    "splat-u8x16" => "U8x16",
+                    "splat-f32x8" => "F32x8",
+                    "splat-f64x4" => "F64x4",
+                    "splat-i32x8" => "I32x8",
+                    "splat-i64x4" => "I64x4",
+                    _ => "U8x32",
                 };
                 let ty = Ty::Named(format!("Prelude.{}", canon), vec![]);
                 let (_, _, scalar) = simd_info(&ty).unwrap();
                 if let Some(t) = resolved.first() {
-                    if !(t.is_numeric() || t == &Ty::Error) {
-                        self.err(args[0].span, format!("{} expects a numeric value", name));
-                    } else {
-                        self.coerce(&args[0], t.clone(), scalar);
+                    if *t != Ty::Error && !self.coerce(&args[0], t.clone(), scalar.clone()) {
+                        self.err(
+                            args[0].span,
+                            format!(
+                                "{} expects {}, found {}",
+                                name,
+                                ty_display(&scalar),
+                                ty_display(t)
+                            ),
+                        );
                     }
                 }
                 ty
@@ -3887,7 +3920,7 @@ impl Checker {
                 }
                 if let Some(right) = resolved.get(1) {
                     if !self.unify(&left, right) {
-                        self.err(args[1].span, format!("{} arguments must have the same vector type", name));
+                        self.err(args[1].span, format!("{} arguments must have the same SIMD vector type", name));
                     }
                 }
                 if name == "simd-dot" {
@@ -3900,13 +3933,17 @@ impl Checker {
             "simd-fma" => {
                 self.expect_arity(call, name, args, 3);
                 let left = resolved.first().cloned().unwrap_or(Ty::Error);
-                if simd_info(&left).is_none() {
+                let info = simd_info(&left);
+                if info.is_none() {
                     self.err(call.span, "simd-fma expects SIMD vector arguments");
                     return Ty::Error;
                 }
+                if !matches!(info.as_ref().unwrap().2, Ty::Float(_)) {
+                    self.err(call.span, "simd-fma requires a floating-point SIMD vector");
+                }
                 for i in 1..args.len().min(3) {
                     if !self.unify(&left, &resolved[i]) {
-                        self.err(args[i].span, "simd-fma arguments must have the same vector type");
+                        self.err(args[i].span, "simd-fma arguments must have the same SIMD vector type");
                     }
                 }
                 self.resolve(&left)
@@ -3916,6 +3953,9 @@ impl Checker {
                 let v = resolved.first().cloned().unwrap_or(Ty::Error);
                 match simd_info(&v) {
                     Some((_, _, scalar)) => {
+                        if name == "simd-sqrt" && !matches!(scalar, Ty::Float(_)) {
+                            self.err(call.span, "simd-sqrt requires a floating-point SIMD vector");
+                        }
                         if name == "simd-reduce-add" {
                             scalar
                         } else {
@@ -3933,7 +3973,10 @@ impl Checker {
                 let v = resolved.first().cloned().unwrap_or(Ty::Error);
                 self.expect_int(args, &resolved, 1, name);
                 match simd_info(&v) {
-                    Some((_, _, scalar)) => scalar,
+                    Some((short, lanes, scalar)) => {
+                        self.check_simd_lane_index(args, name, short, lanes, 1);
+                        scalar
+                    }
                     None => {
                         self.err(call.span, "simd-lane expects a SIMD vector");
                         Ty::Error
@@ -3945,9 +3988,21 @@ impl Checker {
                 let v = resolved.first().cloned().unwrap_or(Ty::Error);
                 self.expect_int(args, &resolved, 1, name);
                 match simd_info(&v) {
-                    Some((_, _, scalar)) => {
-                        if args.len() > 2 && !self.coerce(&args[2], resolved[2].clone(), scalar) {
-                            self.err(args[2].span, "simd-set-lane value does not match lane type");
+                    Some((short, lanes, scalar)) => {
+                        self.check_simd_lane_index(args, name, short, lanes, 1);
+                        if args.len() > 2 && resolved[2] != Ty::Error {
+                            let t = resolved[2].clone();
+                            if !self.coerce(&args[2], t.clone(), scalar.clone()) {
+                                self.err(
+                                    args[2].span,
+                                    format!(
+                                        "simd-set-lane value for {} expects {}, found {}",
+                                        short,
+                                        ty_display(&scalar),
+                                        ty_display(&t)
+                                    ),
+                                );
+                            }
                         }
                         self.resolve(&v)
                     }
@@ -4146,6 +4201,18 @@ impl Checker {
             match inner {
                 Ty::Int(_) | Ty::Var(_) | Ty::Error => {}
                 _ => self.err(args[idx].span, format!("{} expects an integer for argument {}", name, idx + 1)),
+            }
+        }
+    }
+    fn check_simd_lane_index(&mut self, args: &[Expr], name: &str, short: &str, lanes: usize, idx: usize) {
+        if let Some(arg) = args.get(idx) {
+            if let ExprKind::Int(v, _) = &arg.kind {
+                if *v < 0 || *v >= lanes as i128 {
+                    self.err(
+                        arg.span,
+                        format!("{} index {} out of bounds for {} ({} lanes)", name, v, short, lanes),
+                    );
+                }
             }
         }
     }

@@ -27,14 +27,14 @@ compile-fail expectation is not met.
 Current result:
 
 ```
-conformance: 44/44 files ok, 141 tests passed, 0 failed
-compile-fail: 14/14 cases passed
-TOTAL: 155 passed, 0 failed
+conformance: 44/44 files ok, 144 tests passed, 0 failed
+compile-fail: 21/21 cases passed
+TOTAL: 165 passed, 0 failed
 ```
 
 Additional checks: `./tests/run_native_tests.sh` (19 native checks including `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
 
-New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips` (cross-set `RegionHelper`), `GenericCollections.crips`, `ConcurrencyExtended.crips`, `Iterators.crips`, `StringsAllocator.crips`, `ParallelTests.crips`, and `SimdTests.crips`.
+New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips` (cross-set `RegionHelper`), `GenericCollections.crips`, `ConcurrencyExtended.crips`, `Iterators.crips`, `StringsAllocator.crips`, `ParallelTests.crips`, and `SimdTests.crips` (128-bit and 256-bit SIMD constructors, arithmetic, lanes, reductions, and float-only ops).
 
 ## Positive coverage
 
@@ -105,6 +105,13 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `release_copy_conflict` | `implements Release and cannot also be Copy` |
 | `copy_noncopy_field` | `has a non-Copy field` |
 | `unsafe_builtin_requires_block` | `requires an unsafe block` |
+| `simd_wrong_lane_count` | `F32x8 expects 8 argument(s)` |
+| `simd_constructor_lane_type` | `F32x8 lane 8 expects F32, found Int` |
+| `simd_family_mismatch` | `simd-add arguments must have the same SIMD vector type` |
+| `simd_lane_type` | `simd-set-lane value for F32x8 expects F32, found Int` |
+| `simd_lane_out_of_bounds` | `simd-lane index 8 out of bounds for F32x8 (8 lanes)` |
+| `simd_sqrt_int` | `simd-sqrt requires a floating-point SIMD vector` |
+| `simd_fma_int` | `simd-fma requires a floating-point SIMD vector` |
 
 ## Native semantic fixtures (`tests/run_native_tests.sh`)
 
@@ -137,7 +144,7 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 - `lib/Concurrency.crips` wraps runtime mutex/rwlock/atomic/cancellation/channel/TCP plus condition
   variables, barriers, and explicit atomic memory orderings; `lib/SmartPointers.crips` wraps
   Cell/RefCell/Rc/Arc/Arena runtime primitives; compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/
-  `RefCell`/`Arena`/`Map`/`Set`/`Deque` and SIMD types are available directly; `lib/Allocator.crips`
+  `RefCell`/`Arena`/`Map`/`Set`/`Deque` and SIMD types (128-bit and 256-bit families) are available directly; `lib/Allocator.crips`
   adds the `Allocator` contract, `BumpArena`, and allocator-aware `BumpList`; `lib/Async.crips` adds
   async file/TCP/UDP/DNS handles, job slot table statistics, and shrinking slot tables; `lib/Strings.crips`
   adds text builders/helpers and `lib/Parallel.crips` adds parallel iterator reductions.

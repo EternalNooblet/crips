@@ -69,8 +69,8 @@ Tracked v0.2 gaps are implemented; see `docs/HANDOFF.md` for the verified baseli
 - Memory/ownership: `Text`, temporaries, and closure environments are released at territorial/block scope with refcounted closure environments, and hidden region schemes are solved across sets to a fixed point.
 - Tasks: stackful tasks suspend and resume on `await` and async I/O; synchronous blocking calls use a dedicated blocking pool; async slots shrink when released.
 - Unsafe: raw pointers/arithmetic, unchecked arithmetic/casts/indexing, manual allocation, inline literal `asm` templates, and target intrinsics are exposed behind unsafe contexts.
-- Standard library: compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`, ordered `Map`/`Set` (linear insertion-order storage; not yet bucketed hash tables), `Deque`, `Iterator` contract with `for` over custom iterators, `Strings`, `Parallel`, allocator-aware `BumpList`, condition variables/barriers, explicit atomic orderings, and explicit SIMD types/intrinsics (`F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16`).
-- `Array<T, N>` remains a minimal placeholder; SIMD covers the listed 128-bit families; inline `asm` templates do not take operand constraints.
+- Standard library: compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`, ordered `Map`/`Set` (linear insertion-order storage; not yet bucketed hash tables), `Deque`, `Iterator` contract with `for` over custom iterators, `Strings`, `Parallel`, allocator-aware `BumpList`, condition variables/barriers, explicit atomic orderings, and explicit SIMD types/intrinsics (128-bit `F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` and 256-bit `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32`).
+- `Array<T, N>` remains a minimal placeholder; SIMD covers the listed 128-bit and 256-bit families; inline `asm` templates do not take operand constraints.
 
 ## Verification
 
