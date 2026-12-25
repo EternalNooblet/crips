@@ -1,0 +1,22 @@
+(set ConformanceConcurrencyExtended
+  (use Concurrency
+    (atomic-new atomic-load-ordered atomic-store-ordered! atomic-add-ordered!
+     atomic-exchange-ordered! atomic-fence AtomicOrdering
+     cond-new cond-wait-timeout cond-notify barrier-new barrier-wait
+     mutex-new mutex-lock! mutex-unlock!))
+
+  (test "ordered atomics condvars and barriers"
+    (let a (atomic-new 2))
+    (atomic-store-ordered! a 7 (Release))
+    (assert (== (atomic-load-ordered a (Acquire)) 7))
+    (assert (== (atomic-add-ordered! a 3 (AcqRel)) 10))
+    (assert (== (atomic-exchange-ordered! a 4 (SeqCst)) 10))
+    (assert (atomic-fence (SeqCst)))
+    (let cv (cond-new))
+    (let m (mutex-new))
+    (mutex-lock! m)
+    (assert (not (cond-wait-timeout cv m 1)))
+    (mutex-unlock! m)
+    (assert (cond-notify cv))
+    (let b (barrier-new 1))
+    (assert (barrier-wait b))))

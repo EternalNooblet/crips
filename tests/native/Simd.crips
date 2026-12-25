@@ -1,0 +1,21 @@
+(set NativeSimd
+  (export main)
+
+  (cane main () -> ()
+    (let a (F32x4 1.0 2.0 3.0 4.0))
+    (let b (splat-f32x4 2.0))
+    (let ok (and (== (simd-lane (simd-add a b) 0) 3.0)
+                 (and (== (simd-reduce-add a) 10.0)
+                      (and (== (simd-dot a b) 20.0)
+                           (== (simd-lane (simd-set-lane a 1 9.0) 1) 9.0)))))
+    (let i (I32x4 1 -2 3 -4))
+    (let iok (and (== (simd-reduce-add i) -2)
+                  (and (== (simd-lane (simd-abs i) 3) 4)
+                       (== (simd-lane (simd-neg i) 0) -1))))
+    (let z (U8x16 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16))
+    (let d (F64x2 1.5 2.5))
+    (println (format "simd=~a:~a:~a:~a"
+                     ok
+                     iok
+                     (simd-reduce-add z)
+                     (simd-reduce-add (simd-div d (F64x2 2.0 0.5)))))))

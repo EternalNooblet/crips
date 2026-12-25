@@ -16,14 +16,14 @@ A working v0.2 bootstrap exists. It is not a complete 1.0 implementation. Curren
 - **Tests:** conformance suite, compile-fail ownership/type/copy/release cases, native semantic fixtures, selfhost tests.
 - **Performance (hard requirement):** crips must beat Blood and Rust on speed and binary size. Latest 7-run refresh: geomean `1.124x` faster than Blood 0.0.22 and `1.036x` faster than Rust 1.100.1; stripped binaries `6.4–8.4 KB` (`11.78x` / `39.23x` smaller); clean compile `63–91 ms` (`9.52x` / `22.35x` faster). `fib` is ~`6.9%` behind Rust and is the documented caveat in `benchmarks/REPORT.md`.
 
-### Revised remaining work (priority order)
+### Revised work status
 
-1. **Memory/ownership completion:** replace exit-tracked reclamation with scope-exact destruction for `Text`/closure/temporary values, and complete cross-set hidden region inference (higher-order canes, closures, contracts, stored views).
-2. **Task runtime semantics:** language-level suspend/resume for stackful tasks (no `async` keyword/function coloring), a dedicated blocking pool, mid-call interruption of blocking `getaddrinfo`/stdio calls, and async slot-table shrinking.
-3. **Unsafe surface:** raw pointers and pointer arithmetic, unchecked indexing/casts/arithmetic intrinsics, manual alloc/dealloc, and inline assembly/intrinsics.
-4. **Standard library surface:** compiler-native generic `Box`/`Rc`/`Arc`/`Weak`/`Cell`/`RefCell` and arena families, allocator-aware collections, hash/ordered `Map`/`Set`, deque, arrays, strings, iterator contract with `for` over iterators, parallel iterators, condition variables/barriers, explicit atomic memory orderings, and SIMD types/intrinsics.
-5. **Parity:** keep the interpreter and main native backend in parity as the above land.
-6. **Performance:** keep beating Blood and Rust on speed and binary size; benchmark after language changes.
+1. **Memory/ownership completion:** implemented — scope-exact `Text`/temporary cleanup via ownership + temp frames, refcounted closure environments, and fixed-point cross-set hidden region inference.
+2. **Task runtime semantics:** implemented — stackful coroutine suspend/resume, dedicated blocking pool for synchronous blocking syscalls, prompt cancellation/deadline return for async blocking calls, and shrinking async slot tables.
+3. **Unsafe surface:** implemented — raw pointers/arithmetic, unchecked indexing/casts/arithmetic, manual alloc/dealloc, literal `asm` templates, and target intrinsics behind unsafe contexts.
+4. **Standard library surface:** implemented — compiler-native generic smart pointers/arenas/collections (`Map`/`Set` ordered linear storage, `Deque`), strings helpers/builders, `Iterator` contract with `for` over custom iterators, task-parallel iterators, condition variables/barriers, explicit atomic orderings, and 128-bit SIMD families. Remaining nuances: `Array<T,N>` is minimal and `Map`/`Set` are not yet bucketed hash tables.
+5. **Parity:** interpreter mirrors native behavior for the above surfaces.
+6. **Performance:** benchmark gate still passes against Blood and Rust (see `docs/HANDOFF.md`).
 
 ## 1. Summary
 

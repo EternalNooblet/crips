@@ -29,6 +29,15 @@ pub enum Value {
     BuiltinRef(String),
     Any { contract: String, value: Box<Value> },
     Task(Rc<RefCell<Option<Value>>>),
+    Shared(Rc<RefCell<Value>>),
+    Weak(std::rc::Weak<RefCell<Value>>),
+    CellRef(Rc<RefCell<Value>>),
+    RefCellRef(Rc<RefCell<(Value, i32, i32)>>),
+    ArenaRef(Rc<RefCell<Vec<Value>>>),
+    MapRef(Rc<RefCell<(Vec<Value>, Vec<Value>)>>),
+    SetRef(Rc<RefCell<Vec<Value>>>),
+    DequeRef(Rc<RefCell<VecDeque<Value>>>),
+    Simd(String, Vec<Value>),
     Void,
 }
 
@@ -119,12 +128,18 @@ pub struct Interp<'a> {
     cancellations: HashMap<i64, bool>,
     chan_ints: HashMap<i64, VecDeque<i64>>,
     chan_texts: HashMap<i64, VecDeque<String>>,
+    barriers: HashMap<i64, (i64, i64)>,
     async_jobs: HashMap<i64, AsyncJobState>,
     smart_cells: HashMap<i64, i64>,
     smart_refcells: HashMap<i64, (i64, i32, i32)>,
     smart_shared: HashMap<i64, (i64, i64)>,
     smart_shared_weak: HashMap<i64, i64>,
     smart_arenas: HashMap<i64, Vec<i64>>,
+    mem: HashMap<i64, u8>,
+    alloc_sizes: HashMap<i64, usize>,
+    next_addr: i64,
+    addr_cells: HashMap<i64, Cell>,
+    next_cell_addr: i64,
     pub steps: u64,
     pub max_steps: u64,
     pub step_limit: bool,
@@ -220,6 +235,15 @@ pub fn display_value(v: &Value) -> String {
         Value::BuiltinRef(n) => format!("<cane {}>", n),
         Value::Any { value, .. } => display_value(value),
         Value::Task(_) => "<task>".into(),
+        Value::Shared(_) => "<shared>".into(),
+        Value::Weak(_) => "<weak>".into(),
+        Value::CellRef(_) => "<cell>".into(),
+        Value::RefCellRef(_) => "<refcell>".into(),
+        Value::ArenaRef(_) => "<arena>".into(),
+        Value::MapRef(_) => "<map>".into(),
+        Value::SetRef(_) => "<set>".into(),
+        Value::DequeRef(_) => "<deque>".into(),
+        Value::Simd(_, _) => "<simd>".into(),
     }
 }
 
@@ -320,12 +344,18 @@ impl<'a> Interp<'a> {
             cancellations: HashMap::new(),
             chan_ints: HashMap::new(),
             chan_texts: HashMap::new(),
+            barriers: HashMap::new(),
             async_jobs: HashMap::new(),
             smart_cells: HashMap::new(),
             smart_refcells: HashMap::new(),
             smart_shared: HashMap::new(),
             smart_shared_weak: HashMap::new(),
             smart_arenas: HashMap::new(),
+            mem: HashMap::new(),
+            alloc_sizes: HashMap::new(),
+            next_addr: 0x10000,
+            addr_cells: HashMap::new(),
+            next_cell_addr: 0x10000000,
             steps: 0,
             max_steps: u64::MAX,
             step_limit: false,
@@ -398,6 +428,7 @@ impl<'a> Interp<'a> {
     fn ty_is_copy(&self, ty: &Ty) -> bool {
         let t = self.prog.resolve_ty(ty);
         match &t {
+            Ty::Named(c, _) if is_simd_canon(c) => true,
             Ty::Named(c, _) => self.prog.blueprints.get(c).map(|b| b.is_copy).unwrap_or(false),
             _ => t.deref().is_copy(),
         }
@@ -797,7 +828,7 @@ impl<'a> Interp<'a> {
         };
         match name {
             "crips_mutex_new" | "crips_rwlock_new" | "crips_cancel_new"
-            | "crips_chan_int_new" | "crips_chan_text_new" => {
+            | "crips_chan_int_new" | "crips_chan_text_new" | "crips_cond_new" => {
                 let h = self.next_runtime_handle;
                 self.next_runtime_handle += 1;
                 if name == "crips_cancel_new" {
@@ -811,7 +842,63 @@ impl<'a> Interp<'a> {
             }
             "crips_mutex_lock" | "crips_mutex_unlock" | "crips_rwlock_read_lock"
             | "crips_rwlock_read_unlock" | "crips_rwlock_write_lock"
-            | "crips_rwlock_write_unlock" => Ok(Value::Bool(true)),
+            | "crips_rwlock_write_unlock" | "crips_cond_wait"
+            | "crips_cond_notify" | "crips_cond_notify_all" => Ok(Value::Bool(true)),
+            "crips_cond_wait_timeout" => Ok(Value::Bool(false)),
+            "crips_barrier_new" => {
+                let count = int_arg(0)?.max(1);
+                let h = self.next_runtime_handle;
+                self.next_runtime_handle += 1;
+                self.barriers.insert(h, (count, 0));
+                Ok(Value::Int(h))
+            }
+            "crips_barrier_wait" => {
+                let h = int_arg(0)?;
+                let slot = self.barriers.entry(h).or_insert((1, 0));
+                slot.1 += 1;
+                if slot.1 >= slot.0 {
+                    slot.1 = 0;
+                }
+                Ok(Value::Bool(true))
+            }
+            "crips_atomic_load_ex" => {
+                let h = int_arg(0)?;
+                Ok(Value::Int(*self.atomics.get(&h).unwrap_or(&0)))
+            }
+            "crips_atomic_store_ex" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                self.atomics.insert(h, v);
+                Ok(Value::Bool(true))
+            }
+            "crips_atomic_add_ex" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                let slot = self.atomics.entry(h).or_insert(0);
+                *slot += v;
+                Ok(Value::Int(*slot))
+            }
+            "crips_atomic_cas_ex" => {
+                let h = int_arg(0)?;
+                let expected = int_arg(1)?;
+                let desired = int_arg(2)?;
+                let slot = self.atomics.entry(h).or_insert(0);
+                if *slot == expected {
+                    *slot = desired;
+                    Ok(Value::Bool(true))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            }
+            "crips_atomic_exchange_ex" => {
+                let h = int_arg(0)?;
+                let v = int_arg(1)?;
+                let slot = self.atomics.entry(h).or_insert(0);
+                let old = *slot;
+                *slot = v;
+                Ok(Value::Int(old))
+            }
+            "crips_atomic_fence" => Ok(Value::Bool(true)),
             "crips_atomic_new" => {
                 let v = int_arg(0)?;
                 let h = self.next_runtime_handle;
@@ -1052,6 +1139,9 @@ impl<'a> Interp<'a> {
                 } else {
                     Ok(Value::Bool(false))
                 }
+            }
+            "crips_async_table_capacity" | "crips_async_table_used" => {
+                Ok(Value::Int(if self.async_jobs.is_empty() { 0 } else { self.async_jobs.len() as i64 }))
             }
             "crips_cell_new" => {
                 let v = int_arg(0)?;
@@ -1471,7 +1561,7 @@ impl<'a> Interp<'a> {
             Value::CaneRef(canon) => self.call_cane_ref(&canon, argvals, env),
             Value::BuiltinRef(name) => {
                 let vals: Vec<Value> = argvals.into_iter().map(|(v, _)| v).collect();
-                self.apply_builtin(&name, vals, &[])
+                self.apply_builtin(&name, vals, &[], 0)
             }
             other => Err(Trap::Panic(format!("cannot call {}", display_value(&other)))),
         }
@@ -1638,8 +1728,8 @@ impl<'a> Interp<'a> {
                     let mut binds: Vec<(String, Value)> = Vec::new();
                     if self.match_pattern(&arm.pattern, &s, &mut binds) {
                         let child = env.child();
-                        for (n, v) in &binds {
-                            child.declare(n, v.clone());
+                        for (n, v) in binds {
+                            child.declare(&n, v);
                         }
                         if let Some(g) = &arm.guard {
                             let gv = self.eval_expr(g, &child)?;
@@ -1681,11 +1771,44 @@ impl<'a> Interp<'a> {
             },
             ExprKind::For { pattern, iter, body } => {
                 let it = self.eval_expr(iter, env)?;
-                let items: Vec<Value> = match it {
-                    Value::Range(a, b) => (a..b).map(Value::Int).collect(),
+                let items: Vec<Value> = match &it {
+                    Value::Range(a, b) => (*a..*b).map(Value::Int).collect(),
                     Value::List(l) => l.borrow().clone(),
-                    other => return Err(Trap::Panic(format!("for over non-iterable {}", display_value(&other)))),
+                    _ => Vec::new(),
                 };
+                let is_builtin_iter = matches!(it, Value::Range(_, _) | Value::List(_));
+                if !is_builtin_iter {
+                    if self.prog.call_impls.get(&e.id).is_none() {
+                        return Err(Trap::Panic(format!("for over non-iterable {}", display_value(&it))));
+                    }
+                    let cell = Rc::new(RefCell::new(it));
+                    loop {
+                        let cur = cell.borrow().clone();
+                        let res = self.call_impl_method("Iterator", "next", vec![(cur, Some(cell.clone()))], false)?;
+                        let item = match res {
+                            Value::Choice { canon, case, fields, .. } if canon == "Prelude.Maybe" && case == "Some" => {
+                                fields.first().map(|(_, v)| v.clone()).unwrap_or(Value::Unit)
+                            }
+                            Value::Choice { canon, case, .. } if canon == "Prelude.Maybe" && case == "None" => break,
+                            other => return Err(Trap::Panic(format!("iterator next returned {}", display_value(&other)))),
+                        };
+                        let child = env.child();
+                        let mut binds = Vec::new();
+                        if !self.match_pattern(pattern, &item, &mut binds) {
+                            return Err(Trap::Panic("for pattern did not match".into()));
+                        }
+                        for (n, v) in binds {
+                            child.declare(&n, v);
+                        }
+                        match self.eval_body(body, &child) {
+                            Ok(_) => {}
+                            Err(Trap::Break(_)) => break,
+                            Err(Trap::Continue) => continue,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    return Ok(Value::Unit);
+                }
                 for item in items {
                     let child = env.child();
                     let mut binds = Vec::new();
@@ -1798,10 +1921,77 @@ impl<'a> Interp<'a> {
         }
     }
 
+    fn eval_count_var(&self, name: &str, args: &[Expr], env: &Env) -> Option<Value> {
+        if !matches!(
+            name,
+            "rc-strong-count" | "arc-strong-count" | "rc-weak-count" | "arc-weak-count"
+                | "weak-strong-count" | "weak-weak-count"
+        ) {
+            return None;
+        }
+        let a = args.first()?;
+        let vname = match &a.kind {
+            ExprKind::Var(n) => n,
+            _ => return None,
+        };
+        let cell = env.lookup(vname)?;
+        let b = cell.borrow();
+        let strong = name.ends_with("strong-count");
+        let n = match &*b {
+            Value::Shared(rc) => if strong { Rc::strong_count(rc) } else { Rc::weak_count(rc) },
+            Value::Weak(w) => if strong { w.strong_count() } else { w.weak_count() },
+            _ => 0,
+        };
+        Some(Value::Int(n as i64))
+    }
+
     fn eval_call(&mut self, call: &Expr, callee: &Expr, args: &[Expr], env: &Env) -> R<Value> {
         // Resolutions stored on the callee node id (Var) or call id (contract calls).
         let callee_res = self.prog.resolved.get(&callee.id).cloned();
         let call_res = self.prog.resolved.get(&call.id).cloned();
+        let early_builtin = match &callee_res {
+            Some(Resolve::Builtin(n)) => Some(n.clone()),
+            _ => match &call_res {
+                Some(Resolve::Builtin(n)) => Some(n.clone()),
+                _ => None,
+            },
+        };
+        if let Some(n) = early_builtin.as_deref() {
+            if let Some(v) = self.eval_count_var(n, args, env) {
+                return Ok(v);
+            }
+        }
+        if early_builtin.as_deref() == Some("ptr-addr") {
+            if let Some(a) = args.first() {
+                match &a.kind {
+                    ExprKind::Var(name) => {
+                        if let Some(cell) = env.lookup(name) {
+                            let addr = self.next_cell_addr;
+                            self.next_cell_addr += 16;
+                            self.addr_cells.insert(addr, cell);
+                            return Ok(Value::Int(addr));
+                        }
+                        return Err(Trap::Panic(format!("ptr-addr: unbound '{}'", name)));
+                    }
+                    ExprKind::Get { object, field } => {
+                        let base = self.eval_expr(object, env)?;
+                        if let Value::Record { fields, .. } = base {
+                            let fs = fields.borrow();
+                            if let Some((_, v)) = fs.iter().find(|(n, _)| n == field) {
+                                let addr = self.next_cell_addr;
+                                self.next_cell_addr += 16;
+                                let cell = Rc::new(RefCell::new(deep_clone(v)));
+                                self.addr_cells.insert(addr, cell);
+                                return Ok(Value::Int(addr));
+                            }
+                        }
+                        return Err(Trap::Panic("ptr-addr: field not found".into()));
+                    }
+                    _ => return Err(Trap::Panic("ptr-addr requires a variable or field place".into())),
+                }
+            }
+            return Err(Trap::Panic("ptr-addr expects 1 argument".into()));
+        }
         if let Some(Resolve::Builtin(name)) = &callee_res {
             // short-circuit boolean operators
             if name == "and" || name == "or" {
@@ -1842,7 +2032,7 @@ impl<'a> Interp<'a> {
             for a in args {
                 vals.push(self.eval_expr(a, env)?);
             }
-            return self.apply_builtin(name, vals, args);
+            return self.apply_builtin(name, vals, args, call.id);
         }
         if let Some(Resolve::Builtin(name)) = &call_res {
             match name.as_str() {
@@ -1872,7 +2062,7 @@ impl<'a> Interp<'a> {
             for a in args {
                 vals.push(self.eval_expr(a, env)?);
             }
-            return self.apply_builtin(name, vals, args);
+            return self.apply_builtin(name, vals, args, call.id);
         }
         if let Some(res) = call_res.clone() {
             match res {
@@ -2107,9 +2297,342 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn apply_builtin(&mut self, name: &str, vals: Vec<Value>, _args: &[Expr]) -> R<Value> {
-        let call_id = 0;
+    fn mem_read_bytes(&self, addr: i64, n: usize) -> Vec<u8> {
+        (0..n).map(|i| *self.mem.get(&(addr + i as i64)).unwrap_or(&0)).collect()
+    }
+
+    fn mem_write_bytes(&mut self, addr: i64, bytes: &[u8]) {
+        for (i, b) in bytes.iter().enumerate() {
+            self.mem.insert(addr + i as i64, *b);
+        }
+    }
+
+    fn scalar_size(&self, ty: &Ty) -> usize {
+        let t = self.prog.resolve_ty(ty);
+        match t.deref() {
+            Ty::Bool => 1,
+            Ty::Char => 4,
+            Ty::Int(w) => (w.bits() / 8) as usize,
+            Ty::Float(FloatWidth::F32) => 4,
+            Ty::Float(FloatWidth::F64) => 8,
+            Ty::Named(c, _) if c == "Prelude.RawPtr" => 8,
+            Ty::Unit => 0,
+            _ => 8,
+        }
+    }
+
+    fn scalar_bytes(&self, ty: &Ty, v: &Value) -> R<Vec<u8>> {
+        let t = self.prog.resolve_ty(ty);
+        let t = t.deref();
+        match t {
+            Ty::Bool => match v {
+                Value::Bool(b) => Ok(vec![if *b { 1 } else { 0 }]),
+                _ => Err(Trap::Panic("pointer write type mismatch (Bool)".into())),
+            },
+            Ty::Char => match v {
+                Value::Char(c) => Ok((*c as u32).to_le_bytes().to_vec()),
+                _ => Err(Trap::Panic("pointer write type mismatch (Char)".into())),
+            },
+            Ty::Int(w) => {
+                let bits = w.bits() as usize;
+                let n = bits / 8;
+                let raw = match v {
+                    Value::Int(i) => *i as u64,
+                    Value::Bool(b) => if *b { 1 } else { 0 },
+                    Value::Char(c) => *c as u64,
+                    _ => return Err(Trap::Panic("pointer write expects an integer".into())),
+                };
+                let bytes = raw.to_le_bytes();
+                Ok(bytes[..n].to_vec())
+            }
+            Ty::Float(FloatWidth::F32) => match v {
+                Value::Float(f) => Ok((*f as f32).to_bits().to_le_bytes().to_vec()),
+                Value::Int(i) => Ok((*i as f32).to_bits().to_le_bytes().to_vec()),
+                _ => Err(Trap::Panic("pointer write expects a float".into())),
+            },
+            Ty::Float(FloatWidth::F64) => match v {
+                Value::Float(f) => Ok(f.to_bits().to_le_bytes().to_vec()),
+                Value::Int(i) => Ok((*i as f64).to_bits().to_le_bytes().to_vec()),
+                _ => Err(Trap::Panic("pointer write expects a float".into())),
+            },
+            Ty::Named(c, _) if c == "Prelude.RawPtr" => match v {
+                Value::Int(i) => Ok((*i as u64).to_le_bytes().to_vec()),
+                _ => Err(Trap::Panic("pointer write expects a RawPtr".into())),
+            },
+            Ty::Unit => Ok(Vec::new()),
+            other => Err(Trap::Panic(format!("pointer access to type {} is not supported in the interpreter", ty_display(other)))),
+        }
+    }
+
+    fn scalar_from_bytes(&self, ty: &Ty, bytes: &[u8]) -> R<Value> {
+        let t = self.prog.resolve_ty(ty);
+        let t = t.deref();
+        match t {
+            Ty::Bool => Ok(Value::Bool(bytes.first().copied().unwrap_or(0) != 0)),
+            Ty::Char => {
+                let mut b = [0u8; 4];
+                for i in 0..4.min(bytes.len()) { b[i] = bytes[i]; }
+                Ok(Value::Char(char::from_u32(u32::from_le_bytes(b)).unwrap_or('\0')))
+            }
+            Ty::Int(w) => {
+                let n = (w.bits() / 8) as usize;
+                let mut b = [0u8; 8];
+                for i in 0..n.min(bytes.len()) { b[i] = bytes[i]; }
+                let raw = u64::from_le_bytes(b);
+                let val = if w.signed() && n < 8 {
+                    let shift = 64 - n * 8;
+                    ((raw << shift) as i64) >> shift
+                } else {
+                    raw as i64
+                };
+                Ok(Value::Int(val))
+            }
+            Ty::Float(FloatWidth::F32) => {
+                let mut b = [0u8; 4];
+                for i in 0..4.min(bytes.len()) { b[i] = bytes[i]; }
+                Ok(Value::Float(f32::from_bits(u32::from_le_bytes(b)) as f64))
+            }
+            Ty::Float(FloatWidth::F64) => {
+                let mut b = [0u8; 8];
+                for i in 0..8.min(bytes.len()) { b[i] = bytes[i]; }
+                Ok(Value::Float(f64::from_bits(u64::from_le_bytes(b))))
+            }
+            Ty::Named(c, _) if c == "Prelude.RawPtr" => Ok(Value::Int(u64::from_le_bytes({
+                let mut b = [0u8; 8];
+                for i in 0..8.min(bytes.len()) { b[i] = bytes[i]; }
+                b
+            }) as i64)),
+            Ty::Unit => Ok(Value::Unit),
+            other => Err(Trap::Panic(format!("pointer read of type {} is not supported in the interpreter", ty_display(other)))),
+        }
+    }
+
+    fn apply_builtin(&mut self, name: &str, vals: Vec<Value>, args: &[Expr], call_id: u32) -> R<Value> {
         match name {
+            "ptr-null" => Ok(Value::Int(0)),
+            "ptr-from-int" | "ptr-to-int" | "ptr-cast" => {
+                Ok(Value::Int(self.as_int(vals.first().unwrap_or(&Value::Int(0)), name)? as i64))
+            }
+            "ptr-add" | "ptr-offset" | "ptr-sub" => {
+                let base = self.as_int(&vals[0], name)? as i64;
+                let off = self.as_int(&vals[1], name)? as i64;
+                let r = if name == "ptr-sub" { base.wrapping_sub(off) } else { base.wrapping_add(off) };
+                Ok(Value::Int(r))
+            }
+            "ptr-diff" => {
+                let a = self.as_int(&vals[0], "ptr-diff")? as i64;
+                let b = self.as_int(&vals[1], "ptr-diff")? as i64;
+                Ok(Value::Int(a.wrapping_sub(b)))
+            }
+            "ptr-eq?" => {
+                let a = self.as_int(&vals[0], "ptr-eq?")? as i64;
+                let b = self.as_int(&vals[1], "ptr-eq?")? as i64;
+                Ok(Value::Bool(a == b))
+            }
+            "ptr-read" => {
+                let addr = self.as_int(&vals[0], "ptr-read")? as i64;
+                let ty = self.prog.expr_type(call_id);
+                let ty = self.prog.resolve_ty(&ty);
+                let n = self.scalar_size(&ty);
+                if let Some(cell) = self.addr_cells.get(&addr).cloned() {
+                    let cur = cell.borrow().clone();
+                    let bytes = self.scalar_bytes(&ty, &cur)?;
+                    return self.scalar_from_bytes(&ty, &bytes);
+                }
+                let bytes = self.mem_read_bytes(addr, n);
+                self.scalar_from_bytes(&ty, &bytes)
+            }
+            "ptr-write!" => {
+                let addr = self.as_int(&vals[0], "ptr-write!")? as i64;
+                let pty = args.first().map(|a| self.prog.expr_type(a.id)).unwrap_or(Ty::Error);
+                let inner = crate::check::raw_ptr_inner(&pty).unwrap_or(Ty::Error);
+                let bytes = self.scalar_bytes(&inner, &vals[1])?;
+                if let Some(cell) = self.addr_cells.get(&addr).cloned() {
+                    let v = self.scalar_from_bytes(&inner, &bytes)?;
+                    *cell.borrow_mut() = v;
+                    return Ok(Value::Unit);
+                }
+                self.mem_write_bytes(addr, &bytes);
+                Ok(Value::Unit)
+            }
+            "ptr-copy!" => {
+                let dst = self.as_int(&vals[0], "ptr-copy!")? as i64;
+                let src = self.as_int(&vals[1], "ptr-copy!")? as i64;
+                let n = self.as_int(&vals[2], "ptr-copy!")?.max(0) as usize;
+                let bytes = self.mem_read_bytes(src, n);
+                self.mem_write_bytes(dst, &bytes);
+                Ok(Value::Unit)
+            }
+            "alloc" => {
+                let n = self.as_int(&vals[0], name)?.max(0) as usize;
+                let addr = self.next_addr;
+                self.next_addr = (addr + n as i64 + 15) & !15;
+                self.alloc_sizes.insert(addr, n);
+                for i in 0..n { self.mem.insert(addr + i as i64, 0); }
+                Ok(Value::Int(addr))
+            }
+            "dealloc" => {
+                let addr = self.as_int(&vals[0], name)? as i64;
+                if let Some(n) = self.alloc_sizes.remove(&addr) {
+                    for i in 0..n { self.mem.remove(&(addr + i as i64)); }
+                }
+                Ok(Value::Unit)
+            }
+            "realloc" => {
+                let addr = self.as_int(&vals[0], name)? as i64;
+                let n = self.as_int(&vals[1], name)?.max(0) as usize;
+                let old = self.alloc_sizes.remove(&addr).unwrap_or(0);
+                let bytes = self.mem_read_bytes(addr, old.min(n));
+                for i in 0..old { self.mem.remove(&(addr + i as i64)); }
+                let new_addr = self.next_addr;
+                self.next_addr = (new_addr + n as i64 + 15) & !15;
+                self.alloc_sizes.insert(new_addr, n);
+                for i in 0..n { self.mem.insert(new_addr + i as i64, 0); }
+                self.mem_write_bytes(new_addr, &bytes);
+                Ok(Value::Int(new_addr))
+            }
+            "unchecked-add" | "unchecked-sub" | "unchecked-mul" | "unchecked-div" | "unchecked-rem" => {
+                if vals.iter().any(|v| matches!(v, Value::Float(_))) {
+                    let a = self.as_float(&vals[0], name)?;
+                    let b = self.as_float(&vals[1], name)?;
+                    let r = match name {
+                        "unchecked-add" => a + b,
+                        "unchecked-sub" => a - b,
+                        "unchecked-mul" => a * b,
+                        "unchecked-div" => a / b,
+                        _ => a % b,
+                    };
+                    return Ok(Value::Float(r));
+                }
+                let a = self.as_int(&vals[0], name)?;
+                let b = self.as_int(&vals[1], name)?;
+                let r = match name {
+                    "unchecked-add" => a.wrapping_add(b),
+                    "unchecked-sub" => a.wrapping_sub(b),
+                    "unchecked-mul" => a.wrapping_mul(b),
+                    "unchecked-div" => if b == 0 { 0 } else { a.wrapping_div(b) },
+                    _ => if b == 0 { 0 } else { a.wrapping_rem(b) },
+                };
+                Ok(Value::Int(r as i64))
+            }
+            "unchecked-neg" => match vals.first() {
+                Some(Value::Float(f)) => Ok(Value::Float(-f)),
+                _ => Ok(Value::Int(-self.as_int(&vals[0], "unchecked-neg")? as i64)),
+            },
+            "unchecked-at" => {
+                let idx = self.as_int(&vals[1], "unchecked-at")? as i64;
+                match &vals[0] {
+                    Value::List(l) => {
+                        let xs = l.borrow();
+                        if idx < 0 || idx as usize >= xs.len() {
+                            return Ok(Value::Unit);
+                        }
+                        Ok(deep_clone(&xs[idx as usize]))
+                    }
+                    Value::Bytes(b) => {
+                        let bs = b.borrow();
+                        if idx < 0 || idx as usize >= bs.len() { return Ok(Value::Int(0)); }
+                        Ok(Value::Int(bs[idx as usize] as i64))
+                    }
+                    Value::Text(s) => {
+                        let ch = s.chars().nth(idx.max(0) as usize).unwrap_or('\0');
+                        Ok(Value::Char(ch))
+                    }
+                    other => Err(Trap::Panic(format!("unchecked-at on {}", display_value(other)))),
+                }
+            }
+            "unchecked-set-at!" => {
+                let idx = self.as_int(&vals[1], "unchecked-set-at!")? as i64;
+                match &vals[0] {
+                    Value::List(l) => {
+                        let mut xs = l.borrow_mut();
+                        if idx >= 0 && (idx as usize) < xs.len() {
+                            xs[idx as usize] = vals[2].clone();
+                        }
+                        Ok(Value::Unit)
+                    }
+                    Value::Bytes(b) => {
+                        let mut bs = b.borrow_mut();
+                        if idx >= 0 && (idx as usize) < bs.len() {
+                            let byte = self.as_int(&vals[2], "unchecked-set-at!")?;
+                            bs[idx as usize] = (byte & 0xff) as u8;
+                        }
+                        Ok(Value::Unit)
+                    }
+                    other => Err(Trap::Panic(format!("unchecked-set-at! on {}", display_value(other)))),
+                }
+            }
+            "unchecked-i8" | "unchecked-i16" | "unchecked-i32" | "unchecked-i64" | "unchecked-u8"
+            | "unchecked-u16" | "unchecked-u32" | "unchecked-u64" | "unchecked-isize" | "unchecked-usize"
+            | "unchecked-f32" | "unchecked-f64" | "unchecked-char" | "unchecked-bool" => {
+                let v = vals.first().cloned().unwrap_or(Value::Unit);
+                match name {
+                    "unchecked-f32" | "unchecked-f64" => match v {
+                        Value::Float(f) => Ok(Value::Float(f)),
+                        Value::Int(i) => Ok(Value::Float(i as f64)),
+                        Value::Char(c) => Ok(Value::Float(c as u32 as f64)),
+                        Value::Bool(b) => Ok(Value::Float(if b { 1.0 } else { 0.0 })),
+                        _ => Err(Trap::Panic(format!("{} expects a scalar", name))),
+                    },
+                    "unchecked-bool" => match v {
+                        Value::Bool(b) => Ok(Value::Bool(b)),
+                        Value::Int(i) => Ok(Value::Bool(i != 0)),
+                        Value::Float(f) => Ok(Value::Bool(f != 0.0)),
+                        Value::Char(c) => Ok(Value::Bool(c != '\0')),
+                        _ => Ok(Value::Bool(true)),
+                    },
+                    "unchecked-char" => match v {
+                        Value::Char(c) => Ok(Value::Char(c)),
+                        Value::Int(i) => Ok(Value::Char(char::from_u32((i as u64 & 0x10ffff) as u32).unwrap_or('\0'))),
+                        _ => Err(Trap::Panic(format!("{} expects a scalar", name))),
+                    },
+                    _ => {
+                        let raw: i128 = match v {
+                            Value::Int(i) => i as i128,
+                            Value::Float(f) => f as i128,
+                            Value::Char(c) => c as u32 as i128,
+                            Value::Bool(b) => if b { 1 } else { 0 },
+                            _ => 0,
+                        };
+                        let bits = match name {
+                            "unchecked-i8" | "unchecked-u8" => 8,
+                            "unchecked-i16" | "unchecked-u16" => 16,
+                            "unchecked-i32" | "unchecked-u32" => 32,
+                            _ => 64,
+                        };
+                        let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                        let mut val = (raw as i64 as u64) & mask;
+                        let signed = matches!(name, "unchecked-i8" | "unchecked-i16" | "unchecked-i32" | "unchecked-i64" | "unchecked-isize");
+                        if signed && bits < 64 {
+                            let sign = 1u64 << (bits - 1);
+                            if val & sign != 0 {
+                                val |= !mask;
+                            }
+                        }
+                        Ok(Value::Int(val as i64))
+                    }
+                }
+            }
+            "asm" => {
+                let t = vals.first().map(display_value).unwrap_or_default();
+                let t = t.trim();
+                if t.is_empty() || t == "nop" || t.split(|c: char| c == ';' || c.is_whitespace()).all(|x| x.is_empty() || x == "nop") {
+                    Ok(Value::Unit)
+                } else {
+                    Err(Trap::Panic("inline assembly is native-only".into()))
+                }
+            }
+            "popcount" | "clz" | "ctz" | "byte-swap" => {
+                let x = self.as_int(&vals[0], name)? as u64;
+                let r = match name {
+                    "popcount" => x.count_ones() as u64,
+                    "clz" => x.leading_zeros() as u64,
+                    "ctz" => x.trailing_zeros() as u64,
+                    _ => x.swap_bytes(),
+                };
+                Ok(Value::Int(r as i64))
+            }
+            "fence" => Ok(Value::Unit),
             "+" | "-" | "*" | "/" | "%" => {
                 if vals.is_empty() {
                     return Err(Trap::Panic("arithmetic needs operands".into()));
@@ -2583,6 +3106,588 @@ impl<'a> Interp<'a> {
                 }
                 Ok(p)
             }
+            "rc-new" | "arc-new" | "Rc" | "Arc" => {
+                let v = vals.first().cloned().unwrap_or(Value::Unit);
+                Ok(Value::Shared(Rc::new(RefCell::new(deep_clone(&v)))))
+            }
+            "rc-clone" | "arc-clone" => match vals.first() {
+                Some(Value::Shared(rc)) => Ok(Value::Shared(rc.clone())),
+                other => Err(Trap::Panic(format!("shared clone expects a shared pointer, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "rc-get" | "arc-get" => match vals.first() {
+                Some(Value::Shared(rc)) => Ok(deep_clone(&rc.borrow())),
+                other => Err(Trap::Panic(format!("shared get expects a shared pointer, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "rc-downgrade" | "arc-downgrade" => match vals.first() {
+                Some(Value::Shared(rc)) => Ok(Value::Weak(Rc::downgrade(rc))),
+                other => Err(Trap::Panic(format!("downgrade expects a shared pointer, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "rc-upgrade" | "arc-upgrade" => match vals.first() {
+                Some(Value::Weak(w)) => match w.upgrade() {
+                    Some(rc) => Ok(Value::Choice {
+                        canon: "Prelude.Maybe".into(),
+                        case: "Some".into(),
+                        tag: 0,
+                        fields: Rc::new(vec![("value".into(), Value::Shared(rc))]),
+                    }),
+                    None => Ok(Value::Choice {
+                        canon: "Prelude.Maybe".into(),
+                        case: "None".into(),
+                        tag: 1,
+                        fields: Rc::new(vec![]),
+                    }),
+                },
+                other => Err(Trap::Panic(format!("upgrade expects a Weak, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "rc-strong-count" | "arc-strong-count" | "rc-weak-count" | "arc-weak-count" => match vals.first() {
+                Some(Value::Shared(rc)) => Ok(Value::Int(if name.ends_with("strong-count") {
+                    Rc::strong_count(rc) as i64
+                } else {
+                    Rc::weak_count(rc) as i64
+                })),
+                Some(Value::Weak(w)) => Ok(Value::Int(if name.ends_with("strong-count") {
+                    w.strong_count() as i64
+                } else {
+                    w.weak_count() as i64
+                })),
+                _ => Ok(Value::Int(0)),
+            },
+            "weak-strong-count" | "weak-weak-count" => match vals.first() {
+                Some(Value::Weak(w)) => Ok(Value::Int(if name.ends_with("strong-count") {
+                    w.strong_count() as i64
+                } else {
+                    w.weak_count() as i64
+                })),
+                Some(Value::Shared(rc)) => Ok(Value::Int(if name.ends_with("strong-count") {
+                    Rc::strong_count(rc) as i64
+                } else {
+                    Rc::weak_count(rc) as i64
+                })),
+                _ => Ok(Value::Int(0)),
+            },
+            "cell-new" | "Cell" => {
+                let v = vals.first().cloned().unwrap_or(Value::Unit);
+                Ok(Value::CellRef(Rc::new(RefCell::new(deep_clone(&v)))))
+            }
+            "cell-get" => match vals.first() {
+                Some(Value::CellRef(c)) => Ok(deep_clone(&c.borrow())),
+                other => Err(Trap::Panic(format!("cell-get expects a Cell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "cell-set!" => match vals.first() {
+                Some(Value::CellRef(c)) => {
+                    let v = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    *c.borrow_mut() = deep_clone(&v);
+                    Ok(Value::Unit)
+                }
+                other => Err(Trap::Panic(format!("cell-set! expects a Cell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "refcell-new" | "RefCell" => {
+                let v = vals.first().cloned().unwrap_or(Value::Unit);
+                Ok(Value::RefCellRef(Rc::new(RefCell::new((deep_clone(&v), 0, 0)))))
+            }
+            "refcell-get" => match vals.first() {
+                Some(Value::RefCellRef(c)) => {
+                    let b = c.borrow();
+                    if b.2 != 0 {
+                        return Err(Trap::Panic("RefCell value is mutably borrowed".into()));
+                    }
+                    Ok(deep_clone(&b.0))
+                }
+                other => Err(Trap::Panic(format!("refcell-get expects a RefCell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "refcell-set!" => match vals.first() {
+                Some(Value::RefCellRef(c)) => {
+                    let mut b = c.borrow_mut();
+                    if b.1 != 0 || b.2 != 0 {
+                        return Err(Trap::Panic("RefCell is borrowed".into()));
+                    }
+                    let v = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    b.0 = deep_clone(&v);
+                    Ok(Value::Unit)
+                }
+                other => Err(Trap::Panic(format!("refcell-set! expects a RefCell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "refcell-borrow-read!" => match vals.first() {
+                Some(Value::RefCellRef(c)) => {
+                    let mut b = c.borrow_mut();
+                    if b.2 != 0 {
+                        return Err(Trap::Panic("RefCell already mutably borrowed".into()));
+                    }
+                    b.1 += 1;
+                    Ok(Value::Bool(true))
+                }
+                other => Err(Trap::Panic(format!("refcell borrow expects a RefCell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "refcell-borrow-write!" => match vals.first() {
+                Some(Value::RefCellRef(c)) => {
+                    let mut b = c.borrow_mut();
+                    if b.2 != 0 || b.1 != 0 {
+                        return Err(Trap::Panic("RefCell already borrowed".into()));
+                    }
+                    b.2 = 1;
+                    Ok(Value::Bool(true))
+                }
+                other => Err(Trap::Panic(format!("refcell borrow expects a RefCell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "refcell-release-read!" => match vals.first() {
+                Some(Value::RefCellRef(c)) => {
+                    let mut b = c.borrow_mut();
+                    if b.1 <= 0 {
+                        Ok(Value::Bool(false))
+                    } else {
+                        b.1 -= 1;
+                        Ok(Value::Bool(true))
+                    }
+                }
+                other => Err(Trap::Panic(format!("refcell release expects a RefCell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "refcell-release-write!" => match vals.first() {
+                Some(Value::RefCellRef(c)) => {
+                    let mut b = c.borrow_mut();
+                    if b.2 == 0 {
+                        Ok(Value::Bool(false))
+                    } else {
+                        b.2 = 0;
+                        Ok(Value::Bool(true))
+                    }
+                }
+                other => Err(Trap::Panic(format!("refcell release expects a RefCell, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "arena-new" | "Arena" => Ok(Value::ArenaRef(Rc::new(RefCell::new(Vec::new())))),
+            "arena-push!" => match vals.first() {
+                Some(Value::ArenaRef(a)) => {
+                    let v = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let mut items = a.borrow_mut();
+                    let idx = items.len() as i64;
+                    items.push(deep_clone(&v));
+                    Ok(Value::Int(idx))
+                }
+                other => Err(Trap::Panic(format!("arena-push! expects an Arena, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "arena-get" => match vals.first() {
+                Some(Value::ArenaRef(a)) => {
+                    let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), "arena-get")? as i64;
+                    let items = a.borrow();
+                    if i < 0 || i as usize >= items.len() {
+                        return Err(Trap::Panic("arena index out of bounds".into()));
+                    }
+                    Ok(deep_clone(&items[i as usize]))
+                }
+                other => Err(Trap::Panic(format!("arena-get expects an Arena, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "arena-set!" => match vals.first() {
+                Some(Value::ArenaRef(a)) => {
+                    let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), "arena-set!")? as i64;
+                    let mut items = a.borrow_mut();
+                    if i < 0 || i as usize >= items.len() {
+                        Ok(Value::Bool(false))
+                    } else {
+                        let v = vals.get(2).cloned().unwrap_or(Value::Unit);
+                        items[i as usize] = deep_clone(&v);
+                        Ok(Value::Bool(true))
+                    }
+                }
+                other => Err(Trap::Panic(format!("arena-set! expects an Arena, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "arena-len" => match vals.first() {
+                Some(Value::ArenaRef(a)) => Ok(Value::Int(a.borrow().len() as i64)),
+                other => Err(Trap::Panic(format!("arena-len expects an Arena, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "arena-clear!" => match vals.first() {
+                Some(Value::ArenaRef(a)) => {
+                    a.borrow_mut().clear();
+                    Ok(Value::Unit)
+                }
+                other => Err(Trap::Panic(format!("arena-clear! expects an Arena, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i" => {
+                let canon = match name {
+                    "F32x4" | "Vec4f" => "F32x4",
+                    "F64x2" | "Vec2d" => "F64x2",
+                    "I32x4" | "Vec4i" => "I32x4",
+                    "I64x2" => "I64x2",
+                    _ => "U8x16",
+                };
+                let float_lanes = canon.starts_with('F');
+                let mut lanes = Vec::new();
+                for v in vals.iter() {
+                    if float_lanes {
+                        lanes.push(Value::Float(self.as_float(v, name)?));
+                    } else {
+                        lanes.push(Value::Int(self.as_int(v, name)? as i64));
+                    }
+                }
+                Ok(Value::Simd(canon.into(), lanes))
+            }
+            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16" => {
+                let (canon, count) = match name {
+                    "splat-f32x4" => ("F32x4", 4),
+                    "splat-f64x2" => ("F64x2", 2),
+                    "splat-i32x4" => ("I32x4", 4),
+                    "splat-i64x2" => ("I64x2", 2),
+                    _ => ("U8x16", 16),
+                };
+                let v = vals.first().cloned().unwrap_or(Value::Int(0));
+                let lane = if canon.starts_with('F') { Value::Float(self.as_float(&v, name)?) } else { Value::Int(self.as_int(&v, name)? as i64) };
+                Ok(Value::Simd(canon.into(), vec![lane; count]))
+            }
+            "simd-add" | "simd-sub" | "simd-mul" | "simd-div" | "simd-min" | "simd-max" | "simd-dot" => {
+                let (kind, a, b) = match (vals.first(), vals.get(1)) {
+                    (Some(Value::Simd(k, a)), Some(Value::Simd(_, b))) => (k.clone(), a.clone(), b.clone()),
+                    _ => return Err(Trap::Panic(format!("{} expects SIMD vectors", name))),
+                };
+                let float_lanes = kind.starts_with('F');
+                let mut out = Vec::new();
+                for (x, y) in a.iter().zip(b.iter()) {
+                    if float_lanes {
+                        let xf = self.as_float(x, name)?;
+                        let yf = self.as_float(y, name)?;
+                        let r = match name {
+                            "simd-add" => xf + yf,
+                            "simd-dot" => xf * yf,
+                            "simd-sub" => xf - yf,
+                            "simd-mul" => xf * yf,
+                            "simd-div" => {
+                                if yf == 0.0 { return Err(Trap::Panic("SIMD division by zero".into())); }
+                                xf / yf
+                            }
+                            "simd-min" => xf.min(yf),
+                            _ => xf.max(yf),
+                        };
+                        out.push(Value::Float(r));
+                    } else {
+                        let xi = self.as_int(x, name)?;
+                        let yi = self.as_int(y, name)?;
+                        let r = match name {
+                            "simd-add" => xi.wrapping_add(yi),
+                            "simd-dot" => xi.wrapping_mul(yi),
+                            "simd-sub" => xi.wrapping_sub(yi),
+                            "simd-mul" => xi.wrapping_mul(yi),
+                            "simd-div" => {
+                                if yi == 0 { return Err(Trap::Panic("SIMD division by zero".into())); }
+                                xi / yi
+                            }
+                            "simd-min" => xi.min(yi),
+                            _ => xi.max(yi),
+                        };
+                        out.push(Value::Int(r as i64));
+                    }
+                }
+                if name == "simd-dot" {
+                    if float_lanes {
+                        let mut acc = 0.0f64;
+                        for l in &out {
+                            if let Value::Float(f) = l { acc += *f; }
+                        }
+                        Ok(Value::Float(acc))
+                    } else {
+                        let mut acc = 0i64;
+                        for l in &out {
+                            if let Value::Int(i) = l { acc = acc.wrapping_add(*i); }
+                        }
+                        Ok(Value::Int(acc))
+                    }
+                } else {
+                    Ok(Value::Simd(kind, out))
+                }
+            }
+            "simd-fma" => {
+                let (kind, a, b, c) = match (vals.first(), vals.get(1), vals.get(2)) {
+                    (Some(Value::Simd(k, a)), Some(Value::Simd(_, b)), Some(Value::Simd(_, c))) => (k.clone(), a.clone(), b.clone(), c.clone()),
+                    _ => return Err(Trap::Panic("simd-fma expects SIMD vectors".into())),
+                };
+                let float_lanes = kind.starts_with('F');
+                let mut out = Vec::new();
+                for i in 0..a.len() {
+                    if float_lanes {
+                        let x = self.as_float(&a[i], name)?;
+                        let y = self.as_float(&b[i], name)?;
+                        let z = self.as_float(&c[i], name)?;
+                        out.push(Value::Float(x * y + z));
+                    } else {
+                        let x = self.as_int(&a[i], name)?;
+                        let y = self.as_int(&b[i], name)?;
+                        let z = self.as_int(&c[i], name)?;
+                        out.push(Value::Int(x.wrapping_mul(y).wrapping_add(z) as i64));
+                    }
+                }
+                Ok(Value::Simd(kind, out))
+            }
+            "simd-neg" | "simd-sqrt" | "simd-abs" | "simd-reduce-add" => {
+                let (kind, a) = match vals.first() {
+                    Some(Value::Simd(k, a)) => (k.clone(), a.clone()),
+                    _ => return Err(Trap::Panic(format!("{} expects a SIMD vector", name))),
+                };
+                let float_lanes = kind.starts_with('F');
+                if name == "simd-reduce-add" {
+                    if float_lanes {
+                        let mut acc = 0.0f64;
+                        for x in &a { acc += self.as_float(x, name)?; }
+                        return Ok(Value::Float(acc));
+                    }
+                    let mut acc = 0i64;
+                    for x in &a { acc = acc.wrapping_add(self.as_int(x, name)? as i64); }
+                    return Ok(Value::Int(acc));
+                }
+                let mut out = Vec::new();
+                for x in &a {
+                    if float_lanes {
+                        let xf = self.as_float(x, name)?;
+                        out.push(Value::Float(match name {
+                            "simd-neg" => -xf,
+                            "simd-sqrt" => xf.sqrt(),
+                            _ => xf.abs(),
+                        }));
+                    } else {
+                        let xi = self.as_int(x, name)? as i64;
+                        out.push(Value::Int(match name {
+                            "simd-neg" => xi.wrapping_neg(),
+                            "simd-sqrt" => 0,
+                            _ => xi.abs(),
+                        }));
+                    }
+                }
+                Ok(Value::Simd(kind, out))
+            }
+            "simd-lane" => match vals.first() {
+                Some(Value::Simd(_, a)) => {
+                    let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
+                    if i < 0 || i as usize >= a.len() {
+                        return Err(Trap::Panic("simd lane out of bounds".into()));
+                    }
+                    Ok(a[i as usize].clone())
+                }
+                _ => Err(Trap::Panic("simd-lane expects a SIMD vector".into())),
+            },
+            "simd-set-lane" => match vals.first() {
+                Some(Value::Simd(kind, a)) => {
+                    let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
+                    let mut out = a.clone();
+                    if i < 0 || i as usize >= out.len() {
+                        return Err(Trap::Panic("simd lane out of bounds".into()));
+                    }
+                    let v = vals.get(2).cloned().unwrap_or(Value::Unit);
+                    let lane = if kind.starts_with('F') { Value::Float(self.as_float(&v, name)?) } else { Value::Int(self.as_int(&v, name)? as i64) };
+                    out[i as usize] = lane;
+                    Ok(Value::Simd(kind.clone(), out))
+                }
+                _ => Err(Trap::Panic("simd-set-lane expects a SIMD vector".into())),
+            },
+            "map-new" | "Map" | "HashMap" | "OrderedMap" | "hash-map-new" | "ordered-map-new" => {
+                Ok(Value::MapRef(Rc::new(RefCell::new((Vec::new(), Vec::new())))))
+            }
+            "map-put!" => match vals.first() {
+                Some(Value::MapRef(m)) => {
+                    let k = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let v = vals.get(2).cloned().unwrap_or(Value::Unit);
+                    let mut b = m.borrow_mut();
+                    if let Some(i) = b.0.iter().position(|x| val_eq(x, &k)) {
+                        b.1[i] = deep_clone(&v);
+                        Ok(Value::Bool(true))
+                    } else {
+                        b.0.push(deep_clone(&k));
+                        b.1.push(deep_clone(&v));
+                        Ok(Value::Bool(false))
+                    }
+                }
+                other => Err(Trap::Panic(format!("map-put! expects a Map, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "map-get" | "map-get-or" => match vals.first() {
+                Some(Value::MapRef(m)) => {
+                    let k = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let b = m.borrow();
+                    let found = b.0.iter().position(|x| val_eq(x, &k));
+                    if name == "map-get" {
+                        if let Some(i) = found {
+                            Ok(Value::Choice {
+                                canon: "Prelude.Maybe".into(),
+                                case: "Some".into(),
+                                tag: 0,
+                                fields: Rc::new(vec![("value".into(), deep_clone(&b.1[i]))]),
+                            })
+                        } else {
+                            Ok(Value::Choice {
+                                canon: "Prelude.Maybe".into(),
+                                case: "None".into(),
+                                tag: 1,
+                                fields: Rc::new(vec![]),
+                            })
+                        }
+                    } else if let Some(i) = found {
+                        Ok(deep_clone(&b.1[i]))
+                    } else {
+                        Ok(deep_clone(vals.get(2).unwrap_or(&Value::Unit)))
+                    }
+                }
+                other => Err(Trap::Panic(format!("{} expects a Map, got {}", name, other.map(display_value).unwrap_or_default()))),
+            },
+            "map-contains?" => match vals.first() {
+                Some(Value::MapRef(m)) => {
+                    let k = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let b = m.borrow();
+                    Ok(Value::Bool(b.0.iter().any(|x| val_eq(x, &k))))
+                }
+                other => Err(Trap::Panic(format!("map-contains? expects a Map, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "map-remove!" => match vals.first() {
+                Some(Value::MapRef(m)) => {
+                    let k = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let mut b = m.borrow_mut();
+                    if let Some(i) = b.0.iter().position(|x| val_eq(x, &k)) {
+                        b.0.remove(i);
+                        b.1.remove(i);
+                        Ok(Value::Bool(true))
+                    } else {
+                        Ok(Value::Bool(false))
+                    }
+                }
+                other => Err(Trap::Panic(format!("map-remove! expects a Map, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "map-len" | "map-clear!" | "map-key-at" | "map-value-at" => match vals.first() {
+                Some(Value::MapRef(m)) => match name {
+                    "map-len" => Ok(Value::Int(m.borrow().0.len() as i64)),
+                    "map-clear!" => {
+                        let mut b = m.borrow_mut();
+                        b.0.clear();
+                        b.1.clear();
+                        Ok(Value::Unit)
+                    }
+                    "map-key-at" => {
+                        let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
+                        let b = m.borrow();
+                        if i < 0 || i as usize >= b.0.len() {
+                            return Err(Trap::Panic("map index out of bounds".into()));
+                        }
+                        Ok(deep_clone(&b.0[i as usize]))
+                    }
+                    _ => {
+                        let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
+                        let b = m.borrow();
+                        if i < 0 || i as usize >= b.1.len() {
+                            return Err(Trap::Panic("map index out of bounds".into()));
+                        }
+                        Ok(deep_clone(&b.1[i as usize]))
+                    }
+                },
+                other => Err(Trap::Panic(format!("{} expects a Map, got {}", name, other.map(display_value).unwrap_or_default()))),
+            },
+            "set-new" | "Set" | "HashSet" | "OrderedSet" | "hash-set-new" | "ordered-set-new" => {
+                Ok(Value::SetRef(Rc::new(RefCell::new(Vec::new()))))
+            }
+            "set-insert!" => match vals.first() {
+                Some(Value::SetRef(s)) => {
+                    let v = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let mut b = s.borrow_mut();
+                    if b.iter().any(|x| val_eq(x, &v)) {
+                        Ok(Value::Bool(true))
+                    } else {
+                        b.push(deep_clone(&v));
+                        Ok(Value::Bool(false))
+                    }
+                }
+                other => Err(Trap::Panic(format!("set-insert! expects a Set, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "set-contains?" => match vals.first() {
+                Some(Value::SetRef(s)) => {
+                    let v = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    Ok(Value::Bool(s.borrow().iter().any(|x| val_eq(x, &v))))
+                }
+                other => Err(Trap::Panic(format!("set-contains? expects a Set, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "set-remove!" => match vals.first() {
+                Some(Value::SetRef(s)) => {
+                    let v = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let mut b = s.borrow_mut();
+                    if let Some(i) = b.iter().position(|x| val_eq(x, &v)) {
+                        b.remove(i);
+                        Ok(Value::Bool(true))
+                    } else {
+                        Ok(Value::Bool(false))
+                    }
+                }
+                other => Err(Trap::Panic(format!("set-remove! expects a Set, got {}", other.map(display_value).unwrap_or_default()))),
+            },
+            "set-len" | "set-clear!" | "set-at" => match vals.first() {
+                Some(Value::SetRef(s)) => match name {
+                    "set-len" => Ok(Value::Int(s.borrow().len() as i64)),
+                    "set-clear!" => {
+                        s.borrow_mut().clear();
+                        Ok(Value::Unit)
+                    }
+                    _ => {
+                        let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
+                        let b = s.borrow();
+                        if i < 0 || i as usize >= b.len() {
+                            return Err(Trap::Panic("set index out of bounds".into()));
+                        }
+                        Ok(deep_clone(&b[i as usize]))
+                    }
+                },
+                other => Err(Trap::Panic(format!("{} expects a Set, got {}", name, other.map(display_value).unwrap_or_default()))),
+            },
+            "deque-new" | "Deque" => Ok(Value::DequeRef(Rc::new(RefCell::new(VecDeque::new())))),
+            "deque-push-back!" | "deque-push-front!" => match vals.first() {
+                Some(Value::DequeRef(d)) => {
+                    let v = vals.get(1).cloned().unwrap_or(Value::Unit);
+                    let mut b = d.borrow_mut();
+                    if name == "deque-push-back!" {
+                        b.push_back(deep_clone(&v));
+                    } else {
+                        b.push_front(deep_clone(&v));
+                    }
+                    Ok(Value::Unit)
+                }
+                other => Err(Trap::Panic(format!("{} expects a Deque, got {}", name, other.map(display_value).unwrap_or_default()))),
+            },
+            "deque-pop-back" | "deque-pop-front" | "deque-peek-back" | "deque-peek-front" => match vals.first() {
+                Some(Value::DequeRef(d)) => {
+                    let mut b = d.borrow_mut();
+                    let val = if name == "deque-pop-back" {
+                        b.pop_back()
+                    } else if name == "deque-pop-front" {
+                        b.pop_front()
+                    } else if name == "deque-peek-back" {
+                        b.back().cloned()
+                    } else {
+                        b.front().cloned()
+                    };
+                    if let Some(v) = val {
+                        Ok(Value::Choice {
+                            canon: "Prelude.Maybe".into(),
+                            case: "Some".into(),
+                            tag: 0,
+                            fields: Rc::new(vec![("value".into(), v)]),
+                        })
+                    } else {
+                        Ok(Value::Choice {
+                            canon: "Prelude.Maybe".into(),
+                            case: "None".into(),
+                            tag: 1,
+                            fields: Rc::new(vec![]),
+                        })
+                    }
+                }
+                other => Err(Trap::Panic(format!("{} expects a Deque, got {}", name, other.map(display_value).unwrap_or_default()))),
+            },
+            "deque-len" | "deque-is-empty?" | "deque-clear!" | "deque-at" => match vals.first() {
+                Some(Value::DequeRef(d)) => match name {
+                    "deque-len" => Ok(Value::Int(d.borrow().len() as i64)),
+                    "deque-is-empty?" => Ok(Value::Bool(d.borrow().is_empty())),
+                    "deque-clear!" => {
+                        d.borrow_mut().clear();
+                        Ok(Value::Unit)
+                    }
+                    _ => {
+                        let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
+                        let b = d.borrow();
+                        if i < 0 || i as usize >= b.len() {
+                            return Err(Trap::Panic("deque index out of bounds".into()));
+                        }
+                        Ok(deep_clone(&b[i as usize]))
+                    }
+                },
+                other => Err(Trap::Panic(format!("{} expects a Deque, got {}", name, other.map(display_value).unwrap_or_default()))),
+            },
             _ => Err(Trap::Panic(format!("builtin '{}' is not implemented in the interpreter", name))),
         }
     }

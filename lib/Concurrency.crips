@@ -1,10 +1,15 @@
 (set Concurrency
   (export MutexHandle RwLockHandle AtomicInt CancellationToken
           ChannelInt ChannelText TcpListener TcpStream
+          AtomicOrdering CondVar Barrier
           mutex-new mutex-lock! mutex-unlock!
           rwlock-new rwlock-read-lock! rwlock-read-unlock!
           rwlock-write-lock! rwlock-write-unlock!
           atomic-new atomic-load atomic-store! atomic-add! atomic-cas!
+          atomic-load-ordered atomic-store-ordered! atomic-add-ordered!
+          atomic-cas-ordered! atomic-exchange-ordered! atomic-fence
+          cond-new cond-wait cond-wait-timeout cond-notify cond-notify-all
+          barrier-new barrier-wait
           cancel-new cancel-request! cancel-requested?
           chan-int-new chan-int-send! chan-int-recv
           chan-text-new chan-text-send! chan-text-recv
@@ -19,6 +24,14 @@
   (blueprint ChannelText (handle Int))
   (blueprint TcpListener (handle Int))
   (blueprint TcpStream (handle Int))
+  (blueprint CondVar (handle Int))
+  (blueprint Barrier (handle Int))
+  (blueprint AtomicOrdering
+    (case Relaxed)
+    (case Acquire)
+    (case Release)
+    (case AcqRel)
+    (case SeqCst))
 
   (extern "c" crips_mutex_new () -> Int)
   (extern "c" crips_mutex_lock ((handle Int)) -> Bool)
@@ -33,6 +46,19 @@
   (extern "c" crips_atomic_store ((handle Int) (value Int)) -> Bool)
   (extern "c" crips_atomic_add ((handle Int) (value Int)) -> Int)
   (extern "c" crips_atomic_cas ((handle Int) (expected Int) (desired Int)) -> Bool)
+  (extern "c" crips_atomic_load_ex ((handle Int) (order Int)) -> Int)
+  (extern "c" crips_atomic_store_ex ((handle Int) (value Int) (order Int)) -> Bool)
+  (extern "c" crips_atomic_add_ex ((handle Int) (value Int) (order Int)) -> Int)
+  (extern "c" crips_atomic_cas_ex ((handle Int) (expected Int) (desired Int) (order Int)) -> Bool)
+  (extern "c" crips_atomic_exchange_ex ((handle Int) (value Int) (order Int)) -> Int)
+  (extern "c" crips_atomic_fence ((order Int)) -> Bool)
+  (extern "c" crips_cond_new () -> Int)
+  (extern "c" crips_cond_wait ((cond Int) (mutex Int)) -> Bool)
+  (extern "c" crips_cond_wait_timeout ((cond Int) (mutex Int) (timeout-ms Int)) -> Bool)
+  (extern "c" crips_cond_notify ((cond Int)) -> Bool)
+  (extern "c" crips_cond_notify_all ((cond Int)) -> Bool)
+  (extern "c" crips_barrier_new ((count Int)) -> Int)
+  (extern "c" crips_barrier_wait ((handle Int)) -> Bool)
   (extern "c" crips_cancel_new () -> Int)
   (extern "c" crips_cancel_request ((handle Int)) -> Bool)
   (extern "c" crips_cancel_is_cancelled ((handle Int)) -> Bool)
@@ -58,6 +84,9 @@
   (implement Copy ChannelText)
   (implement Copy TcpListener)
   (implement Copy TcpStream)
+  (implement Copy CondVar)
+  (implement Copy Barrier)
+  (implement Copy AtomicOrdering)
 
   (cane mutex-new () -> MutexHandle
     (MutexHandle (unsafe (crips_mutex_new))))
@@ -97,6 +126,53 @@
 
   (cane atomic-cas! ((a (view AtomicInt)) (expected Int) (desired Int)) -> Bool
     (unsafe (crips_atomic_cas (get a handle) expected desired)))
+
+  (cane order-code ((o (view AtomicOrdering))) -> Int
+    (match o
+      ((Relaxed) 0)
+      ((Acquire) 1)
+      ((Release) 2)
+      ((AcqRel) 3)
+      ((SeqCst) 4)))
+
+  (cane atomic-load-ordered ((a (view AtomicInt)) (order (view AtomicOrdering))) -> Int
+    (unsafe (crips_atomic_load_ex (get a handle) (order-code order))))
+
+  (cane atomic-store-ordered! ((a (view AtomicInt)) (value Int) (order (view AtomicOrdering))) -> Bool
+    (unsafe (crips_atomic_store_ex (get a handle) value (order-code order))))
+
+  (cane atomic-add-ordered! ((a (view AtomicInt)) (value Int) (order (view AtomicOrdering))) -> Int
+    (unsafe (crips_atomic_add_ex (get a handle) value (order-code order))))
+
+  (cane atomic-cas-ordered! ((a (view AtomicInt)) (expected Int) (desired Int) (order (view AtomicOrdering))) -> Bool
+    (unsafe (crips_atomic_cas_ex (get a handle) expected desired (order-code order))))
+
+  (cane atomic-exchange-ordered! ((a (view AtomicInt)) (value Int) (order (view AtomicOrdering))) -> Int
+    (unsafe (crips_atomic_exchange_ex (get a handle) value (order-code order))))
+
+  (cane atomic-fence ((order (view AtomicOrdering))) -> Bool
+    (unsafe (crips_atomic_fence (order-code order))))
+
+  (cane cond-new () -> CondVar
+    (CondVar (unsafe (crips_cond_new))))
+
+  (cane cond-wait ((c (view CondVar)) (m (view MutexHandle))) -> Bool
+    (unsafe (crips_cond_wait (get c handle) (get m handle))))
+
+  (cane cond-wait-timeout ((c (view CondVar)) (m (view MutexHandle)) (timeout-ms Int)) -> Bool
+    (unsafe (crips_cond_wait_timeout (get c handle) (get m handle) timeout-ms)))
+
+  (cane cond-notify ((c (view CondVar))) -> Bool
+    (unsafe (crips_cond_notify (get c handle))))
+
+  (cane cond-notify-all ((c (view CondVar))) -> Bool
+    (unsafe (crips_cond_notify_all (get c handle))))
+
+  (cane barrier-new ((count Int)) -> Barrier
+    (Barrier (unsafe (crips_barrier_new count))))
+
+  (cane barrier-wait ((b (view Barrier))) -> Bool
+    (unsafe (crips_barrier_wait (get b handle))))
 
   (cane cancel-new () -> CancellationToken
     (CancellationToken (unsafe (crips_cancel_new))))

@@ -1,0 +1,43 @@
+(set NativeScopeExact
+  (export main)
+
+  (blueprint Tracked
+    (id Int))
+
+  (implement Release Tracked
+    (cane release ((self (edit Tracked))) -> ()
+      (println (format "release ~a" (get self id)))))
+
+  (cane make-captured ((name (take Text))) -> (Cane () -> Text)
+    (cane () -> Text
+      (text-concat "captured " name)))
+
+  (cane text-in-loop ((n Int)) -> Text
+    (var out "")
+    (var i 0)
+    (while (< i n)
+      (let s (format "item-~a" i))
+      (if (== i (- n 1))
+          (put! out s)
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane inner-scope () -> ()
+    (let t (Tracked 10))
+    (do
+      (let u (Tracked 11))
+      (println "inner-body"))
+    (println "after-inner"))
+
+  (cane closure-scope () -> ()
+    (do
+      (let f (make-captured "x20"))
+      (println (f))
+      (println "closure-done"))
+    (println "after-closure"))
+
+  (cane main () -> ()
+    (inner-scope)
+    (closure-scope)
+    (println (text-in-loop 5))))

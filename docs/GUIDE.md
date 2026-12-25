@@ -189,9 +189,11 @@ alpha-renamed, so a macro `let` cannot capture a user variable of the same name.
 ```
 
 `spawn` takes a zero-argument cane and returns a `Task`; `await` obtains the result. Captures obey
-`Transfer`/`Share`. Native tasks run on pthreads; the interpreter executes eagerly. Structured task
-scopes auto-join every task spawned in the scope at scope exit (including returns/breaks), and copied
-`Task` handles share one runtime task core.
+`Transfer`/`Share`. Native tasks run as stackful coroutines on a work-stealing worker pool; `await`
+and async I/O waits suspend the coroutine instead of blocking the worker thread. Synchronous
+blocking file/network calls execute on a dedicated blocking pool. Structured task scopes auto-join
+every task spawned in the scope at scope exit (including returns/breaks), and copied `Task` handles
+share one runtime task core. The interpreter executes eagerly.
 
 ### Unsafe
 
@@ -203,7 +205,53 @@ scopes auto-join every task spawned in the scope at scope exit (including return
   (unsafe (raw-add-one x)))
 ```
 
-Calling `unsafe-cane`s requires `unsafe` or an `unsafe-cane` body.
+Calling `unsafe-cane`s requires `unsafe` or an `unsafe-cane` body. The same unsafe context
+exposes raw pointers `(RawPtr T)` / `(Ptr T)`, pointer operations (`ptr-null`, `ptr-from-int`,
+`ptr-to-int`, `ptr-add`, `ptr-sub`, `ptr-offset`, `ptr-diff`, `ptr-eq?`, `ptr-read`,
+`ptr-write!`, `ptr-copy!`, `ptr-addr`, `ptr-cast`), manual memory (`alloc`, `realloc`,
+`dealloc`), unchecked arithmetic/casts/indexing (`unchecked-add/sub/mul/div/rem/neg`,
+`unchecked-at`, `unchecked-set-at!`, `unchecked-u8`/`i8`/... casts), literal `asm` templates,
+and target intrinsics (`popcount`, `clz`, `ctz`, `byte-swap`, `fence`).
+
+### Iterator contract
+
+`Prelude` declares `(Iterator T)` with `next ((self (edit Self))) -> (Maybe T)`. A blueprint
+implementing `Iterator` can be consumed with `for`:
+
+```scheme
+(blueprint Countdown (n Int))
+(implement Iterator Countdown
+  (cane next ((self (edit Countdown))) -> (Maybe Int)
+    (let n (get self n))
+    (if (<= n 0) (None) (do (put! self n (- n 1)) (Some n)))))
+```
+
+### Smart pointers, collections, SIMD and concurrency additions
+
+- Compiler-native generic `Rc<T>`, `Arc<T>`, `Weak<T>`, `Cell<T>`, `RefCell<T>`, `Arena<T>`:
+  `rc-new`, `arc-new`, `rc-clone`, `arc-clone`, `rc-get`, `arc-get`, `rc-strong-count`,
+  `arc-strong-count`, `rc-downgrade`, `arc-downgrade`, `rc-upgrade`, `arc-upgrade`,
+  `weak-strong-count`, `weak-weak-count`; `cell-new`/`cell-get`/`cell-set!`;
+  `refcell-new`/`refcell-get`/`refcell-set!` plus borrow/release canes; `arena-new`,
+  `arena-push!`, `arena-get`, `arena-set!`, `arena-len`, `arena-clear!`.
+- Ordered insertion-order `Map`/`HashMap`/`OrderedMap` (`map-new`/`Map`, `map-put!`, `map-get`,
+  `map-get-or`, `map-contains?`, `map-remove!`, `map-len`, `map-clear!`, `map-key-at`,
+  `map-value-at`), `Set`/`HashSet`/`OrderedSet` (`set-new`/`Set`, `set-insert!`, `set-contains?`,
+  `set-remove!`, `set-len`, `set-clear!`, `set-at`) and `Deque` (`deque-new`/`Deque`,
+  `deque-push-front!`, `deque-push-back!`, `deque-pop-front`, `deque-pop-back`,
+  `deque-peek-front`, `deque-peek-back`, `deque-len`, `deque-clear!`, `deque-at`,
+  `deque-is-empty?`).
+- `lib/Concurrency.crips` adds `CondVar` (`cond-new`, `cond-wait`, `cond-wait-timeout`,
+  `cond-notify`, `cond-notify-all`), `Barrier` (`barrier-new`, `barrier-wait`), and explicit
+  atomic orderings (`AtomicOrdering` cases `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`;
+  `atomic-load-ordered`, `atomic-store-ordered!`, `atomic-add-ordered!`, `atomic-cas-ordered!`,
+  `atomic-exchange-ordered!`, `atomic-fence`).
+- SIMD types `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` with constructors,
+  `splat-*`, `simd-add/sub/mul/div/neg/sqrt/abs/min/max/fma`, `simd-lane`, `simd-set-lane`,
+  `simd-reduce-add`, `simd-dot`.
+- `lib/Strings.crips` provides text join/split/replace/pad/chars helpers and `StringBuilder`;
+  `lib/Parallel.crips` provides task-parallel list reductions/maps; `lib/Allocator.crips` adds
+  allocator-aware `BumpList`.
 
 ## Standard library sets
 
@@ -249,9 +297,9 @@ Additional checks: `bash tests/run_native_tests.sh`, `bash selfhost/build.sh`,
 
 ## Current limitations
 
-- Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List` backing storage/elements, `Bytes`, and `Box`. An allocation registry tracks Text/temporary allocations and closure environments and reclaims them at runtime cleanup; scope-exact destruction of every temporary remains future work.
+- Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
-- Structured task auto-join, shared task cores, and a stackful work-stealing worker pool are implemented; async file/TCP/UDP/DNS job handles exist, while language-level suspend/resume, a dedicated blocking pool, mid-call interruption of blocking `getaddrinfo`/stdio calls, and slot-table shrinking remain future work.
-- Compiler-native generic smart-pointer families, allocator-aware collections, hash/ordered `Map`/`Set`, deque, condition variables/barriers, explicit atomic orderings, parallel iterators and SIMD types remain incomplete.
+- Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink.
+- `Map`/`Set` use deterministic insertion-order linear associative storage (ordered semantics, not bucketed hash tables yet); `Array<T, N>` remains minimal. SIMD covers the listed 128-bit families and literal `asm` templates do not take operand constraints.
 - Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness).
 - Native backend emits C11 compiled by clang/LLVM. Self-hosting is complete: the crips-written compiler compiles crips and its own source to a fixed point.

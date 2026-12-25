@@ -27,12 +27,14 @@ compile-fail expectation is not met.
 Current result:
 
 ```
-conformance: 35/35 files ok, 127 tests passed, 0 failed
-compile-fail: 13/13 cases passed
-TOTAL: 140 passed, 0 failed
+conformance: 44/44 files ok, 141 tests passed, 0 failed
+compile-fail: 14/14 cases passed
+TOTAL: 155 passed, 0 failed
 ```
 
-Additional checks: `./tests/run_native_tests.sh` (11 native semantic fixtures including `LeakFree.crips`, `TextClosureLeak.crips`, `ConcurrencyNet.crips`, `SmartPointersNative.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
+Additional checks: `./tests/run_native_tests.sh` (19 native checks including `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
+
+New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips` (cross-set `RegionHelper`), `GenericCollections.crips`, `ConcurrencyExtended.crips`, `Iterators.crips`, `StringsAllocator.crips`, `ParallelTests.crips`, and `SimdTests.crips`.
 
 ## Positive coverage
 
@@ -102,6 +104,7 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `unsafe_requires_block` | `requires an unsafe block` |
 | `release_copy_conflict` | `implements Release and cannot also be Copy` |
 | `copy_noncopy_field` | `has a non-Copy field` |
+| `unsafe_builtin_requires_block` | `requires an unsafe block` |
 
 ## Native semantic fixtures (`tests/run_native_tests.sh`)
 
@@ -127,18 +130,24 @@ compiler/target/debug/crips run --interp examples/tasks.crips
   defensive copy.
 - Structured task scopes auto-join un-awaited tasks at scope exit via cleanup; task handles share a
   runtime core so copies/await/auto-join observe one task.
-- Deterministic `Release` lowering and List/Bytes/Box cleanup are emitted by the native backend and
-  mirrored by the interpreter for observable `Release` effects. An allocation registry reclaims
-  remaining Text/temporary allocations and closure environments (with capture destructors) at
-  runtime cleanup.
-- `lib/Concurrency.crips` wraps runtime mutex/rwlock/atomic/cancellation/channel/TCP primitives;
-  `lib/SmartPointers.crips` wraps Cell/RefCell/Rc/Arc/Arena runtime primitives;
-  `lib/Allocator.crips` adds the `Allocator` contract and `BumpArena`; `lib/Async.crips` adds
-  async file/TCP job handles over a lazy I/O helper pool with worker-await helping. Tasks run on a
-  stackful work-stealing worker pool; `tests/native/ConcurrencyNet.crips`, `WorkStealing.crips` and
-  `AsyncIOCompletes.crips` verify threads, atomics, channels, loopback TCP/UDP, nested spawn/await/join,
-  async file/TCP/UDP/DNS completions, generation-tagged release/slot reuse, cancellation/timeouts,
-  dynamic pool growth and worker help. The interpreter emulates async file jobs with deterministic
+- Deterministic `Release` lowering and List/Bytes/Box/Text cleanup are emitted by the native backend
+  and mirrored by the interpreter for observable `Release` effects. Owned `Text` values and temporary
+  allocations are released at scope exit through territorial temp frames; closure environments are
+  reference counted.
+- `lib/Concurrency.crips` wraps runtime mutex/rwlock/atomic/cancellation/channel/TCP plus condition
+  variables, barriers, and explicit atomic memory orderings; `lib/SmartPointers.crips` wraps
+  Cell/RefCell/Rc/Arc/Arena runtime primitives; compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/
+  `RefCell`/`Arena`/`Map`/`Set`/`Deque` and SIMD types are available directly; `lib/Allocator.crips`
+  adds the `Allocator` contract, `BumpArena`, and allocator-aware `BumpList`; `lib/Async.crips` adds
+  async file/TCP/UDP/DNS handles, job slot table statistics, and shrinking slot tables; `lib/Strings.crips`
+  adds text builders/helpers and `lib/Parallel.crips` adds parallel iterator reductions.
+- Tasks run as stackful user-level coroutines on a stackful work-stealing worker pool: `await` and
+  async I/O waits suspend the coroutine rather than blocking the worker; synchronous blocking
+  file/TCP calls run on a dedicated blocking pool. `tests/native/WorkStealing.crips`,
+  `AsyncIOCompletes.crips`, and `ConcurrencyExtended.crips` verify threads, atomics, channels,
+  loopback TCP/UDP, nested spawn/await/join, async file/TCP/UDP/DNS completions, generation-tagged
+  release/slot reuse, cancellation/timeouts, dynamic pool growth, blocking-pool execution and
+  coroutine suspension. The interpreter emulates async file jobs with deterministic
   cancellation/timeout/release behavior and rejects async UDP/DNS/TCP as native-only.
 - `Copy` blueprints require all fields Copy and cannot also implement `Release`; `Release` must be
   infallible `((self (edit Self))) -> ()`.

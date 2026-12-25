@@ -1,10 +1,13 @@
 (set Prelude
-  (export Outcome Problem Maybe Ordering Release Copy is-ok is-err is-some is-none)
+  (export Outcome Problem Maybe Ordering Release Copy Iterator is-ok is-err is-some is-none)
 
   (contract Release
     (cane release ((self (edit Self))) -> ()))
 
   (contract Copy)
+
+  (contract (Iterator T)
+    (cane next ((self (edit Self))) -> (Maybe T)))
 
   (blueprint Problem
     (code Text)

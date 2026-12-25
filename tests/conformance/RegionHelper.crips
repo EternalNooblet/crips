@@ -1,0 +1,14 @@
+(set RegionHelper
+  (export pick-first pick-second first-or-second wrap-first)
+
+  (cane pick-first ((a (view Text)) (b (view Text))) -> (view Text)
+    a)
+
+  (cane pick-second ((a (view Text)) (b (view Text))) -> (view Text)
+    b)
+
+  (cane first-or-second ((a (view Text)) (b (view Text)) (which Bool)) -> (view Text)
+    (if which a b))
+
+  (cane wrap-first ((a (view Text)) (b (view Text))) -> (view Text)
+    (pick-first a b)))

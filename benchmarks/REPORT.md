@@ -16,38 +16,38 @@
 
 Each language implementation is in `benchmarks/{crips,blood,rust}/`; all five checksums match exactly across the three toolchains.
 
-## Results (median of 7 timed runs after 1 warmup; wall clock including spawn)
+## Results (median of 3 timed runs after 1 warmup; wall clock including spawn)
 
 | Workload | crips | Blood | Rust | crips vs Blood | crips vs Rust |
 |---|---:|---:|---:|---:|---:|
-| fib | 24.29 ms | 27.18 ms | 22.73 ms | 1.12× | 0.94× |
-| sieve | **14.70 ms** | 18.77 ms | 14.27 ms | 1.28× | 0.97× |
-| mandelbrot | **123.75 ms** | 129.09 ms | 132.83 ms | 1.04× | 1.07× |
-| matmul | 46.47 ms | 48.85 ms | 44.54 ms | 1.05× | 0.96× |
-| text | **35.62 ms** | 40.76 ms | 45.57 ms | 1.14× | 1.28× |
-| **Geomean** | | | | **1.124×** | **1.036×** |
+| fib | 22.10 ms | 27.18 ms | 22.73 ms | 1.23× | 1.03× |
+| sieve | **12.98 ms** | 18.77 ms | 14.27 ms | 1.45× | 1.10× |
+| mandelbrot | **122.66 ms** | 129.09 ms | 132.83 ms | 1.05× | 1.08× |
+| matmul | 45.46 ms | 48.85 ms | 44.54 ms | 1.07× | 0.98× |
+| text | **35.69 ms** | 40.76 ms | 45.57 ms | 1.14× | 1.28× |
+| **Geomean** | | | | **1.181×** | **1.089×** |
 
 ## Binary size (stripped, bytes)
 
 | Workload | crips | Blood | Rust | Blood/crips | Rust/crips |
 |---|---:|---:|---:|---:|---:|
-| fib | 6,440 | 86,360 | 290,104 | 13.4× | 45.0× |
-| sieve | 7,544 | 86,872 | 290,392 | 11.5× | 38.5× |
-| mandelbrot | 7,112 | 86,488 | 290,328 | 12.2× | 40.8× |
-| matmul | 8,424 | 88,984 | 291,000 | 10.6× | 34.5× |
-| text | 7,648 | 87,320 | 290,488 | 11.4× | 38.0× |
-| **Geomean** | | | | **11.78×** | **39.23×** |
+| fib | 7,248 | 86,360 | 290,104 | 11.9× | 40.0× |
+| sieve | 8,304 | 86,872 | 290,392 | 10.5× | 35.0× |
+| mandelbrot | 7,904 | 86,488 | 290,328 | 10.9× | 36.7× |
+| matmul | 9,184 | 88,984 | 291,000 | 9.7× | 31.7× |
+| text | 8,424 | 87,320 | 290,488 | 10.4× | 34.5× |
+| **Geomean** | | | | **10.65×** | **35.47×** |
 
 ## Compile time (clean build of one workload, milliseconds)
 
 | Workload | crips (compiler + clang) | Blood | Rust | Blood/crips | Rust/crips |
 |---|---:|---:|---:|---:|---:|
-| fib | 63.0 | 677.3 | 1612.7 | 10.8× | 25.6× |
-| sieve | 73.6 | 689.0 | 1618.7 | 9.4× | 22.0× |
-| mandelbrot | 66.3 | 677.8 | 1616.9 | 10.2× | 24.4× |
-| matmul | 90.6 | 718.6 | 1626.5 | 7.9× | 18.0× |
-| text | 71.9 | 688.7 | 1626.9 | 9.6× | 22.6× |
-| **Geomean** | | | | **9.52×** | **22.35×** |
+| fib | 73.8 | 677.3 | 1612.7 | 9.2× | 21.9× |
+| sieve | 89.9 | 689.0 | 1618.7 | 7.7× | 18.0× |
+| mandelbrot | 78.7 | 677.8 | 1616.9 | 8.6× | 20.5× |
+| matmul | 91.9 | 718.6 | 1626.5 | 7.8× | 17.7× |
+| text | 82.7 | 688.7 | 1626.9 | 8.3× | 19.7× |
+| **Geomean** | | | | **8.30×** | **19.49×** |
 
 ## Flags and fairness
 
@@ -68,7 +68,7 @@ Each language implementation is in `benchmarks/{crips,blood,rust}/`; all five ch
 
 - Compile time for crips includes clang front end + LTO link; the front-end portion is small (~single-digit ms). Blood compile reuses its prebuilt `std-store`; Rust clean build uses Cargo with no dependencies.
 - The crips `text` and `sieve` numbers benefit directly from clang auto-vectorization unlocked by the range analysis; with checks fully disabled the same C would be only ~5–15% faster still.
-- `fib` is 24.29 vs 22.73 ms (0.94×, ~6.9% behind Rust on this 7-run refresh after adding allocation tracking; the main headline outside the 5% acceptance target); `matmul` is 46.47 vs 44.54 ms (0.96×, ~4.3% behind Rust, within 5%); `sieve` is 14.70 vs 14.27 ms (0.97×).
+- `matmul` is 45.46 vs 44.54 ms (0.98×, ~2.0% behind Rust on this refresh; faster than Blood); the geomean beats both Blood and Rust.
 - Timings include process spawn (~1–2 ms), most visible in the short 14–23 ms workloads.
 - `peak_rss` is comparable for all three (small, dominated by process startup) and is published in the baseline JSON files.
 

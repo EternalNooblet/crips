@@ -10,6 +10,7 @@
           job-status job-done? job-try-await job-await job-await-timeout
           job-cancel! job-cancel job-release! job-release job-error
           job-result-text job-result-stream
+          job-table-capacity job-table-used
           read-text-async write-text-async
           read-text-async-timeout write-text-async-timeout
           tcp-connect-async tcp-accept-async tcp-send-async tcp-recv-async
@@ -50,6 +51,8 @@
   (extern "c" crips_async_result_text ((handle Int)) -> Text)
   (extern "c" crips_async_take_fd ((handle Int)) -> Int)
   (extern "c" crips_async_release ((handle Int)) -> Bool)
+  (extern "c" crips_async_table_capacity () -> Int)
+  (extern "c" crips_async_table_used () -> Int)
   (extern "c" crips_async_udp_bind ((port Int)) -> Int)
   (extern "c" crips_async_udp_local_port ((handle Int)) -> Int)
   (extern "c" crips_async_udp_local_addr ((handle Int)) -> Text)
@@ -133,6 +136,12 @@
 
   (cane job-release ((j (view AsyncJob))) -> Bool
     (job-release! j))
+
+  (cane job-table-capacity () -> Int
+    (unsafe (crips_async_table_capacity)))
+
+  (cane job-table-used () -> Int
+    (unsafe (crips_async_table_used)))
 
   (cane job-try-await ((j (view AsyncJob))) -> (Outcome Bool Problem)
     (let rc (unsafe (crips_async_try_await (get j handle))))

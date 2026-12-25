@@ -146,6 +146,36 @@ impl ProgramInfo {
 }
 
 /// Match an impl head type (which may contain Gen placeholders) against a concrete type.
+pub fn container_args(ty: &Ty, short: &str) -> Option<Vec<Ty>> {
+    let t = ty.deref();
+    if let Ty::Named(c, a) = t {
+        if c == &format!("Prelude.{}", short) {
+            return Some(a.clone());
+        }
+    }
+    None
+}
+
+pub fn container_inner(ty: &Ty, short: &str) -> Option<Ty> {
+    let t = ty.deref();
+    if let Ty::Named(c, a) = t {
+        if c == &format!("Prelude.{}", short) {
+            return Some(a.first().cloned().unwrap_or(Ty::Error));
+        }
+    }
+    None
+}
+
+pub fn raw_ptr_inner(ty: &Ty) -> Option<Ty> {
+    let t = ty.deref();
+    if let Ty::Named(c, a) = t {
+        if c == "Prelude.RawPtr" {
+            return Some(a.first().cloned().unwrap_or(Ty::Unit));
+        }
+    }
+    None
+}
+
 pub fn match_impl_ty(pattern: &Ty, concrete: &Ty, map: &mut HashMap<String, Ty>) -> bool {
     match pattern {
         Ty::Gen(g) => {
@@ -227,6 +257,52 @@ fn is_builtin_name(name: &str) -> bool {
             | "debug" | "concat" | "slice" | "bytes-zero" | "bytes-filled" | "to-i64" | "to-u64" | "to-usize"
             | "to-u8" | "to-f64" | "to-f32" | "to-i32" | "to-u32" | "&" | "|" | "^" | "<<"
             | ">>" | "text-concat-many" | "read-text!" | "write-text!" | "system"
+            | "ptr-null" | "ptr-from-int" | "ptr-to-int" | "ptr-add" | "ptr-sub" | "ptr-offset"
+            | "ptr-diff" | "ptr-eq?" | "ptr-read" | "ptr-write!" | "ptr-copy!" | "ptr-addr" | "ptr-cast"
+            | "alloc" | "dealloc" | "realloc"
+            | "unchecked-add" | "unchecked-sub" | "unchecked-mul" | "unchecked-div" | "unchecked-rem"
+            | "unchecked-neg" | "unchecked-at" | "unchecked-set-at!"
+            | "unchecked-i8" | "unchecked-i16" | "unchecked-i32" | "unchecked-i64"
+            | "unchecked-u8" | "unchecked-u16" | "unchecked-u32" | "unchecked-u64"
+            | "unchecked-isize" | "unchecked-usize" | "unchecked-f32" | "unchecked-f64"
+            | "unchecked-char" | "unchecked-bool"
+            | "asm" | "popcount" | "clz" | "ctz" | "byte-swap" | "fence"
+            | "Rc" | "Arc" | "Cell" | "RefCell" | "Arena" | "Box"
+            | "rc-new" | "rc-clone" | "rc-get" | "rc-strong-count" | "rc-weak-count" | "rc-downgrade" | "rc-upgrade"
+            | "arc-new" | "arc-clone" | "arc-get" | "arc-strong-count" | "arc-weak-count" | "arc-downgrade" | "arc-upgrade"
+            | "weak-strong-count" | "weak-weak-count"
+            | "cell-new" | "cell-get" | "cell-set!"
+            | "refcell-new" | "refcell-get" | "refcell-set!"
+            | "refcell-borrow-read!" | "refcell-borrow-write!"
+            | "refcell-release-read!" | "refcell-release-write!"
+            | "arena-new" | "arena-push!" | "arena-get" | "arena-set!" | "arena-len" | "arena-clear!"
+            | "Map" | "Set" | "Deque" | "HashMap" | "OrderedMap" | "HashSet" | "OrderedSet"
+            | "map-new" | "hash-map-new" | "ordered-map-new" | "map-put!" | "map-get" | "map-get-or" | "map-contains?" | "map-remove!"
+            | "map-len" | "map-clear!" | "map-key-at" | "map-value-at"
+            | "set-new" | "hash-set-new" | "ordered-set-new" | "set-insert!" | "set-contains?" | "set-remove!" | "set-len" | "set-clear!" | "set-at"
+            | "deque-new" | "deque-push-back!" | "deque-push-front!" | "deque-pop-back" | "deque-pop-front"
+            | "deque-peek-back" | "deque-peek-front" | "deque-len" | "deque-clear!" | "deque-at" | "deque-is-empty?"
+            | "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i"
+            | "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16"
+            | "simd-add" | "simd-sub" | "simd-mul" | "simd-div" | "simd-neg" | "simd-sqrt"
+            | "simd-abs" | "simd-min" | "simd-max" | "simd-fma" | "simd-lane" | "simd-set-lane"
+            | "simd-reduce-add" | "simd-dot"
+    )
+}
+
+fn unsafe_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "ptr-null" | "ptr-from-int" | "ptr-to-int" | "ptr-add" | "ptr-sub" | "ptr-offset"
+            | "ptr-diff" | "ptr-eq?" | "ptr-read" | "ptr-write!" | "ptr-copy!" | "ptr-addr" | "ptr-cast"
+            | "alloc" | "dealloc" | "realloc"
+            | "unchecked-add" | "unchecked-sub" | "unchecked-mul" | "unchecked-div" | "unchecked-rem"
+            | "unchecked-neg" | "unchecked-at" | "unchecked-set-at!"
+            | "unchecked-i8" | "unchecked-i16" | "unchecked-i32" | "unchecked-i64"
+            | "unchecked-u8" | "unchecked-u16" | "unchecked-u32" | "unchecked-u64"
+            | "unchecked-isize" | "unchecked-usize" | "unchecked-f32" | "unchecked-f64"
+            | "unchecked-char" | "unchecked-bool"
+            | "asm" | "popcount" | "clz" | "ctz" | "byte-swap" | "fence"
     )
 }
 
@@ -234,8 +310,8 @@ fn canonical_container_name(n: &str) -> &'static str {
     match n {
         "List" | "Vec" => "List",
         "Box" => "Box",
-        "Map" => "Map",
-        "Set" => "Set",
+        "Map" | "HashMap" | "OrderedMap" => "Map",
+        "Set" | "HashSet" | "OrderedSet" => "Set",
         "Array" => "Array",
         "Rc" => "Rc",
         "Arc" => "Arc",
@@ -244,6 +320,9 @@ fn canonical_container_name(n: &str) -> &'static str {
         "RefCell" => "RefCell",
         "Mutex" => "Mutex",
         "RwLock" => "RwLock",
+        "Arena" => "Arena",
+        "Deque" => "Deque",
+        "RawPtr" | "Ptr" => "RawPtr",
         _ => "List",
     }
 }
@@ -647,6 +726,9 @@ impl Checker {
             ("RefCell", vec!["T"]),
             ("Mutex", vec!["T"]),
             ("RwLock", vec!["T"]),
+            ("Arena", vec!["T"]),
+            ("Deque", vec!["T"]),
+            ("RawPtr", vec!["T"]),
         ] {
             let canon = format!("Prelude.{}", short);
             self.prog.blueprints.insert(
@@ -719,6 +801,11 @@ impl Checker {
                         "I32" | "i32" => return Ty::Int(IntWidth::I32),
                         "ISize" | "isize" => return Ty::Int(IntWidth::Isize),
                         "USize" | "usize" => return Ty::Int(IntWidth::Usize),
+                        "F32x4" | "Vec4f" => return Ty::Named("Prelude.F32x4".into(), vec![]),
+                        "F64x2" | "Vec2d" => return Ty::Named("Prelude.F64x2".into(), vec![]),
+                        "I32x4" | "Vec4i" => return Ty::Named("Prelude.I32x4".into(), vec![]),
+                        "I64x2" => return Ty::Named("Prelude.I64x2".into(), vec![]),
+                        "U8x16" => return Ty::Named("Prelude.U8x16".into(), vec![]),
                         _ => {}
                     }
                 }
@@ -2055,17 +2142,44 @@ impl Checker {
                 let it = self.check_expr(iter);
                 let it_inner = it.deref().clone();
                 let ir = self.resolve(&it_inner);
-                let elem_ty = match &ir {
+                let mut elem_ty = match &ir {
                     Ty::Range(t) => (**t).clone(),
                     Ty::Named(canon, args) if canon == "Prelude.List" || canon == "Prelude.Array" => {
                         args.first().cloned().unwrap_or(Ty::Error)
                     }
                     Ty::Error => Ty::Error,
-                    other => {
-                        self.err(iter.span, format!("for expects a range or list, found {}", ty_display(other)));
-                        Ty::Error
-                    }
+                    _ => Ty::Error,
                 };
+                if elem_ty == Ty::Error && !matches!(ir, Ty::Error) {
+                    let mut found = None;
+                    let impls = self.prog.impls.clone();
+                    for (idx, imp) in impls.iter().enumerate() {
+                        if imp.contract != "Iterator" {
+                            continue;
+                        }
+                        let mut m = HashMap::new();
+                        if match_impl_ty(&imp.ty, &ir, &mut m) {
+                            if let Some(method) = imp.methods.get("next") {
+                                let mut map = m.clone();
+                                map.insert("Self".to_string(), imp.ty.clone());
+                                let ret = self.resolve(&subst_ty(&method.sig.ret, &map));
+                                if let Ty::Named(c, args) = &ret {
+                                    if c == "Prelude.Maybe" && args.len() == 1 {
+                                        found = Some((idx, m, args[0].clone()));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some((idx, m, elem)) = found {
+                        self.prog.call_impls.insert(e.id, idx);
+                        self.prog.call_substs.insert(e.id, m);
+                        elem_ty = elem;
+                    } else {
+                        self.err(iter.span, format!("for expects a range, list, or Iterator implementation, found {}", ty_display(&ir)));
+                    }
+                }
                 self.push_scope();
                 let mut bindings = Vec::new();
                 self.check_pattern(pattern, elem_ty, &mut bindings);
@@ -2302,6 +2416,7 @@ impl Checker {
     fn ty_is_copy(&self, ty: &Ty) -> bool {
         let t = self.prog.resolve_ty(ty);
         match &t {
+            Ty::Named(c, _) if c == "Prelude.RawPtr" || is_simd_canon(c) => true,
             Ty::Named(c, _) => self.prog.blueprints.get(c).map(|b| b.is_copy).unwrap_or(false),
             other => other.deref().is_copy(),
         }
@@ -2837,6 +2952,9 @@ impl Checker {
     fn check_builtin_call(&mut self, call: &Expr, name: &str, args: &[Expr]) -> Ty {
         let arg_tys: Vec<Ty> = args.iter().map(|a| self.check_expr(a)).collect();
         let resolved: Vec<Ty> = arg_tys.iter().map(|t| self.resolve(t)).collect();
+        if unsafe_builtin(name) && self.unsafe_depth == 0 {
+            self.err(call.span, format!("calling unsafe builtin '{}' requires an unsafe block", name));
+        }
         match name {
             "+" | "-" | "*" | "/" | "%" => {
                 if args.is_empty() || args.len() > 2 {
@@ -3314,6 +3432,692 @@ impl Checker {
                     self.expect_int(args, &resolved, 1, name);
                     self.expect_int(args, &resolved, 2, name);
                     Ty::Text
+                }
+            }
+            "ptr-null" => {
+                self.expect_arity(call, name, args, 0);
+                let v = self.fresh_var();
+                Ty::Named("Prelude.RawPtr".into(), vec![v])
+            }
+            "ptr-from-int" => {
+                self.expect_arity(call, name, args, 1);
+                self.expect_int(args, &resolved, 0, name);
+                Ty::Named("Prelude.RawPtr".into(), vec![Ty::Int(IntWidth::U8)])
+            }
+            "ptr-to-int" => {
+                self.expect_arity(call, name, args, 1);
+                if resolved.first().and_then(raw_ptr_inner).is_none() {
+                    self.err(call.span, format!("{} expects a RawPtr argument", name));
+                }
+                Ty::Int(IntWidth::I64)
+            }
+            "ptr-cast" => {
+                self.expect_arity(call, name, args, 1);
+                if resolved.first().and_then(raw_ptr_inner).is_none() {
+                    self.err(call.span, format!("{} expects a RawPtr argument", name));
+                }
+                let v = self.fresh_var();
+                Ty::Named("Prelude.RawPtr".into(), vec![v])
+            }
+            "ptr-add" | "ptr-sub" | "ptr-offset" => {
+                self.expect_arity(call, name, args, 2);
+                let inner = resolved.first().and_then(raw_ptr_inner);
+                match inner {
+                    Some(t) => {
+                        self.expect_int(args, &resolved, 1, name);
+                        Ty::Named("Prelude.RawPtr".into(), vec![t])
+                    }
+                    None => {
+                        self.err(args.first().map(|a| a.span).unwrap_or(call.span), format!("{} expects a RawPtr first argument", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "ptr-diff" => {
+                self.expect_arity(call, name, args, 2);
+                if resolved.first().and_then(raw_ptr_inner).is_none() || resolved.get(1).and_then(raw_ptr_inner).is_none() {
+                    self.err(call.span, "ptr-diff expects two RawPtr arguments");
+                }
+                Ty::i64()
+            }
+            "ptr-eq?" => {
+                self.expect_arity(call, name, args, 2);
+                if resolved.first().and_then(raw_ptr_inner).is_none() || resolved.get(1).and_then(raw_ptr_inner).is_none() {
+                    self.err(call.span, "ptr-eq? expects two RawPtr arguments");
+                }
+                Ty::Bool
+            }
+            "ptr-read" => {
+                self.expect_arity(call, name, args, 1);
+                match resolved.first().and_then(raw_ptr_inner) {
+                    Some(t) => t,
+                    None => {
+                        self.err(args.first().map(|a| a.span).unwrap_or(call.span), "ptr-read expects a RawPtr argument");
+                        Ty::Error
+                    }
+                }
+            }
+            "ptr-write!" => {
+                self.expect_arity(call, name, args, 2);
+                match resolved.first().and_then(raw_ptr_inner) {
+                    Some(t) => {
+                        if args.len() > 1 && !self.coerce(&args[1], resolved[1].clone(), t.clone()) {
+                            self.err(args[1].span, format!("ptr-write! value does not match pointee type {}", ty_display(&t)));
+                        }
+                        Ty::Unit
+                    }
+                    None => {
+                        self.err(args.first().map(|a| a.span).unwrap_or(call.span), "ptr-write! expects a RawPtr first argument");
+                        Ty::Unit
+                    }
+                }
+            }
+            "ptr-copy!" => {
+                self.expect_arity(call, name, args, 3);
+                if resolved.first().and_then(raw_ptr_inner).is_none() || resolved.get(1).and_then(raw_ptr_inner).is_none() {
+                    self.err(call.span, "ptr-copy! expects two RawPtr arguments");
+                }
+                self.expect_int(args, &resolved, 2, name);
+                Ty::Unit
+            }
+            "ptr-addr" => {
+                self.expect_arity(call, name, args, 1);
+                if let Some(t) = resolved.first() {
+                    Ty::Named("Prelude.RawPtr".into(), vec![t.deref().clone()])
+                } else {
+                    Ty::Error
+                }
+            }
+            "alloc" => {
+                self.expect_arity(call, name, args, 1);
+                self.expect_int(args, &resolved, 0, name);
+                Ty::Named("Prelude.RawPtr".into(), vec![Ty::Int(IntWidth::U8)])
+            }
+            "dealloc" => {
+                self.expect_arity(call, name, args, 1);
+                if resolved.first().and_then(raw_ptr_inner).is_none() {
+                    self.err(call.span, "dealloc expects a RawPtr argument");
+                }
+                Ty::Unit
+            }
+            "realloc" => {
+                self.expect_arity(call, name, args, 2);
+                let inner = resolved.first().and_then(raw_ptr_inner);
+                self.expect_int(args, &resolved, 1, name);
+                match inner {
+                    Some(t) => Ty::Named("Prelude.RawPtr".into(), vec![t]),
+                    None => {
+                        self.err(call.span, "realloc expects a RawPtr first argument");
+                        Ty::Error
+                    }
+                }
+            }
+            "unchecked-add" | "unchecked-sub" | "unchecked-mul" | "unchecked-div" | "unchecked-rem" => {
+                if args.len() != 2 {
+                    self.err(call.span, format!("{} expects 2 arguments", name));
+                    return Ty::Error;
+                }
+                let t = self.adapt_numeric2(args, &resolved, name);
+                if name == "unchecked-rem" {
+                    let rt = self.resolve(&t);
+                    if !rt.is_int() && !rt.is_error() {
+                        self.err(call.span, format!("{} requires integers", name));
+                    }
+                }
+                t
+            }
+            "unchecked-neg" => {
+                self.expect_arity(call, name, args, 1);
+                self.adapt_numeric(args, &resolved, 0)
+            }
+            "unchecked-at" => {
+                self.expect_arity(call, name, args, 2);
+                self.expect_int(args, &resolved, 1, name);
+                match resolved.first().map(|t| t.deref().clone()) {
+                    Some(Ty::Named(c, a)) if c == "Prelude.List" || c == "Prelude.Array" => a.first().cloned().unwrap_or(Ty::Error),
+                    Some(Ty::Bytes) => Ty::Int(IntWidth::U8),
+                    Some(Ty::Text) => Ty::Char,
+                    Some(Ty::Error) | None => Ty::Error,
+                    Some(other) => {
+                        self.err(args[0].span, format!("unchecked-at expects a List, Array, Bytes or Text, found {}", ty_display(&other)));
+                        Ty::Error
+                    }
+                }
+            }
+            "unchecked-set-at!" => {
+                self.expect_arity(call, name, args, 3);
+                self.expect_int(args, &resolved, 1, name);
+                if args.len() == 3 {
+                    match resolved.first().map(|t| t.deref().clone()) {
+                        Some(Ty::Named(c, a)) if c == "Prelude.List" => {
+                            let elem = a.first().cloned().unwrap_or(Ty::Error);
+                            if !self.coerce(&args[2], resolved[2].clone(), elem) {
+                                self.err(args[2].span, "unchecked-set-at! value does not match list element type");
+                            }
+                        }
+                        Some(Ty::Bytes) => {
+                            if !self.coerce(&args[2], resolved[2].clone(), Ty::Int(IntWidth::U8)) {
+                                self.err(args[2].span, "unchecked-set-at! value for Bytes must be U8");
+                            }
+                        }
+                        Some(Ty::Error) | None => {}
+                        Some(other) => self.err(args[0].span, format!("unchecked-set-at! expects a List or Bytes, found {}", ty_display(&other))),
+                    }
+                }
+                Ty::Unit
+            }
+            "unchecked-i8" | "unchecked-i16" | "unchecked-i32" | "unchecked-i64" | "unchecked-u8"
+            | "unchecked-u16" | "unchecked-u32" | "unchecked-u64" | "unchecked-isize" | "unchecked-usize"
+            | "unchecked-f32" | "unchecked-f64" | "unchecked-char" | "unchecked-bool" => {
+                self.expect_arity(call, name, args, 1);
+                if let Some(t) = resolved.first() {
+                    let inner = t.deref();
+                    if !(inner.is_numeric() || matches!(inner, Ty::Char | Ty::Bool | Ty::Error | Ty::Var(_))) {
+                        self.err(args[0].span, format!("{} expects a scalar value", name));
+                    }
+                }
+                match name {
+                    "unchecked-i8" => Ty::Int(IntWidth::I8),
+                    "unchecked-i16" => Ty::Int(IntWidth::I16),
+                    "unchecked-i32" => Ty::Int(IntWidth::I32),
+                    "unchecked-i64" => Ty::Int(IntWidth::I64),
+                    "unchecked-u8" => Ty::Int(IntWidth::U8),
+                    "unchecked-u16" => Ty::Int(IntWidth::U16),
+                    "unchecked-u32" => Ty::Int(IntWidth::U32),
+                    "unchecked-u64" => Ty::Int(IntWidth::U64),
+                    "unchecked-isize" => Ty::Int(IntWidth::Isize),
+                    "unchecked-usize" => Ty::Int(IntWidth::Usize),
+                    "unchecked-f32" => Ty::Float(FloatWidth::F32),
+                    "unchecked-f64" => Ty::Float(FloatWidth::F64),
+                    "unchecked-char" => Ty::Char,
+                    _ => Ty::Bool,
+                }
+            }
+            "asm" => {
+                self.expect_arity(call, name, args, 1);
+                if let Some(a) = args.first() {
+                    if !matches!(a.kind, ExprKind::Text(_)) {
+                        self.err(a.span, "asm expects a literal text template");
+                    }
+                }
+                Ty::Unit
+            }
+            "popcount" | "clz" | "ctz" | "byte-swap" => {
+                self.expect_arity(call, name, args, 1);
+                if let Some(t) = resolved.first() {
+                    if !t.deref().is_int() && !t.is_error() {
+                        self.err(args[0].span, format!("{} expects an integer", name));
+                    }
+                }
+                Ty::i64()
+            }
+            "fence" => {
+                self.expect_arity(call, name, args, 0);
+                Ty::Unit
+            }
+            "Rc" | "Arc" | "Cell" | "RefCell" | "Box" => {
+                self.expect_arity(call, name, args, 1);
+                let inner = resolved.first().map(|t| t.deref().clone()).unwrap_or(Ty::Error);
+                Ty::Named(format!("Prelude.{}", name), vec![inner])
+            }
+            "Arena" => {
+                self.expect_arity(call, name, args, 0);
+                let v = self.fresh_var();
+                Ty::Named("Prelude.Arena".into(), vec![v])
+            }
+            "rc-new" | "arc-new" | "cell-new" | "refcell-new" => {
+                self.expect_arity(call, name, args, 1);
+                let inner = resolved.first().map(|t| t.deref().clone()).unwrap_or(Ty::Error);
+                let cname = match name {
+                    "rc-new" => "Rc",
+                    "arc-new" => "Arc",
+                    "cell-new" => "Cell",
+                    _ => "RefCell",
+                };
+                Ty::Named(format!("Prelude.{}", cname), vec![inner])
+            }
+            "rc-clone" | "arc-clone" => {
+                self.expect_arity(call, name, args, 1);
+                let short = if name == "rc-clone" { "Rc" } else { "Arc" };
+                match resolved.first().and_then(|t| container_inner(t, short)) {
+                    Some(_) => resolved[0].deref().clone(),
+                    None => {
+                        self.err(call.span, format!("{} expects a {}", name, short));
+                        Ty::Error
+                    }
+                }
+            }
+            "rc-get" | "arc-get" | "rc-downgrade" | "arc-downgrade" | "rc-strong-count" | "arc-strong-count"
+            | "rc-weak-count" | "arc-weak-count" => {
+                self.expect_arity(call, name, args, 1);
+                let is_arc = name.starts_with("arc-");
+                let short = if is_arc { "Arc" } else { "Rc" };
+                match resolved.first().and_then(|t| container_inner(t, short)) {
+                    Some(inner) => {
+                        if name.ends_with("-get") {
+                            inner
+                        } else if name.ends_with("-count") {
+                            Ty::i64()
+                        } else {
+                            Ty::Named("Prelude.Weak".into(), vec![inner])
+                        }
+                    }
+                    None => {
+                        self.err(call.span, format!("{} expects a {}", name, short));
+                        Ty::Error
+                    }
+                }
+            }
+            "rc-upgrade" | "arc-upgrade" => {
+                self.expect_arity(call, name, args, 1);
+                match resolved.first().and_then(|t| container_inner(t, "Weak")) {
+                    Some(inner) => {
+                        let short = if name == "rc-upgrade" { "Rc" } else { "Arc" };
+                        Ty::Named(
+                            "Prelude.Maybe".into(),
+                            vec![Ty::Named(format!("Prelude.{}", short), vec![inner])],
+                        )
+                    }
+                    None => {
+                        self.err(call.span, format!("{} expects a Weak", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "weak-strong-count" | "weak-weak-count" => {
+                self.expect_arity(call, name, args, 1);
+                if resolved.first().and_then(|t| container_inner(t, "Weak")).is_none() {
+                    self.err(call.span, format!("{} expects a Weak", name));
+                }
+                Ty::i64()
+            }
+            "cell-get" | "refcell-get" => {
+                self.expect_arity(call, name, args, 1);
+                let short = if name == "cell-get" { "Cell" } else { "RefCell" };
+                match resolved.first().and_then(|t| container_inner(t, short)) {
+                    Some(inner) => inner,
+                    None => {
+                        self.err(call.span, format!("{} expects a {}", name, short));
+                        Ty::Error
+                    }
+                }
+            }
+            "cell-set!" | "refcell-set!" => {
+                self.expect_arity(call, name, args, 2);
+                let short = if name == "cell-set!" { "Cell" } else { "RefCell" };
+                match resolved.first().and_then(|t| container_inner(t, short)) {
+                    Some(inner) => {
+                        if args.len() > 1 && !self.coerce(&args[1], resolved[1].clone(), inner.clone()) {
+                            self.err(args[1].span, format!("{} value does not match element type", name));
+                        }
+                        Ty::Unit
+                    }
+                    None => {
+                        self.err(call.span, format!("{} expects a {}", name, short));
+                        Ty::Unit
+                    }
+                }
+            }
+            "refcell-borrow-read!" | "refcell-borrow-write!" | "refcell-release-read!" | "refcell-release-write!" => {
+                self.expect_arity(call, name, args, 1);
+                if resolved.first().and_then(|t| container_inner(t, "RefCell")).is_none() {
+                    self.err(call.span, format!("{} expects a RefCell", name));
+                }
+                Ty::Bool
+            }
+            "arena-new" => {
+                self.expect_arity(call, name, args, 0);
+                let v = self.fresh_var();
+                Ty::Named("Prelude.Arena".into(), vec![v])
+            }
+            "arena-push!" => {
+                self.expect_arity(call, name, args, 2);
+                match resolved.first().and_then(|t| container_inner(t, "Arena")) {
+                    Some(inner) => {
+                        if args.len() > 1 {
+                            if inner.is_var() {
+                                self.unify(&inner, resolved[1].deref());
+                            } else if !self.coerce(&args[1], resolved[1].clone(), inner.clone()) {
+                                self.err(args[1].span, "arena-push! value does not match arena element type");
+                            }
+                        }
+                        Ty::i64()
+                    }
+                    None => {
+                        self.err(call.span, "arena-push! expects an Arena");
+                        Ty::Error
+                    }
+                }
+            }
+            "arena-set!" => {
+                self.expect_arity(call, name, args, 3);
+                match resolved.first().and_then(|t| container_inner(t, "Arena")) {
+                    Some(inner) => {
+                        if args.len() > 2 {
+                            if inner.is_var() {
+                                self.unify(&inner, resolved[2].deref());
+                            } else if !self.coerce(&args[2], resolved[2].clone(), inner.clone()) {
+                                self.err(args[2].span, "arena-set! value does not match arena element type");
+                            }
+                        }
+                        if args.len() > 1 {
+                            self.expect_int(args, &resolved, 1, name);
+                        }
+                        Ty::Bool
+                    }
+                    None => {
+                        self.err(call.span, "arena-set! expects an Arena");
+                        Ty::Bool
+                    }
+                }
+            }
+            "arena-get" => {
+                self.expect_arity(call, name, args, 2);
+                self.expect_int(args, &resolved, 1, name);
+                match resolved.first().and_then(|t| container_inner(t, "Arena")) {
+                    Some(inner) => inner,
+                    None => {
+                        self.err(call.span, "arena-get expects an Arena");
+                        Ty::Error
+                    }
+                }
+            }
+            "arena-len" => {
+                self.expect_arity(call, name, args, 1);
+                if resolved.first().and_then(|t| container_inner(t, "Arena")).is_none() {
+                    self.err(call.span, "arena-len expects an Arena");
+                }
+                Ty::i64()
+            }
+            "arena-clear!" => {
+                self.expect_arity(call, name, args, 1);
+                if resolved.first().and_then(|t| container_inner(t, "Arena")).is_none() {
+                    self.err(call.span, "arena-clear! expects an Arena");
+                }
+                Ty::Unit
+            }
+            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i" => {
+                let canon = match name {
+                    "F32x4" | "Vec4f" => "F32x4",
+                    "F64x2" | "Vec2d" => "F64x2",
+                    "I32x4" | "Vec4i" => "I32x4",
+                    "I64x2" => "I64x2",
+                    _ => "U8x16",
+                };
+                let info_ty = Ty::Named(format!("Prelude.{}", canon), vec![]);
+                let (_, lanes, scalar) = simd_info(&info_ty).unwrap();
+                self.expect_arity(call, name, args, lanes);
+                for (i, t) in resolved.iter().enumerate() {
+                    if !(t.is_numeric() || t == &Ty::Error) { // literals already typed; allow numeric
+                        self.err(args[i].span, format!("{} expects numeric lane arguments", name));
+                    } else if !self.coerce(&args[i], t.clone(), scalar.clone()) && t.is_numeric() {
+                        // allow explicit numeric conversion via cast? require matching type
+                        if matches!(t.deref(), Ty::Int(_) | Ty::Float(_)) {
+                        }
+                    }
+                }
+                info_ty
+            }
+            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16" => {
+                self.expect_arity(call, name, args, 1);
+                let canon = match name {
+                    "splat-f32x4" => "F32x4",
+                    "splat-f64x2" => "F64x2",
+                    "splat-i32x4" => "I32x4",
+                    "splat-i64x2" => "I64x2",
+                    _ => "U8x16",
+                };
+                let ty = Ty::Named(format!("Prelude.{}", canon), vec![]);
+                let (_, _, scalar) = simd_info(&ty).unwrap();
+                if let Some(t) = resolved.first() {
+                    if !(t.is_numeric() || t == &Ty::Error) {
+                        self.err(args[0].span, format!("{} expects a numeric value", name));
+                    } else {
+                        self.coerce(&args[0], t.clone(), scalar);
+                    }
+                }
+                ty
+            }
+            "simd-add" | "simd-sub" | "simd-mul" | "simd-div" | "simd-min" | "simd-max" | "simd-dot" => {
+                self.expect_arity(call, name, args, 2);
+                let left = resolved.first().cloned().unwrap_or(Ty::Error);
+                if simd_info(&left).is_none() {
+                    self.err(call.span, format!("{} expects SIMD vector arguments", name));
+                    return Ty::Error;
+                }
+                if let Some(right) = resolved.get(1) {
+                    if !self.unify(&left, right) {
+                        self.err(args[1].span, format!("{} arguments must have the same vector type", name));
+                    }
+                }
+                if name == "simd-dot" {
+                    let (_, _, scalar) = simd_info(&left).unwrap();
+                    scalar
+                } else {
+                    self.resolve(&left)
+                }
+            }
+            "simd-fma" => {
+                self.expect_arity(call, name, args, 3);
+                let left = resolved.first().cloned().unwrap_or(Ty::Error);
+                if simd_info(&left).is_none() {
+                    self.err(call.span, "simd-fma expects SIMD vector arguments");
+                    return Ty::Error;
+                }
+                for i in 1..args.len().min(3) {
+                    if !self.unify(&left, &resolved[i]) {
+                        self.err(args[i].span, "simd-fma arguments must have the same vector type");
+                    }
+                }
+                self.resolve(&left)
+            }
+            "simd-neg" | "simd-sqrt" | "simd-abs" | "simd-reduce-add" => {
+                self.expect_arity(call, name, args, 1);
+                let v = resolved.first().cloned().unwrap_or(Ty::Error);
+                match simd_info(&v) {
+                    Some((_, _, scalar)) => {
+                        if name == "simd-reduce-add" {
+                            scalar
+                        } else {
+                            v
+                        }
+                    }
+                    None => {
+                        self.err(call.span, format!("{} expects a SIMD vector", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "simd-lane" => {
+                self.expect_arity(call, name, args, 2);
+                let v = resolved.first().cloned().unwrap_or(Ty::Error);
+                self.expect_int(args, &resolved, 1, name);
+                match simd_info(&v) {
+                    Some((_, _, scalar)) => scalar,
+                    None => {
+                        self.err(call.span, "simd-lane expects a SIMD vector");
+                        Ty::Error
+                    }
+                }
+            }
+            "simd-set-lane" => {
+                self.expect_arity(call, name, args, 3);
+                let v = resolved.first().cloned().unwrap_or(Ty::Error);
+                self.expect_int(args, &resolved, 1, name);
+                match simd_info(&v) {
+                    Some((_, _, scalar)) => {
+                        if args.len() > 2 && !self.coerce(&args[2], resolved[2].clone(), scalar) {
+                            self.err(args[2].span, "simd-set-lane value does not match lane type");
+                        }
+                        self.resolve(&v)
+                    }
+                    None => {
+                        self.err(call.span, "simd-set-lane expects a SIMD vector");
+                        Ty::Error
+                    }
+                }
+            }
+            "Map" | "HashMap" | "OrderedMap" | "map-new" | "hash-map-new" | "ordered-map-new" => {
+                self.expect_arity(call, name, args, 0);
+                let k = self.fresh_var();
+                let v = self.fresh_var();
+                Ty::Named("Prelude.Map".into(), vec![k, v])
+            }
+            "Set" | "HashSet" | "OrderedSet" | "set-new" | "hash-set-new" | "ordered-set-new" => {
+                self.expect_arity(call, name, args, 0);
+                let v = self.fresh_var();
+                Ty::Named("Prelude.Set".into(), vec![v])
+            }
+            "Deque" | "deque-new" => {
+                self.expect_arity(call, name, args, 0);
+                let v = self.fresh_var();
+                Ty::Named("Prelude.Deque".into(), vec![v])
+            }
+            "map-put!" | "map-remove!" | "map-contains?" | "map-get" | "map-get-or" => {
+                let expected_n = match name {
+                    "map-get-or" => 3,
+                    "map-put!" => 3,
+                    _ => 2,
+                };
+                self.expect_arity(call, name, args, expected_n);
+                match resolved.first().and_then(|t| container_args(t, "Map")) {
+                    Some(cs) if cs.len() >= 2 => {
+                        let k = cs[0].clone();
+                        let v = cs[1].clone();
+                        if args.len() > 1 {
+                            if k.is_var() {
+                                self.unify(&k, resolved[1].deref());
+                            } else if !self.coerce(&args[1], resolved[1].clone(), k.clone()) {
+                                self.err(args[1].span, format!("{} key type mismatch", name));
+                            }
+                        }
+                        if args.len() > 2 && name == "map-put!" {
+                            if v.is_var() {
+                                self.unify(&v, resolved[2].deref());
+                            } else if !self.coerce(&args[2], resolved[2].clone(), v.clone()) {
+                                self.err(args[2].span, "map-put! value type mismatch");
+                            }
+                        }
+                        if args.len() > 2 && name == "map-get-or" {
+                            if v.is_var() {
+                                self.unify(&v, resolved[2].deref());
+                            } else if !self.coerce(&args[2], resolved[2].clone(), v.clone()) {
+                                self.err(args[2].span, "map-get-or default type mismatch");
+                            }
+                        }
+                        match name {
+                            "map-get" => Ty::Named("Prelude.Maybe".into(), vec![v]),
+                            "map-get-or" => v,
+                            "map-put!" | "map-remove!" | "map-contains?" => Ty::Bool,
+                            _ => Ty::Bool,
+                        }
+                    }
+                    _ => {
+                        self.err(call.span, format!("{} expects a Map", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "map-len" | "map-clear!" | "map-key-at" | "map-value-at" => {
+                let n = if name == "map-clear!" { 1 } else if name == "map-len" { 1 } else { 2 };
+                self.expect_arity(call, name, args, n);
+                match resolved.first().and_then(|t| container_args(t, "Map")) {
+                    Some(cs) if cs.len() >= 2 => {
+                        if name == "map-key-at" || name == "map-value-at" {
+                            self.expect_int(args, &resolved, 1, name);
+                        }
+                        match name {
+                            "map-len" => Ty::i64(),
+                            "map-clear!" => Ty::Unit,
+                            "map-key-at" => cs[0].clone(),
+                            _ => cs[1].clone(),
+                        }
+                    }
+                    _ => {
+                        self.err(call.span, format!("{} expects a Map", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "set-insert!" | "set-contains?" | "set-remove!" => {
+                self.expect_arity(call, name, args, 2);
+                match resolved.first().and_then(|t| container_inner(t, "Set")) {
+                    Some(elem) => {
+                        if elem.is_var() {
+                            self.unify(&elem, resolved[1].deref());
+                        } else if !self.coerce(&args[1], resolved[1].clone(), elem.clone()) {
+                            self.err(args[1].span, format!("{} element type mismatch", name));
+                        }
+                        Ty::Bool
+                    }
+                    None => {
+                        self.err(call.span, format!("{} expects a Set", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "set-len" | "set-clear!" | "set-at" => {
+                let n = if name == "set-at" { 2 } else { 1 };
+                self.expect_arity(call, name, args, n);
+                match resolved.first().and_then(|t| container_inner(t, "Set")) {
+                    Some(elem) => match name {
+                        "set-len" => Ty::i64(),
+                        "set-clear!" => Ty::Unit,
+                        _ => {
+                            self.expect_int(args, &resolved, 1, name);
+                            elem
+                        }
+                    },
+                    None => {
+                        self.err(call.span, format!("{} expects a Set", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "deque-push-back!" | "deque-push-front!" => {
+                self.expect_arity(call, name, args, 2);
+                match resolved.first().and_then(|t| container_inner(t, "Deque")) {
+                    Some(elem) => {
+                        if elem.is_var() {
+                            self.unify(&elem, resolved[1].deref());
+                        } else if !self.coerce(&args[1], resolved[1].clone(), elem.clone()) {
+                            self.err(args[1].span, format!("{} element type mismatch", name));
+                        }
+                        Ty::Unit
+                    }
+                    None => {
+                        self.err(call.span, format!("{} expects a Deque", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "deque-pop-back" | "deque-pop-front" | "deque-peek-back" | "deque-peek-front" => {
+                self.expect_arity(call, name, args, 1);
+                match resolved.first().and_then(|t| container_inner(t, "Deque")) {
+                    Some(elem) => Ty::Named("Prelude.Maybe".into(), vec![elem]),
+                    None => {
+                        self.err(call.span, format!("{} expects a Deque", name));
+                        Ty::Error
+                    }
+                }
+            }
+            "deque-len" | "deque-clear!" | "deque-at" | "deque-is-empty?" => {
+                let n = if name == "deque-at" { 2 } else { 1 };
+                self.expect_arity(call, name, args, n);
+                match resolved.first().and_then(|t| container_inner(t, "Deque")) {
+                    Some(elem) => match name {
+                        "deque-len" => Ty::i64(),
+                        "deque-clear!" => Ty::Unit,
+                        "deque-is-empty?" => Ty::Bool,
+                        _ => {
+                            self.expect_int(args, &resolved, 1, name);
+                            elem
+                        }
+                    },
+                    None => {
+                        self.err(call.span, format!("{} expects a Deque", name));
+                        Ty::Error
+                    }
                 }
             }
             _ => {

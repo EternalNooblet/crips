@@ -16,6 +16,8 @@ pub struct Codegen<'a> {
     list_types: HashMap<String, String>,
     list_elem_types: HashMap<String, Ty>,
     list_order: Vec<String>,
+    builtin_types: HashMap<String, BuiltinTypeInst>,
+    builtin_order: Vec<String>,
     cane_types: HashMap<String, CaneTypeInst>,
     cane_type_order: Vec<String>,
     helpers: Vec<(String, String, String)>, // (name, prototype, definition)
@@ -53,6 +55,15 @@ struct NamedInst {
     key: String,
     canon: String,
     args: Vec<Ty>,
+    c_name: String,
+}
+
+#[derive(Clone)]
+struct BuiltinTypeInst {
+    key: String,
+    kind: String,
+    elem: Ty,
+    elem2: Ty,
     c_name: String,
 }
 
@@ -155,6 +166,8 @@ impl<'a> Codegen<'a> {
             list_types: HashMap::new(),
             list_elem_types: HashMap::new(),
             list_order: Vec::new(),
+            builtin_types: HashMap::new(),
+            builtin_order: Vec::new(),
             cane_types: HashMap::new(),
             cane_type_order: Vec::new(),
             helpers: Vec::new(),
@@ -285,7 +298,40 @@ impl<'a> Codegen<'a> {
                     let elem = args.first().cloned().unwrap_or(Ty::Error);
                     let inner = self.ctype(&elem);
                     format!("{}*", inner)
-                } else if ["Prelude.Map", "Prelude.Set", "Prelude.Rc", "Prelude.Arc", "Prelude.Weak", "Prelude.Cell", "Prelude.RefCell", "Prelude.Mutex", "Prelude.RwLock"].contains(&canon.as_str()) {
+                } else if canon == "Prelude.RawPtr" {
+                    "uintptr_t".into()
+                } else if let Some((short, _, _)) = simd_info(&Ty::Named(canon.clone(), args.clone())) {
+                    format!("crips_{}", short)
+                } else if canon == "Prelude.Rc" || canon == "Prelude.Arc" || canon == "Prelude.Weak" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    let base = self.ensure_builtin_type("Shared", &elem);
+                    format!("{}*", base)
+                } else if canon == "Prelude.Cell" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    let base = self.ensure_builtin_type("Cell", &elem);
+                    format!("{}*", base)
+                } else if canon == "Prelude.RefCell" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    let base = self.ensure_builtin_type("RefCell", &elem);
+                    format!("{}*", base)
+                } else if canon == "Prelude.Arena" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    let base = self.ensure_builtin_type("Arena", &elem);
+                    format!("{}*", base)
+                } else if canon == "Prelude.Map" {
+                    let k = args.first().cloned().unwrap_or(Ty::Error);
+                    let v = args.get(1).cloned().unwrap_or(Ty::Error);
+                    let base = self.ensure_builtin_type2("Map", &k, &v);
+                    format!("{}*", base)
+                } else if canon == "Prelude.Set" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    let base = self.ensure_builtin_type("Set", &elem);
+                    format!("{}*", base)
+                } else if canon == "Prelude.Deque" {
+                    let elem = args.first().cloned().unwrap_or(Ty::Error);
+                    let base = self.ensure_builtin_type("Deque", &elem);
+                    format!("{}*", base)
+                } else if ["Prelude.Mutex", "Prelude.RwLock"].contains(&canon.as_str()) {
                     self.error(format!("{} is not supported by the native backend yet", canon.rsplit('.').next().unwrap_or(canon)));
                     "int64_t".into()
                 } else {
@@ -348,6 +394,36 @@ impl<'a> Codegen<'a> {
         if !self.errors.contains(&m) {
             self.errors.push(m);
         }
+    }
+
+    fn ensure_builtin_type(&mut self, kind: &str, elem: &Ty) -> String {
+        self.ensure_builtin_type2(kind, elem, &Ty::Error)
+    }
+
+    fn ensure_builtin_type2(&mut self, kind: &str, elem: &Ty, elem2: &Ty) -> String {
+        let m1 = self.mangle(elem);
+        let m2 = if matches!(elem2, Ty::Error) { String::new() } else { format!("_{}", self.mangle(elem2)) };
+        let key = format!("{}_{}{}", sanitize(kind), m1, m2);
+        if let Some(inst) = self.builtin_types.get(&key) {
+            return inst.c_name.clone();
+        }
+        let c_name = format!("crips_{}_{}{}", sanitize(kind), sanitize(&m1), if m2.is_empty() { String::new() } else { sanitize(&m2) });
+        self.builtin_types.insert(
+            key.clone(),
+            BuiltinTypeInst {
+                key: key.clone(),
+                kind: kind.to_string(),
+                elem: elem.clone(),
+                elem2: elem2.clone(),
+                c_name: c_name.clone(),
+            },
+        );
+        self.builtin_order.push(key);
+        let _ = self.ctype(elem);
+        if !matches!(elem2, Ty::Error) {
+            let _ = self.ctype(elem2);
+        }
+        c_name
     }
 
     fn ensure_cane_type(&mut self, ps: &[(Mode, Ty)], ret: &Ty) -> String {
@@ -525,8 +601,24 @@ impl<'a> Codegen<'a> {
             return false;
         }
         match &real {
+            Ty::Text => true,
             Ty::Bytes => true,
-            Ty::Named(canon, _) if canon == "Prelude.Box" || canon == "Prelude.List" => true,
+            Ty::Cane(_, _) => true,
+            Ty::Named(canon, _)
+                if canon == "Prelude.Box"
+                    || canon == "Prelude.List"
+                    || canon == "Prelude.Rc"
+                    || canon == "Prelude.Arc"
+                    || canon == "Prelude.Weak"
+                    || canon == "Prelude.Cell"
+                    || canon == "Prelude.RefCell"
+                    || canon == "Prelude.Arena"
+                    || canon == "Prelude.Map"
+                    || canon == "Prelude.Set"
+                    || canon == "Prelude.Deque" =>
+            {
+                true
+            }
             Ty::Named(canon, args) if canon == "Prelude.Array" => {
                 let _ = args;
                 false
@@ -556,6 +648,196 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    fn ty_has_text(&self, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.ty_has_text_rec(ty, &mut seen)
+    }
+
+    fn ty_has_text_rec(&self, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        let real = self.real(ty);
+        let key = format!("{:?}", real);
+        if !seen.insert(key) {
+            return false;
+        }
+        match &real {
+            Ty::Text => true,
+            Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Box" => {
+                a.first().map(|t| self.ty_has_text_rec(t, seen)).unwrap_or(false)
+            }
+            Ty::Named(c, _)
+                if c == "Prelude.RawPtr"
+                    || c == "Prelude.Array"
+                    || c == "Prelude.Rc"
+                    || c == "Prelude.Arc"
+                    || c == "Prelude.Weak"
+                    || c == "Prelude.Cell"
+                    || c == "Prelude.RefCell"
+                    || c == "Prelude.Arena"
+                    || c == "Prelude.Map"
+                    || c == "Prelude.Set"
+                    || c == "Prelude.Deque" =>
+            {
+                false
+            }
+            Ty::Named(c, args) => {
+                let bp = match self.prog.blueprints.get(c) {
+                    Some(b) => b,
+                    None => return false,
+                };
+                let mut map = HashMap::new();
+                for (i, tp) in bp.type_params.iter().enumerate() {
+                    map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                }
+                match &bp.kind {
+                    BlueprintKindInfo::Record(fs) => fs
+                        .iter()
+                        .any(|f| self.ty_has_text_rec(&subst_ty(&f.ty, &map), seen)),
+                    BlueprintKindInfo::Choice(cs) => cs
+                        .iter()
+                        .any(|c| c.fields.iter().any(|f| self.ty_has_text_rec(&subst_ty(&f.ty, &map), seen))),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn ensure_walk_helper(&mut self, ty: &Ty, escape: bool) -> String {
+        let real = self.real(ty);
+        if !self.ty_has_text(&real) {
+            return String::new();
+        }
+        if matches!(real, Ty::Text) {
+            return if escape { "crips_text_escape_val".into() } else { "crips_text_adopt_val".into() };
+        }
+        let m = self.mangle(&real);
+        let prefix = if escape { "esc" } else { "adopt" };
+        let key = format!("{}_{}", prefix, m);
+        let fname = format!("crips_{}_{}", prefix, sanitize(&m));
+        if self.helper_keys.contains(&key) {
+            return fname;
+        }
+        let cty = self.ctype(&real);
+        let proto = if escape {
+            format!("static {} {}({} v, int to_caller);", cty, fname, cty)
+        } else {
+            format!("static {} {}({} v);", cty, fname, cty)
+        };
+        self.helper_keys.insert(key.clone());
+        self.helpers.push((key.clone(), proto, String::new()));
+        let body = self.build_walk_body(&real, escape);
+        let def = if escape {
+            format!("static {} {}({} v, int to_caller) {{ (void)to_caller; {} return v; }}", cty, fname, cty, body)
+        } else {
+            format!("static {} {}({} v) {{ {} return v; }}", cty, fname, cty, body)
+        };
+        if let Some(h) = self.helpers.iter_mut().find(|(k, _, _)| k == &key) {
+            h.2 = def;
+        }
+        fname
+    }
+
+    fn build_walk_body(&mut self, ty: &Ty, escape: bool) -> String {
+        let call_args = if escape { ", to_caller" } else { "" };
+        match ty {
+            Ty::Named(c, args) if c == "Prelude.List" => {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_walk_helper(&elem, escape);
+                if h.is_empty() {
+                    return String::new();
+                }
+                format!(
+                    "for (size_t __wi = 0; __wi < v.len; __wi++) v.data[__wi] = {}(v.data[__wi]{}); ",
+                    h, call_args
+                )
+            }
+            Ty::Named(c, args) if c == "Prelude.Box" => {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_walk_helper(&elem, escape);
+                if h.is_empty() {
+                    return String::new();
+                }
+                format!("if (v) *v = {}(*v{}); ", h, call_args)
+            }
+            Ty::Named(c, args) => {
+                let bp = match self.prog.blueprints.get(c).cloned() {
+                    Some(b) => b,
+                    None => return String::new(),
+                };
+                let mut map = HashMap::new();
+                for (i, tp) in bp.type_params.iter().enumerate() {
+                    map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                }
+                match &bp.kind {
+                    BlueprintKindInfo::Record(fields) => {
+                        let fs: Vec<(String, Ty)> = fields
+                            .iter()
+                            .map(|f| (f.name.clone(), subst_ty(&f.ty, &map)))
+                            .collect();
+                        let mut body = String::new();
+                        for (name, fty) in fs {
+                            let h = self.ensure_walk_helper(&fty, escape);
+                            if !h.is_empty() {
+                                let cfn = format!("f_{}", sanitize(&name));
+                                body.push_str(&format!("v.{} = {}(v.{}{}); ", cfn, h, cfn, call_args));
+                            }
+                        }
+                        body
+                    }
+                    BlueprintKindInfo::Choice(cases) => {
+                        let cs: Vec<(String, usize, Vec<(String, Ty)>)> = cases
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.name.clone(),
+                                    c.tag,
+                                    c.fields.iter().map(|f| (f.name.clone(), subst_ty(&f.ty, &map))).collect(),
+                                )
+                            })
+                            .collect();
+                        let mut body = String::from("switch (v.tag) { ");
+                        for (cname, tag, fields) in cs {
+                            let mut case_body = String::new();
+                            for (fname, fty) in fields {
+                                let h = self.ensure_walk_helper(&fty, escape);
+                                if !h.is_empty() {
+                                    let cfn = format!("f_{}", sanitize(&fname));
+                                    case_body.push_str(&format!(
+                                        "v.u.c_{}.{} = {}(v.u.c_{}.{}{}); ",
+                                        sanitize(&cname), cfn, h, sanitize(&cname), cfn, call_args
+                                    ));
+                                }
+                            }
+                            body.push_str(&format!("case {}: {{ {} break; }} ", tag, case_body));
+                        }
+                        body.push_str("} ");
+                        body
+                    }
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn walk_wrap(&mut self, ty: &Ty, expr: &str, escape: bool, to_caller: bool) -> String {
+        if !self.ty_has_text(ty) {
+            return expr.to_string();
+        }
+        let real = self.real(ty);
+        if matches!(real, Ty::Text) {
+            return if escape {
+                format!("crips_text_escape_val({}, {})", expr, if to_caller { 1 } else { 0 })
+            } else {
+                format!("crips_text_adopt_val({})", expr)
+            };
+        }
+        let h = self.ensure_walk_helper(&real, escape);
+        if escape {
+            format!("{}({}, {})", h, expr, if to_caller { 1 } else { 0 })
+        } else {
+            format!("{}({})", h, expr)
+        }
+    }
+
     fn ensure_drop_helper(&mut self, ty: &Ty) -> String {
         let real = self.real(ty);
         if !self.ty_needs_drop(&real) {
@@ -578,7 +860,11 @@ impl<'a> Codegen<'a> {
             let f = self.request_impl(idx, "release", &map);
             body.push_str(&format!("{}(v); ", f));
         }
-        if matches!(&real, Ty::Bytes) {
+        if matches!(&real, Ty::Text) {
+            body.push_str("crips_text_release(v); ");
+        } else if matches!(&real, Ty::Cane(_, _)) {
+            body.push_str("if (v && v->env) { crips_env_release(v->env); v->env = NULL; } ");
+        } else if matches!(&real, Ty::Bytes) {
             body.push_str("crips_xfree(v->p); v->p = NULL; v->len = 0; ");
         } else if let Ty::Named(canon, args) = &real {
             if canon == "Prelude.Box" {
@@ -603,6 +889,88 @@ impl<'a> Codegen<'a> {
                     ));
                 }
                 body.push_str("crips_xfree(v->data); } v->data = NULL; v->len = 0; v->cap = 0; ");
+            } else if canon == "Prelude.Rc" || canon == "Prelude.Arc" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Shared", &elem);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                body.push_str(&format!(
+                    "if (v && *v) {{ {}* __p = *v; *v = NULL; if (atomic_fetch_sub(&__p->strong, 1) == 1) {{ ",
+                    base
+                ));
+                if !h.is_empty() {
+                    body.push_str(&format!("{}(&__p->value); ", h));
+                }
+                body.push_str("if (atomic_load(&__p->weak) == 0) crips_xfree(__p); } } ");
+            } else if canon == "Prelude.Weak" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Shared", &elem);
+                body.push_str(&format!(
+                    "if (v && *v) {{ {}* __p = *v; *v = NULL; if (atomic_fetch_sub(&__p->weak, 1) == 1 && atomic_load(&__p->strong) == 0) crips_xfree(__p); }} ",
+                    base
+                ));
+            } else if canon == "Prelude.Cell" || canon == "Prelude.RefCell" {
+                let kind = if canon == "Prelude.Cell" { "Cell" } else { "RefCell" };
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type(kind, &elem);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                body.push_str(&format!("if (v && *v) {{ {}* __p = *v; *v = NULL; ", base));
+                if !h.is_empty() {
+                    body.push_str(&format!("{}(&__p->value); ", h));
+                }
+                body.push_str("crips_xfree(__p); } ");
+            } else if canon == "Prelude.Arena" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Arena", &elem);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                body.push_str(&format!("if (v && *v) {{ {}* __p = *v; *v = NULL; ", base));
+                if !h.is_empty() {
+                    body.push_str(&format!(
+                        "for (size_t __ai = 0; __ai < __p->len; __ai++) {{ {}(&__p->data[__ai]); }} ",
+                        h
+                    ));
+                }
+                body.push_str("crips_xfree(__p->data); crips_xfree(__p); } ");
+            } else if canon == "Prelude.Map" {
+                let k = args.first().cloned().unwrap_or(Ty::Error);
+                let val = args.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &val);
+                let hk = self.ensure_drop_helper(&self.real(&k));
+                let hv = self.ensure_drop_helper(&self.real(&val));
+                let bp = format!("{}*", base);
+                body.push_str(&format!("if (v && *v) {{ {} __p = *v; *v = NULL; for (size_t __mi = 0; __mi < __p->len; __mi++) {{ ", bp));
+                if !hk.is_empty() {
+                    body.push_str(&format!("{}(&__p->keys[__mi]); ", hk));
+                }
+                if !hv.is_empty() {
+                    body.push_str(&format!("{}(&__p->vals[__mi]); ", hv));
+                }
+                body.push_str("} crips_xfree(__p->keys); crips_xfree(__p->vals); crips_xfree(__p); } ");
+            } else if canon == "Prelude.Set" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Set", &elem);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                let bp = format!("{}*", base);
+                body.push_str(&format!("if (v && *v) {{ {} __p = *v; *v = NULL; ", bp));
+                if !h.is_empty() {
+                    body.push_str(&format!(
+                        "for (size_t __si = 0; __si < __p->len; __si++) {{ {}(&__p->data[__si]); }} ",
+                        h
+                    ));
+                }
+                body.push_str("crips_xfree(__p->data); crips_xfree(__p); } ");
+            } else if canon == "Prelude.Deque" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Deque", &elem);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                let bp = format!("{}*", base);
+                body.push_str(&format!("if (v && *v) {{ {} __p = *v; *v = NULL; ", bp));
+                if !h.is_empty() {
+                    body.push_str(&format!(
+                        "for (size_t __di = 0; __di < __p->len; __di++) {{ size_t __dq = (__p->head + __di) % (__p->cap ? __p->cap : 1); {}(&__p->data[__dq]); }} ",
+                        h
+                    ));
+                }
+                body.push_str("crips_xfree(__p->data); crips_xfree(__p); } ");
             }
         }
         if let Ty::Named(canon, args) = &real {
@@ -654,6 +1022,7 @@ impl<'a> Codegen<'a> {
             return None;
         }
         self.ensure_drop_helper(&real);
+        let init_expr = self.walk_wrap(&real, init_expr, false, false);
         let m = sanitize(&self.mangle(&real));
         let guard_ty = format!("crips_DropGuard_{}", m);
         let cleanup = format!("crips_dropguard_{}", m);
@@ -685,6 +1054,22 @@ impl<'a> Codegen<'a> {
         } else {
             expr
         }
+    }
+
+    /// Value being stored into an owned destination. If the source expression
+    /// is a borrowed view of a non-Copy type, deep-clone it so the destination
+    /// owns an independent value; then adopt it out of the temporary frame.
+    fn stored_value(&mut self, src: &Expr, expected: &Ty, code: String) -> String {
+        let exp = self.real(expected);
+        let at = self.real(&self.prog.expr_type(src.id));
+        let borrowed = matches!(at, Ty::View(_) | Ty::Edit(_));
+        let code = if borrowed && !self.is_ptr_like(&exp) && self.ty_needs_drop(&exp) {
+            let h = self.ensure_helper("clone", &exp);
+            format!("{}({})", h, code)
+        } else {
+            code
+        };
+        self.walk_wrap(&exp, &code, false, false)
     }
 
     fn drop_value_stmt(&mut self, ty: &Ty, expr: &str) -> String {
@@ -740,7 +1125,7 @@ impl<'a> Codegen<'a> {
             "clone" => {
                 let body = match ty {
                     Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Never | Ty::Error | Ty::Range(_) => "return v;".to_string(),
-                    Ty::Text => "return v;".to_string(),
+                    Ty::Text => "return crips_str_clone(v);".to_string(),
                     Ty::Bytes => "return crips_bytes_clone(v);".to_string(),
                     Ty::Named(canon, args) if canon == "Prelude.List" => {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
@@ -753,10 +1138,66 @@ impl<'a> Codegen<'a> {
                         let ec = self.ctype(&elem);
                         format!("if (!v) return 0; {}* p = ({}*)crips_xmalloc(sizeof({})); *p = {}(*v); return p;", ec, ec, ec, h)
                     }
+                    Ty::Named(canon, _) if canon == "Prelude.RawPtr" || is_simd_canon(canon) => "return v;".to_string(),
+                    Ty::Named(canon, _) if canon == "Prelude.Rc" || canon == "Prelude.Arc" => {
+                        "if (v) atomic_fetch_add(&v->strong, 1); return v;".to_string()
+                    }
+                    Ty::Named(canon, _) if canon == "Prelude.Weak" => {
+                        "if (v) atomic_fetch_add(&v->weak, 1); return v;".to_string()
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Cell" || canon == "Prelude.RefCell" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        let flags = if canon == "Prelude.RefCell" { " r->borrowing = 0; r->writing = 0; " } else { "" };
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->value = {}(v->value); {} return r;",
+                            cty, cty, h, flags
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Arena" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->len; r->data = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) r->data[i] = {}(v->data[i]); return r;",
+                            cty, cty, e, e, h
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Map" => {
+                        let k = args.first().cloned().unwrap_or(Ty::Error);
+                        let val = args.get(1).cloned().unwrap_or(Ty::Error);
+                        let hk = self.ensure_helper("clone", &k);
+                        let hv = self.ensure_helper("clone", &val);
+                        let kt = self.ctype(&k);
+                        let vt = self.ctype(&val);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->len; r->keys = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); r->vals = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) {{ r->keys[i] = {}(v->keys[i]); r->vals[i] = {}(v->vals[i]); }} return r;",
+                            cty, cty, kt, kt, vt, vt, hk, hv
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Set" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->len; r->data = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) r->data[i] = {}(v->data[i]); return r;",
+                            cty, cty, e, e, h
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Deque" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->cap; r->head = 0; r->data = ({}*)crips_xmalloc((v->cap ? v->cap : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) {{ size_t si = (v->head + i) % (v->cap ? v->cap : 1); r->data[i] = {}(v->data[si]); }} return r;",
+                            cty, cty, e, e, h
+                        )
+                    }
                     Ty::Named(_, _) => {
                         self.build_named_helper("clone", ty, cty)
                     }
-                    Ty::View(_) | Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Task(_) => "return v;".to_string(),
+                    Ty::Cane(_, _) => "if (v.env) crips_env_retain(v.env); return v;".to_string(),
+                    Ty::View(_) | Ty::Edit(_) | Ty::Any(_, _) | Ty::Task(_) => "return v;".to_string(),
                     _ => "return v;".to_string(),
                 };
                 format!("static {} {}({} v) {{ {} }}", cty, fname, cty, body)
@@ -778,6 +1219,8 @@ impl<'a> Codegen<'a> {
                         let h = self.ensure_helper("eq", &elem);
                         format!("if (a == b) return true; if (!a || !b) return false; return {}(*a, *b);", h)
                     }
+                    Ty::Named(canon, _) if canon == "Prelude.RawPtr" => "return a == b;".to_string(),
+                    Ty::Named(canon, _) if is_simd_canon(canon) => "return memcmp(&a, &b, sizeof(a)) == 0;".to_string(),
                     Ty::Named(_, _) => self.build_named_helper("eq", ty, cty),
                     Ty::View(t) | Ty::Edit(t) => {
                         let inner = (**t).clone();
@@ -802,11 +1245,12 @@ impl<'a> Codegen<'a> {
                     }
                     Ty::Float(_) => "return crips_f64_to_str((double)v);".to_string(),
                     Ty::Text => "return v;".to_string(),
-                    Ty::Bytes => "char* p = (char*)crips_xmalloc(5 + v.len * 4); size_t n = 0; p[n++]='#'; p[n++]='b'; p[n++]='\\\"'; for (size_t i=0;i<v.len;i++){ unsigned char c=v.p[i]; n += (size_t)snprintf(p+n, 4, \"%c\", (c>=32 && c<127 && c!='\\\"' && c!='\\\\') ? (char)c : '?'); } p[n++]='\\\"'; crips_str r = { p, n }; return r;".to_string(),
+                    Ty::Named(canon, _) if canon == "Prelude.RawPtr" => "return crips_u64_to_str((uint64_t)v);".to_string(),
+                    Ty::Bytes => "crips_str r = crips_str_alloc_owned(5 + v.len * 4); char* p = (char*)r.p; size_t n = 0; p[n++]='#'; p[n++]='b'; p[n++]='\\\"'; for (size_t i=0;i<v.len;i++){ unsigned char c=v.p[i]; n += (size_t)snprintf(p+n, 4, \"%c\", (c>=32 && c<127 && c!='\\\"' && c!='\\\\') ? (char)c : '?'); } p[n++]='\\\"'; r.len = n; return r;".to_string(),
                     Ty::Named(canon, args) if canon == "Prelude.List" => {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
                         let h = self.ensure_helper("disp", &elem);
-                        format!("crips_str out = crips_str_lit(\"[\", 1); for (size_t i = 0; i < v.len; i++) {{ if (i) out = crips_str_concat(out, crips_str_lit(\" \", 1)); out = crips_str_concat(out, {}(v.data[i])); }} out = crips_str_concat(out, crips_str_lit(\"]\", 1)); return out;", h)
+                        format!("crips_str out = crips_str_lit(\"[\", 1); for (size_t i = 0; i < v.len; i++) {{ if (i) crips_str_append(&out, crips_str_lit(\" \", 1)); crips_str_append(&out, {}(v.data[i])); }} crips_str_append(&out, crips_str_lit(\"]\", 1)); return out;", h)
                     }
                     Ty::Named(_, _) => self.build_named_helper("disp", ty, cty),
                     _ => "return crips_str_lit(\"?\", 1);".to_string(),
@@ -864,9 +1308,9 @@ impl<'a> Codegen<'a> {
                         for (fname, fty) in &fields {
                             let h = self.ensure_helper("disp", fty);
                             let cfn = format!("f_{}", sanitize(fname));
-                            stmts.push_str(&format!(" out = crips_str_concat(out, crips_str_lit(\" \", 1)); out = crips_str_concat(out, {}(v.{}));", h, cfn));
+                            stmts.push_str(&format!(" crips_str_append(&out, crips_str_lit(\" \", 1)); crips_str_append(&out, {}(v.{}));", h, cfn));
                         }
-                        stmts.push_str(" out = crips_str_concat(out, crips_str_lit(\")\", 1)); return out;");
+                        stmts.push_str(" crips_str_append(&out, crips_str_lit(\")\", 1)); return out;");
                         stmts
                     }
                     _ => String::new(),
@@ -928,9 +1372,9 @@ impl<'a> Codegen<'a> {
                             for (fname, fty) in fields {
                                 let h = self.ensure_helper("disp", fty);
                                 let cfn = format!("f_{}", sanitize(fname));
-                                out.push_str(&format!("out = crips_str_concat(out, crips_str_lit(\" \", 1)); out = crips_str_concat(out, {}(v.u.c_{}.{})); ", h, sanitize(cname), cfn));
+                                out.push_str(&format!("crips_str_append(&out, crips_str_lit(\" \", 1)); crips_str_append(&out, {}(v.u.c_{}.{})); ", h, sanitize(cname), cfn));
                             }
-                            out.push_str("out = crips_str_concat(out, crips_str_lit(\")\", 1)); return out; }");
+                            out.push_str("crips_str_append(&out, crips_str_lit(\")\", 1)); return out; }");
                         }
                         out.push_str("} return crips_str_lit(\"?\", 1);");
                         out
@@ -1199,7 +1643,7 @@ impl<'a> Codegen<'a> {
                     return loop_def;
                 }
                 let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
-                let body = self.emit_seq_expr_mode(&info.def.body, ptr_ret);
+                let body = self.emit_seq_expr_mode(&info.def.body, ptr_ret, true);
                 format!("static {} {}({}) {{ {} return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, guards, body)
             }
             JobKind::Impl { impl_idx, method, subst } => {
@@ -1240,7 +1684,7 @@ impl<'a> Codegen<'a> {
                 let safe = crate::range::analyze_body(self.prog, &m.def.body, &rparams);
                 self.safe_ops.extend(safe);
                 let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
-                let body = self.emit_seq_expr_mode(&m.def.body, ptr_ret);
+                let body = self.emit_seq_expr_mode(&m.def.body, ptr_ret, true);
                 format!("static {} {}({}) {{ {} return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, guards, body)
             }
             JobKind::Const { canon, is_static } => {
@@ -1296,7 +1740,7 @@ impl<'a> Codegen<'a> {
                 let safe = crate::range::analyze_body(self.prog, body, &rparams);
                 self.safe_ops.extend(safe);
                 let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
-                let body_expr = self.emit_seq_expr_mode(body, ptr_ret);
+                let body_expr = self.emit_seq_expr_mode(body, ptr_ret, true);
                 let mut sig = vec![format!("void* {}", env_var)];
                 sig.extend(params_c);
                 format!(
@@ -1402,7 +1846,7 @@ impl<'a> Codegen<'a> {
     }
 
     fn emit_seq_expr(&mut self, body: &[Expr]) -> String {
-        self.emit_seq_expr_mode(body, false)
+        self.emit_seq_expr_mode(body, false, false)
     }
 
     fn build_ret_expr(&mut self, e: &Expr) -> String {
@@ -1427,17 +1871,74 @@ impl<'a> Codegen<'a> {
                 format!("({{ {} {} = {{0}}; if ({}) {{ {} }} else {{ {} }} {}; }})", rcty, rv, c, then_stmt, else_stmt, rv)
             }
             ExprKind::Match { scrutinee, arms } => self.build_match_mode(e, scrutinee, arms, true),
-            ExprKind::Do(body) => self.emit_seq_expr_mode(body, true),
-            ExprKind::Unsafe(body) => self.emit_seq_expr_mode(body, true),
+            ExprKind::Do(body) => self.emit_seq_expr_mode(body, true, false),
+            ExprKind::Unsafe(body) => self.emit_seq_expr_mode(body, true, false),
             _ => self.build_expr(e),
         }
     }
 
-    fn emit_seq_expr_mode(&mut self, body: &[Expr], view_ret: bool) -> String {
+    fn body_may_alloc_text(&self, body: &[Expr]) -> bool {
+        body.iter().any(|e| self.expr_may_alloc_text(e))
+    }
+
+    fn expr_may_alloc_text(&self, e: &Expr) -> bool {
+        let ty = self.real(&self.prog.expr_type(e.id));
+        if self.ty_has_text(&ty)
+            && !matches!(e.kind, ExprKind::Var(_) | ExprKind::Text(_) | ExprKind::Unit)
+        {
+            return true;
+        }
+        match &e.kind {
+            ExprKind::Call(c, args) => {
+                if self.expr_may_alloc_text(c) {
+                    return true;
+                }
+                args.iter().any(|a| self.expr_may_alloc_text(a))
+            }
+            ExprKind::Let { value, .. } => self.expr_may_alloc_text(value),
+            ExprKind::Put { object: _, field: _, value } => self.expr_may_alloc_text(value),
+            ExprKind::Get { object, .. } => self.expr_may_alloc_text(object),
+            ExprKind::If { cond, then_branch, else_branch } => {
+                self.expr_may_alloc_text(cond)
+                    || self.expr_may_alloc_text(then_branch)
+                    || self.expr_may_alloc_text(else_branch)
+            }
+            ExprKind::Do(b) | ExprKind::Unsafe(b) => self.body_may_alloc_text(b),
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr_may_alloc_text(scrutinee)
+                    || arms.iter().any(|a| {
+                        a.guard.as_ref().map(|g| self.expr_may_alloc_text(g)).unwrap_or(false)
+                            || self.body_may_alloc_text(&a.body)
+                    })
+            }
+            ExprKind::While { cond, body } => {
+                self.expr_may_alloc_text(cond) || self.body_may_alloc_text(body)
+            }
+            ExprKind::Loop { body } => self.body_may_alloc_text(body),
+            ExprKind::For { iter, body, .. } => {
+                self.expr_may_alloc_text(iter) || self.body_may_alloc_text(body)
+            }
+            ExprKind::Break(Some(v)) | ExprKind::Return(Some(v)) | ExprKind::Try(v)
+            | ExprKind::Spawn(v) | ExprKind::Await(v) => self.expr_may_alloc_text(v),
+            ExprKind::Lambda { body, .. } => self.body_may_alloc_text(body),
+            _ => false,
+        }
+    }
+
+    fn emit_seq_expr_mode(&mut self, body: &[Expr], view_ret: bool, fn_body: bool) -> String {
         self.scopes.push(HashMap::new());
         let tasklist = self.fresh("tasks");
         self.task_scopes.push((tasklist.clone(), false));
-        let mut stmts = String::new();
+        let need_frame = self.body_may_alloc_text(body);
+        let tf = self.fresh("tf");
+        let mut stmts = if need_frame {
+            format!(
+                "__attribute__((cleanup(crips_tmp_frame_cleanup))) crips_tmp_frame {} = {{0}}; crips_tmp_push(&{}, {}); ",
+                tf, tf, if fn_body { 1 } else { 0 }
+            )
+        } else {
+            String::new()
+        };
         let mut last_val = String::from("0");
         for (i, e) in body.iter().enumerate() {
             let is_last = i + 1 == body.len();
@@ -1479,10 +1980,16 @@ impl<'a> Codegen<'a> {
                 _ => {
                     if is_last {
                         stmts.push_str(&self.moved_mark_stmt(e));
-                        last_val = if view_ret && self.is_ptr_like(&self.real(&self.prog.expr_type(e.id))) {
+                        let lt = self.real(&self.prog.expr_type(e.id));
+                        let raw = if view_ret && self.is_ptr_like(&lt) {
                             self.build_ret_expr(e)
                         } else {
                             self.build_val(e)
+                        };
+                        last_val = if need_frame && self.ty_has_text(&lt) {
+                            self.walk_wrap(&lt, &raw, true, fn_body)
+                        } else {
+                            raw
                         };
                     } else {
                         let v = self.build_expr(e);
@@ -1565,8 +2072,11 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.real(ty.deref())
                 };
-                let pre = if matches!(self.real(&expected), Ty::Any(_, _)) { String::new() } else { self.moved_mark_stmt(value) };
+                let at = self.real(&self.prog.expr_type(value.id));
+                let borrowed = matches!(at, Ty::View(_) | Ty::Edit(_));
+                let pre = if matches!(self.real(&expected), Ty::Any(_, _)) || borrowed { String::new() } else { self.moved_mark_stmt(value) };
                 let v = self.build_expected_val(value, &expected);
+                let v = self.stored_value(value, &expected, v);
                 let (target, ptr_like) = if let Some(fname) = field {
                     let cfield = format!("f_{}", sanitize(fname));
                     if self.is_ptr_like(&ty) {
@@ -1661,6 +2171,7 @@ impl<'a> Codegen<'a> {
                             String::new()
                         };
                         let val = self.build_expr(v);
+                        let val = self.walk_wrap(&ctx.result_ty, &val, true, true);
                         return format!("({{ {} {} = {}; break; }})", pre, rv, val);
                     }
                 }
@@ -1685,6 +2196,7 @@ impl<'a> Codegen<'a> {
                         } else {
                             val
                         };
+                        let val = self.walk_wrap(&exp_real, &val, true, true);
                         format!("({{ {} return ({})({}); }})", pre, ret_cty, val)
                     }
                     None => format!("({{ return ({})(0); }})", ret_cty),
@@ -1706,7 +2218,13 @@ impl<'a> Codegen<'a> {
                 let _ = rc_ct;
                 let tramp = self.ensure_task_tramp(&r, &it, &cane_ct);
                 let spawn_pre = String::new();
-                let code = self.build_expr(inner);
+                let mut code = self.build_expr(inner);
+                if let ExprKind::Var(vn) = &inner.kind {
+                    if self.lookup_var(vn).is_some() && matches!(&it, Ty::Cane(_, _)) {
+                        let h = self.ensure_helper("clone", &it);
+                        code = format!("{}({})", h, code);
+                    }
+                }
                 let scope_reg = if let Some((tl, used)) = self.task_scopes.last_mut() {
                     *used = true;
                     format!("crips_tasklist_add(&{}, __tc); ", tl)
@@ -1950,11 +2468,19 @@ impl<'a> Codegen<'a> {
                             continue;
                         }
                     }
-                    if !self.type_is_copy(&exp) {
+                    if !self.type_is_copy(&exp) && !matches!(at, Ty::View(_) | Ty::Edit(_)) {
                         mark_pre.push_str(&self.moved_mark_stmt(a));
                     }
                 }
-                vals.push(self.build_expr(a));
+                let mut code = self.build_expr(a);
+                if let Some(exp) = expected_fields.get(i) {
+                    let exp = self.real(exp);
+                    if !self.type_is_copy(&exp) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                        let h = self.ensure_helper("clone", &exp);
+                        code = format!("{}({})", h, code);
+                    }
+                }
+                vals.push(code);
             }
             let ctor = self.emit_ctor(&blueprint, &case, &vals, &ty);
             return if mark_pre.is_empty() {
@@ -1975,13 +2501,21 @@ impl<'a> Codegen<'a> {
         // general callee value
         let cv = self.build_expr(callee);
         let cty = self.real(&self.prog.expr_type(callee.id));
-        let (params, ret) = match cty {
-            Ty::Cane(ps, r) => (ps, *r),
+        let (params, ret, cv_is_ptr) = match cty {
+            Ty::Cane(ps, r) => (ps, *r, false),
+            Ty::View(inner) | Ty::Edit(inner) => match *inner {
+                Ty::Cane(ps, r) => (ps, *r, true),
+                _ => {
+                    self.error("attempt to call a non-cane value in native codegen");
+                    return "0".into();
+                }
+            },
             _ => {
                 self.error("attempt to call a non-cane value in native codegen");
                 return "0".into();
             }
         };
+        let cv = if cv_is_ptr { format!("(*({}))", cv) } else { cv };
         let modes: Vec<Mode> = params.iter().map(|(m, _)| *m).collect();
         let formal: Vec<(Mode, Ty)> = params.iter().map(|(m, t)| (*m, t.clone())).collect();
         let mut pre = String::new();
@@ -2063,9 +2597,14 @@ impl<'a> Codegen<'a> {
                 if let Some(lv) = self.build_lvalue(a) {
                     return (format!("(&({}))", lv), String::new());
                 }
+                let code = self.build_expr(a);
+                if self.ty_needs_drop(inner) {
+                    if let Some((gstmt, cname, _gv)) = self.make_guard(inner, &code) {
+                        return (format!("(&({}))", cname), gstmt);
+                    }
+                }
                 let tmp = self.fresh("arg");
                 let cty = self.ctype(inner);
-                let code = self.build_expr(a);
                 (format!("(&{})", tmp), format!("{} {} = {}; ", cty, tmp, code))
             }
             Mode::Edit => {
@@ -2096,12 +2635,29 @@ impl<'a> Codegen<'a> {
         let r_ct = self.ctype(r);
         let proto = format!("static void* {}(void* p);", fname);
         let def = format!(
-            "static void* {}(void* p) {{ {} c = *(({}*)p); crips_xfree(p); {} r = c.fn(c.env); {}* out = ({}*)crips_xmalloc(sizeof({})); *out = r; return (void*)out; }}",
+            "static void* {}(void* p) {{ {} c = *(({}*)p); crips_xfree(p); {} r = c.fn(c.env); if (c.env) crips_env_release(c.env); {}* out = ({}*)crips_xmalloc(sizeof({})); *out = r; return (void*)out; }}",
             fname, cane_ct, cane_ct, r_ct, r_ct, r_ct, r_ct
         );
         let _ = cane_ty;
         self.helpers.push((key, proto, def));
         fname
+    }
+
+    fn maybe_tags(&self) -> (usize, usize) {
+        let mut some = 0usize;
+        let mut none = 1usize;
+        if let Some(bp) = self.prog.blueprints.get("Prelude.Maybe") {
+            if let BlueprintKindInfo::Choice(cases) = &bp.kind {
+                for c in cases {
+                    if c.name == "Some" {
+                        some = c.tag;
+                    } else if c.name == "None" {
+                        none = c.tag;
+                    }
+                }
+            }
+        }
+        (some, none)
     }
 
     fn tag_for(&mut self, ty: &Ty) -> i32 {
@@ -2486,7 +3042,7 @@ impl<'a> Codegen<'a> {
             };
             let body = if view_ret && self.is_ptr_like(&rty) {
                 if arm.body.last().map(|x| self.is_ptr_like(&self.real(&self.prog.expr_type(x.id)))).unwrap_or(false) {
-                    self.emit_seq_expr_mode(&arm.body, true)
+                    self.emit_seq_expr_mode(&arm.body, true, false)
                 } else {
                     self.emit_seq_expr(&arm.body)
                 }
@@ -2507,13 +3063,19 @@ impl<'a> Codegen<'a> {
         match pat {
             Pattern::Wild(_) => "1".into(),
             Pattern::Var(name, _) => {
-                let cty = self.ctype(ty);
-                let cname = self.fresh(&format!("pb_{}", sanitize(name)));
                 let init = self.maybe_clone_value(ty, path.to_string());
-                binds.push_str(&format!("{} {} = {}; ", cty, cname, init));
-                // register binding for guard/body scope
-                if let Some(scope) = self.scopes.last_mut() {
-                    scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: None, mutable: false });
+                if let Some((gstmt, cname, gv)) = self.make_guard(ty, &init) {
+                    binds.push_str(&gstmt);
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: Some(gv), mutable: false });
+                    }
+                } else {
+                    let cty = self.ctype(ty);
+                    let cname = self.fresh(&format!("pb_{}", sanitize(name)));
+                    binds.push_str(&format!("{} {} = {}; ", cty, cname, init));
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: None, mutable: false });
+                    }
                 }
                 "1".into()
             }
@@ -2620,6 +3182,43 @@ impl<'a> Codegen<'a> {
                 cty, itmp, ival, cty, ivar, itmp, ivar, itmp, ivar, binds, cond, b
             );
         }
+        if let Some(impl_idx) = self.prog.call_impls.get(&_e.id).copied() {
+            let imp = self.prog.impls[impl_idx].clone();
+            if let Some(method) = imp.methods.get("next").cloned() {
+                let subst = self.prog.call_substs.get(&_e.id).cloned().unwrap_or_default();
+                let mut map = subst.clone();
+                map.insert("Self".to_string(), imp.ty.clone());
+                let ret_ty = self.real_in(&method.sig.ret, &map);
+                if let Ty::Named(_, targs) = &ret_ty {
+                    if let Some(elem) = targs.first().cloned() {
+                        let base_ty = match &iplain {
+                            Ty::View(t) | Ty::Edit(t) => (**t).clone(),
+                            t => t.clone(),
+                        };
+                        let ict = self.ctype(&base_ty);
+                        let mct = self.ctype(&ret_ty);
+                        let ect = self.ctype(&elem);
+                        let next_fn = self.request_impl(impl_idx, "next", &subst);
+                        let (some_tag, none_tag) = self.maybe_tags();
+                        let mvar = self.fresh("itm");
+                        let elvar = self.fresh("el");
+                        let tf = self.fresh("tf");
+                        self.loops.push(LoopCtx { result_var: None, result_ty: Ty::Unit });
+                        self.scopes.push(HashMap::new());
+                        let mut binds = String::new();
+                        let cond = self.pattern_cond(pattern, &elvar, &elem, &mut binds);
+                        let b = self.emit_seq_expr(body);
+                        self.scopes.pop();
+                        self.loops.pop();
+                        let _ = some_tag;
+                        return format!(
+                            "({{ {} __it = {}; for (;;) {{ __attribute__((cleanup(crips_tmp_frame_cleanup))) crips_tmp_frame {} = {{0}}; crips_tmp_push(&{}, 0); {} {} = {}(&__it); if ({}.tag == {}) {{ break; }} {} {} = {}.u.c_Some.f_value; {} if (!({})) crips_panic(\"for pattern did not match\"); (void)({}); }} 0; }})",
+                            ict, ival, tf, tf, mct, mvar, next_fn, mvar, none_tag, ect, elvar, mvar, binds, cond, b
+                        );
+                    }
+                }
+            }
+        }
         // List iteration
         let ltmp = self.fresh("list");
         let lsc = match &self.real(&iplain) {
@@ -2688,6 +3287,9 @@ impl<'a> Codegen<'a> {
                     expr = format!("{}({})", h, expr);
                 } else if matches!(vi_real, Ty::Any(_, _)) {
                     expr = self.clear_any_origin(expr, &vi_real);
+                }
+                if self.ty_has_text(&vi_real) {
+                    expr = self.walk_wrap(&vi_real, &expr, false, false);
                 }
                 captures.push(Capture { name: name.clone(), c_name: format!("c_{}", sanitize(name)), cty, expr, ty: vi_real });
             }
@@ -2828,9 +3430,10 @@ impl<'a> Codegen<'a> {
             err_val
         };
         // Construct return Outcome Err using the return type's case field name ("error").
+        let escaped_err = self.walk_wrap(&ret, "__r", true, true);
         format!(
-            "({{ {} {} = {}; if ({}.tag != 0) {{ {} __r = {{0}}; __r.tag = 1; __r.u.c_Err.f_error = {}; return __r; }} {}.u.c_Ok.f_value; }})",
-            ict, itmp, iv, itmp, rcty, converted, itmp
+            "({{ {} {} = {}; if ({}.tag != 0) {{ {} __r = {{0}}; __r.tag = 1; __r.u.c_Err.f_error = {}; return {}; }} {}.u.c_Ok.f_value; }})",
+            ict, itmp, iv, itmp, rcty, converted, escaped_err, itmp
         )
     }
 
@@ -2926,12 +3529,16 @@ impl<'a> Codegen<'a> {
             "format" => self.build_format(call, args),
             "text-len" => format!("crips_utf8_count({})", self.build_val(&args[0])),
             "text-concat" | "concat" => {
-                let mut out = "crips_str_empty()".to_string();
+                if args.is_empty() {
+                    return "crips_str_empty()".into();
+                }
+                let mut body = String::from("crips_str __c = crips_str_empty(); ");
                 for a in args {
                     let c = self.build_val(a);
-                    out = format!("crips_str_concat({}, {})", out, c);
+                    body.push_str(&format!("crips_str_append(&__c, {}); ", c));
                 }
-                out
+                body.push_str("__c;");
+                format!("({{ {} }})", body)
             }
             "text-trim" => format!("crips_text_trim({})", self.build_val(&args[0])),
             "text-contains" => format!("crips_text_contains({}, {})", self.build_val(&args[0]), self.build_val(&args[1])),
@@ -3009,12 +3616,20 @@ impl<'a> Codegen<'a> {
                 let mut pre = String::new();
                 if !self.type_is_copy(&elem) {
                     for a in args {
-                        pre.push_str(&self.moved_mark_stmt(a));
+                        let at = self.real(&self.prog.expr_type(a.id));
+                        if !matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                            pre.push_str(&self.moved_mark_stmt(a));
+                        }
                     }
                 }
                 let mut body = format!("{} __l = crips_new_{}(); ", lname, lname);
                 for a in args {
-                    let c = self.build_val(a);
+                    let mut c = self.build_val(a);
+                    let at = self.real(&self.prog.expr_type(a.id));
+                    if !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                        let h = self.ensure_helper("clone", &elem);
+                        c = format!("{}({})", h, c);
+                    }
                     body.push_str(&format!("crips_push_{}(&__l, {}); ", lname, c));
                 }
                 body.push_str("__l;");
@@ -3048,8 +3663,11 @@ impl<'a> Codegen<'a> {
                     Ty::Named(c, a2) if c == "Prelude.List" => (a2.first().cloned().unwrap_or(Ty::Error), true),
                     _ => (Ty::Error, false),
                 };
-                let pre = if moved && !self.type_is_copy(&elem) { self.moved_mark_stmt(&args[2]) } else { String::new() };
+                let at2 = self.real(&self.prog.expr_type(args[2].id));
+                let borrowed2 = matches!(at2, Ty::View(_) | Ty::Edit(_));
+                let pre = if moved && !self.type_is_copy(&elem) && !borrowed2 { self.moved_mark_stmt(&args[2]) } else { String::new() };
                 let v = self.build_val(&args[2]);
+                let v = self.stored_value(&args[2], &elem, v);
                 let idx = self.build_expr(&args[1]);
                 match &inner {
                     Ty::Named(c, a2) if c == "Prelude.List" => {
@@ -3088,8 +3706,11 @@ impl<'a> Codegen<'a> {
                     Ty::Named(c, a2) if c == "Prelude.List" => a2.first().cloned().unwrap_or(Ty::Error),
                     _ => Ty::Error,
                 };
-                let pre = if !self.type_is_copy(&moved_elem) { self.moved_mark_stmt(&args[1]) } else { String::new() };
+                let at1 = self.real(&self.prog.expr_type(args[1].id));
+                let borrowed1 = matches!(at1, Ty::View(_) | Ty::Edit(_));
+                let pre = if !self.type_is_copy(&moved_elem) && !borrowed1 { self.moved_mark_stmt(&args[1]) } else { String::new() };
                 let v = self.build_val(&args[1]);
+                let v = self.stored_value(&args[1], &moved_elem, v);
                 match &inner {
                     Ty::Named(c, a2) if c == "Prelude.List" => {
                         let elem = a2.first().cloned().unwrap_or(Ty::Error);
@@ -3157,15 +3778,18 @@ impl<'a> Codegen<'a> {
                     _ => "0".into(),
                 }
             }
-            "box" => {
+            "box" | "Box" => {
                 let t = self.real(&self.prog.expr_type(call.id));
                 let elem = match &t {
                     Ty::Named(c, a) if c == "Prelude.Box" => a.first().cloned().unwrap_or(Ty::Error),
                     _ => arg_ty(self, 0),
                 };
                 let ect = self.ctype(&elem);
-                let pre = if !self.type_is_copy(&elem) { self.moved_mark_stmt(&args[0]) } else { String::new() };
+                let at0 = self.real(&self.prog.expr_type(args[0].id));
+                let borrowed0 = matches!(at0, Ty::View(_) | Ty::Edit(_));
+                let pre = if !self.type_is_copy(&elem) && !borrowed0 { self.moved_mark_stmt(&args[0]) } else { String::new() };
                 let v = self.build_expr(&args[0]);
+                let v = self.stored_value(&args[0], &elem, v);
                 format!("({{ {}{}* __b = ({}*)crips_xmalloc(sizeof({})); *__b = {}; __b; }})", pre, ect, ect, ect, v)
             }
             "clone" => {
@@ -3195,14 +3819,15 @@ impl<'a> Codegen<'a> {
                 let pcty = self.ctype(&pty);
                 let lname = self.ensure_list_type(&Ty::Text);
                 self.ensure_list_ops(&Ty::Text);
-                let mut out = format!("({{ {} __p; __p.f_code = {}; __p.f_message = {}; __p.f_context = crips_new_{}(); ", pcty, c_str_lit("error"), self.build_val(&args[0]), lname);
+                let msg = self.build_val(&args[0]);
+                let mut out = format!("({{ {} __p; __p.f_code = {}; __p.f_message = crips_str_clone({}); __p.f_context = crips_new_{}(); ", pcty, c_str_lit("error"), msg, lname);
                 for a in args.iter().skip(1) {
                     let t = self.real(&self.prog.expr_type(a.id));
                     let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
                     let h = self.ensure_helper("disp", &inner);
                     let c = self.build_expr(a);
                     let val = self.load(&c, &t);
-                    out.push_str(&format!("crips_push_{}(&__p.f_context, {}({})); ", lname, h, val));
+                    out.push_str(&format!("crips_push_{}(&__p.f_context, crips_str_clone({}({}))); ", lname, h, val));
                 }
                 out.push_str("__p; })");
                 out
@@ -3212,7 +3837,9 @@ impl<'a> Codegen<'a> {
                 let m = self.build_val(&args[1]);
                 let lname = self.ensure_list_type(&Ty::Text);
                 self.ensure_list_ops(&Ty::Text);
-                format!("({{ {} __p = {}; crips_push_{}(&__p.f_context, {}); __p; }})", self.ctype(&Ty::Named("Prelude.Problem".into(), vec![])), p, lname, m)
+                let pty = Ty::Named("Prelude.Problem".into(), vec![]);
+                let clone = self.ensure_helper("clone", &pty);
+                format!("({{ {} __p = {}({}); crips_push_{}(&__p.f_context, crips_str_clone({})); __p; }})", self.ctype(&pty), clone, p, lname, m)
             }
             "bytes-zero" => format!("crips_bytes_zeros((int64_t)({}))", self.build_expr(&args[0])),
             "bytes-filled" => format!("crips_bytes_filled((int64_t)({}), (uint8_t)({}))", self.build_expr(&args[0]), self.build_expr(&args[1])),
@@ -3265,7 +3892,7 @@ impl<'a> Codegen<'a> {
                         let err = problem(self, c_str_lit("cannot read file"));
                         let ok_val_t = match &rty { Ty::Named(_, a) if a.len() == 2 => a[0].clone(), _ => Ty::Text };
                         let _ = ok_val_t;
-                        let ok_ctor = format!("({{ {} __r = {{0}}; __r.tag = 0; __r.u.c_Ok.f_value = (crips_str){{ (const char*)__b.p, __b.len }}; __r; }})", rcty);
+                        let ok_ctor = format!("({{ {} __r = {{0}}; __r.tag = 0; __r.u.c_Ok.f_value = crips_str_from_raw_owned((char*)__b.p, __b.len); __r; }})", rcty);
                         let err_ctor = format!("({{ {} __r = {{0}}; __r.tag = 1; __r.u.c_Err.f_error = {}; __r; }})", rcty, err);
                         return format!("({{ int __ok = 0; crips_bytes __b = crips_read_file({}, &__ok); __ok ? {} : {}; }})", path, ok_ctor, err_ctor);
                     }
@@ -3290,6 +3917,883 @@ impl<'a> Codegen<'a> {
                         let ok_ctor = format!("({{ {} __r = {{0}}; __r.tag = 0; __r.u.c_Ok.f_value = __v; __r; }})", rcty);
                         let err_ctor = format!("({{ {} __r = {{0}}; __r.tag = 1; __r.u.c_Err.f_error = {}; __r; }})", rcty, err);
                         return format!("({{ double __v = 0; int __ok = crips_parse_f64({}, &__v); __ok ? {} : {}; }})", s, ok_ctor, err_ctor);
+                    }
+                }
+            }
+            "ptr-null" => "((uintptr_t)0)".into(),
+            "ptr-from-int" => {
+                let a = self.build_expr(&args[0]);
+                format!("((uintptr_t)(int64_t)({}))", a)
+            }
+            "ptr-to-int" => {
+                let a = self.build_expr(&args[0]);
+                format!("((int64_t)(uintptr_t)({}))", a)
+            }
+            "ptr-cast" => {
+                let a = self.build_expr(&args[0]);
+                format!("((uintptr_t)({}))", a)
+            }
+            "ptr-add" | "ptr-offset" => {
+                let a = self.build_expr(&args[0]);
+                let b = self.build_expr(&args[1]);
+                format!("((uintptr_t)((uintptr_t)({}) + (intptr_t)(int64_t)({})))", a, b)
+            }
+            "ptr-sub" => {
+                let a = self.build_expr(&args[0]);
+                let b = self.build_expr(&args[1]);
+                format!("((uintptr_t)((uintptr_t)({}) - (intptr_t)(int64_t)({})))", a, b)
+            }
+            "ptr-diff" => {
+                let a = self.build_expr(&args[0]);
+                let b = self.build_expr(&args[1]);
+                format!("((int64_t)((intptr_t)(uintptr_t)({}) - (intptr_t)(uintptr_t)({})))", a, b)
+            }
+            "ptr-eq?" => {
+                let a = self.build_expr(&args[0]);
+                let b = self.build_expr(&args[1]);
+                format!("((uintptr_t)({}) == (uintptr_t)({}))", a, b)
+            }
+            "ptr-read" => {
+                let p = self.build_expr(&args[0]);
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let ct = self.ctype(&rt);
+                format!("(*(({}*)(uintptr_t)({})))", ct, p)
+            }
+            "ptr-write!" => {
+                let pt = arg_ty(self, 0);
+                let t = raw_ptr_inner(&pt).unwrap_or(Ty::Unit);
+                let ct = self.ctype(&t);
+                let p = self.build_expr(&args[0]);
+                let v = self.build_val(&args[1]);
+                format!("({{ *(({}*)(uintptr_t)({})) = ({})({}); (int64_t)0; }})", ct, p, ct, v)
+            }
+            "ptr-copy!" => {
+                let d = self.build_expr(&args[0]);
+                let s = self.build_expr(&args[1]);
+                let n = self.build_expr(&args[2]);
+                format!(
+                    "(memmove((void*)(uintptr_t)({}), (const void*)(uintptr_t)({}), (size_t)(int64_t)({})), (int64_t)0)",
+                    d, s, n
+                )
+            }
+            "ptr-addr" => {
+                if let Some(lv) = self.build_lvalue(&args[0]) {
+                    format!("((uintptr_t)(&({})))", lv)
+                } else {
+                    let c = self.build_expr(&args[0]);
+                    format!("((uintptr_t)({}))", c)
+                }
+            }
+            "alloc" => {
+                let n = self.build_expr(&args[0]);
+                format!("((uintptr_t)malloc((size_t)(int64_t)({})))", n)
+            }
+            "dealloc" => {
+                let p = self.build_expr(&args[0]);
+                format!("(free((void*)(uintptr_t)({})), (int64_t)0)", p)
+            }
+            "realloc" => {
+                let p = self.build_expr(&args[0]);
+                let n = self.build_expr(&args[1]);
+                format!("((uintptr_t)realloc((void*)(uintptr_t)({}), (size_t)(int64_t)({})))", p, n)
+            }
+            "unchecked-add" | "unchecked-sub" | "unchecked-mul" | "unchecked-div" | "unchecked-rem" => {
+                let t = self.real(&self.prog.expr_type(call.id));
+                let ct = self.ctype(&t);
+                let a = self.build_expr(&args[0]);
+                let b = self.build_expr(&args[1]);
+                let op = match name {
+                    "unchecked-add" => "+",
+                    "unchecked-sub" => "-",
+                    "unchecked-mul" => "*",
+                    "unchecked-div" => "/",
+                    _ => "%",
+                };
+                if matches!(t, Ty::Float(_)) && op == "%" {
+                    "0.0".into()
+                } else {
+                    format!("(({})(({}) {} ({})))", ct, a, op, b)
+                }
+            }
+            "unchecked-neg" => {
+                let t = self.real(&self.prog.expr_type(call.id));
+                let ct = self.ctype(&t);
+                let a = self.build_expr(&args[0]);
+                format!("(({})(-({})))", ct, a)
+            }
+            "unchecked-at" => {
+                let t = arg_ty(self, 0);
+                let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let idx = self.build_expr(&args[1]);
+                match &inner {
+                    Ty::Named(c, a2) if c == "Prelude.List" => {
+                        let elem = a2.first().cloned().unwrap_or(Ty::Error);
+                        let lname = self.ensure_list_type(&elem);
+                        self.ensure_list_ops(&elem);
+                        let raw = format!("({{ {} __ul = {}; __ul.data[(size_t)(int64_t)({})]; }})", lname, val, idx);
+                        self.maybe_clone_value(&elem, raw)
+                    }
+                    Ty::Bytes => {
+                        format!("({{ crips_bytes __ub = {}; (int64_t)__ub.p[(size_t)(int64_t)({})]; }})", val, idx)
+                    }
+                    Ty::Text => format!("crips_text_at({}, {})", val, idx),
+                    _ => "0".into(),
+                }
+            }
+            "unchecked-set-at!" => {
+                let t = arg_ty(self, 0);
+                let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
+                let idx = self.build_expr(&args[1]);
+                match &inner {
+                    Ty::Named(c, a2) if c == "Prelude.List" => {
+                        let elem = a2.first().cloned().unwrap_or(Ty::Error);
+                        let lname = self.ensure_list_type(&elem);
+                        self.ensure_list_ops(&elem);
+                        let ptr = match self.build_lvalue(&args[0]) {
+                            Some(lv) => format!("(&({}))", lv),
+                            None => {
+                                if matches!(t, Ty::Edit(_)) {
+                                    self.build_expr(&args[0])
+                                } else {
+                                    self.error("unchecked-set-at! requires an addressable list in native codegen");
+                                    "0".into()
+                                }
+                            }
+                        };
+                        let v = self.build_val(&args[2]);
+                        format!("({{ {}* __ul = {}; __ul->data[(size_t)(int64_t)({})] = {}; (int64_t)0; }})", lname, ptr, idx, v)
+                    }
+                    Ty::Bytes => {
+                        let b0 = self.build_expr(&args[0]);
+                        let b = if self.is_ptr_like(&t) { format!("(*({}))", b0) } else { b0 };
+                        let v = self.build_val(&args[2]);
+                        format!("({{ crips_bytes __ub = {}; __ub.p[(size_t)(int64_t)({})] = (uint8_t)({}); (int64_t)0; }})", b, idx, v)
+                    }
+                    _ => "0".into(),
+                }
+            }
+            "unchecked-i8" | "unchecked-i16" | "unchecked-i32" | "unchecked-i64" | "unchecked-u8"
+            | "unchecked-u16" | "unchecked-u32" | "unchecked-u64" | "unchecked-isize" | "unchecked-usize"
+            | "unchecked-f32" | "unchecked-f64" | "unchecked-char" | "unchecked-bool" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let ct = self.ctype(&rt);
+                let a = self.build_expr(&args[0]);
+                format!("(({})({}))", ct, a)
+            }
+            "asm" => {
+                let mut asm = String::new();
+                if let ExprKind::Text(t) = &args[0].kind {
+                    asm = t.clone();
+                } else {
+                    self.error("asm expects a literal text template");
+                }
+                format!("({{ __asm__ volatile(\"{}\"); (int64_t)0; }})", c_escape(&asm))
+            }
+            "popcount" | "clz" | "ctz" | "byte-swap" => {
+                let a = self.build_expr(&args[0]);
+                let expr = match name {
+                    "popcount" => format!("__builtin_popcountll((unsigned long long)(uint64_t)({}))", a),
+                    "clz" => format!("((uint64_t)({}) == 0 ? 64 : __builtin_clzll((unsigned long long)(uint64_t)({})))", a, a),
+                    "ctz" => format!("((uint64_t)({}) == 0 ? 64 : __builtin_ctzll((unsigned long long)(uint64_t)({})))", a, a),
+                    _ => format!("__builtin_bswap64((unsigned long long)(uint64_t)({}))", a),
+                };
+                format!("((int64_t)({}))", expr)
+            }
+            "fence" => "(__sync_synchronize(), (int64_t)0)".into(),
+            "rc-new" | "arc-new" | "Rc" | "Arc" | "cell-new" | "Cell" | "refcell-new" | "RefCell" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let (kind, short) = if name.contains("rc-") || name == "Rc" || name == "Arc" {
+                    if name == "arc-new" || name == "Arc" { ("Shared", "Arc") } else { ("Shared", "Rc") }
+                } else if name.contains("refcell") || name == "RefCell" {
+                    ("RefCell", "RefCell")
+                } else {
+                    ("Cell", "Cell")
+                };
+                let _ = short;
+                let elem = container_inner(&rt, short).unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type(kind, &elem);
+                let ct = self.ctype(&rt);
+                let v = self.build_val(&args[0]);
+                let h = self.ensure_helper("clone", &elem);
+                let cloned = format!("{}({})", h, v);
+                let cloned = self.walk_wrap(&elem, &cloned, false, false);
+                let init = if kind == "Shared" {
+                    "atomic_init(&__p->strong, 1); atomic_init(&__p->weak, 0); "
+                } else if kind == "RefCell" {
+                    "__p->borrowing = 0; __p->writing = 0; "
+                } else {
+                    ""
+                };
+                let _ = ct;
+                let bp = format!("{}*", base);
+                format!(
+                    "({{ {} __p = ({} )crips_xmalloc(sizeof(*__p)); {}__p->value = {}; __p; }})",
+                    bp, bp, init, cloned
+                )
+            }
+            "rc-clone" | "arc-clone" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let short = if name == "rc-clone" { "Rc" } else { "Arc" };
+                let elem = container_inner(&rt, short).unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Shared", &elem);
+                let bp = format!("{}*", base);
+                let ct = self.ctype(&rt);
+                let t = arg_ty(self, 0);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                format!(
+                    "({{ {} __r = ({})({}); if (__r) atomic_fetch_add(&__r->strong, 1); ({} )__r; }})",
+                    ct, bp, val, ct
+                )
+            }
+            "rc-get" | "arc-get" => {
+                let short = if name == "rc-get" { "Rc" } else { "Arc" };
+                let t = arg_ty(self, 0);
+                let inner = container_inner(&t, short).unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Shared", &inner);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let h = self.ensure_helper("clone", &inner);
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null shared pointer\"); {}(__p->value); }})",
+                    bp, bp, val, h
+                )
+            }
+            "rc-downgrade" | "arc-downgrade" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let elem = container_inner(&rt, "Weak").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Shared", &elem);
+                let bp = format!("{}*", base);
+                let ct = self.ctype(&rt);
+                let t = arg_ty(self, 0);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                format!(
+                    "({{ {} __p = ({})({}); if (__p) atomic_fetch_add(&__p->weak, 1); ({} )__p; }})",
+                    bp, bp, val, ct
+                )
+            }
+            "rc-upgrade" | "arc-upgrade" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let short = if name == "rc-upgrade" { "Rc" } else { "Arc" };
+                let t = arg_ty(self, 0);
+                let weak_inner = container_inner(&t, "Weak").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Shared", &weak_inner);
+                let out_inner = Ty::Named(format!("Prelude.{}", short), vec![weak_inner.clone()]);
+                let inner_ct = self.ctype(&out_inner);
+                let maybe_ct = self.ctype(&rt);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let (some_tag, none_tag) = self.maybe_tags();
+                format!(
+                    "({{ {} __r = {{0}}; {}* __p = ({}*)({}); int __ok = 0; if (__p) {{ int64_t __cur = atomic_load(&__p->strong); while (__cur > 0) {{ if (atomic_compare_exchange_weak(&__p->strong, &__cur, __cur + 1)) {{ __ok = 1; break; }} }} }} if (__ok) {{ __r.tag = {}; __r.u.c_Some.f_value = ({} )__p; }} else {{ __r.tag = {}; }} __r; }})",
+                    maybe_ct, base, base, val, some_tag, inner_ct, none_tag
+                )
+            }
+            "rc-strong-count" | "arc-strong-count" | "rc-weak-count" | "arc-weak-count"
+            | "weak-strong-count" | "weak-weak-count" => {
+                let t = arg_ty(self, 0);
+                let (short, field) = if name.ends_with("strong-count") {
+                    let short = if name.starts_with("arc-") { "Arc" } else if name.starts_with("rc-") { "Rc" } else { "Weak" };
+                    (short, "strong")
+                } else {
+                    let short = if name.starts_with("arc-") { "Arc" } else if name.starts_with("rc-") { "Rc" } else { "Weak" };
+                    (short, "weak")
+                };
+                let inner = container_inner(&t, short).unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Shared", &inner);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                format!(
+                    "({{ {} __p = ({})({}); __p ? (int64_t)atomic_load(&__p->{}) : (int64_t)0; }})",
+                    bp, bp, val, field
+                )
+            }
+            "cell-get" | "refcell-get" => {
+                let short = if name == "cell-get" { "Cell" } else { "RefCell" };
+                let t = arg_ty(self, 0);
+                let inner = container_inner(&t, short).unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type(short, &inner);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let h = self.ensure_helper("clone", &inner);
+                let check = if short == "RefCell" {
+                    "if (__p->writing) crips_panic(\"RefCell value is mutably borrowed\"); "
+                } else {
+                    ""
+                };
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null {}\"); {}{}(__p->value); }})",
+                    bp, bp, val, short, check, h
+                )
+            }
+            "cell-set!" | "refcell-set!" => {
+                let short = if name == "cell-set!" { "Cell" } else { "RefCell" };
+                let t = arg_ty(self, 0);
+                let inner = container_inner(&t, short).unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type(short, &inner);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let nv = self.build_val(&args[1]);
+                let h = self.ensure_helper("clone", &inner);
+                let nv = self.walk_wrap(&inner, &format!("{}({})", h, nv), false, false);
+                let drop_h = self.ensure_drop_helper(&inner);
+                let drop_old = if drop_h.is_empty() { String::new() } else { format!("{}(&__p->value); ", drop_h) };
+                let check = if short == "RefCell" {
+                    "if (__p->writing || __p->borrowing) crips_panic(\"RefCell is borrowed\"); "
+                } else {
+                    ""
+                };
+                let ect = self.ctype(&inner);
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null {}\"); {} {} __nv = {}; {}__p->value = __nv; (int64_t)0; }})",
+                    bp, bp, val, short, check, ect, nv, drop_old
+                )
+            }
+            "refcell-borrow-read!" | "refcell-borrow-write!" | "refcell-release-read!" | "refcell-release-write!" => {
+                let t = arg_ty(self, 0);
+                let inner = container_inner(&t, "RefCell").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("RefCell", &inner);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let body = match name {
+                    "refcell-borrow-read!" => "if (__p->writing) crips_panic(\"RefCell already mutably borrowed\"); __p->borrowing++; true;",
+                    "refcell-borrow-write!" => "if (__p->writing || __p->borrowing) crips_panic(\"RefCell already borrowed\"); __p->writing = 1; true;",
+                    "refcell-release-read!" => "__p->borrowing > 0 ? (__p->borrowing--, true) : false;",
+                    _ => "__p->writing ? (__p->writing = 0, true) : false;",
+                };
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null RefCell\"); {} }})",
+                    bp, bp, val, body
+                )
+            }
+            "arena-new" | "Arena" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let elem = container_inner(&rt, "Arena").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Arena", &elem);
+                let bp = format!("{}*", base);
+                format!(
+                    "({{ {} __p = ({} )crips_xmalloc(sizeof(*__p)); __p->data = NULL; __p->len = 0; __p->cap = 0; __p; }})",
+                    bp, bp
+                )
+            }
+            "arena-push!" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Arena").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Arena", &elem);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let nv = self.build_val(&args[1]);
+                let h = self.ensure_helper("clone", &elem);
+                let nv = self.walk_wrap(&elem, &format!("{}({})", h, nv), false, false);
+                let ect = self.ctype(&elem);
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Arena\"); {} __nv = {}; if (__p->len == __p->cap) {{ size_t __nc = __p->cap ? __p->cap * 2 : 8; __p->data = ({}*)crips_xrealloc(__p->data, __nc * sizeof({})); __p->cap = __nc; }} int64_t __idx = (int64_t)__p->len; __p->data[__p->len++] = __nv; __idx; }})",
+                    bp, bp, val, ect, nv, ect, ect
+                )
+            }
+            "arena-get" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Arena").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Arena", &elem);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let idx = self.build_expr(&args[1]);
+                let h = self.ensure_helper("clone", &elem);
+                format!(
+                    "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"arena index out of bounds\"); {}(__p->data[__i]); }})",
+                    bp, bp, val, idx, h
+                )
+            }
+            "arena-set!" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Arena").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Arena", &elem);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let idx = self.build_expr(&args[1]);
+                let nv = self.build_val(&args[2]);
+                let h = self.ensure_helper("clone", &elem);
+                let nv = self.walk_wrap(&elem, &format!("{}({})", h, nv), false, false);
+                let drop_h = self.ensure_drop_helper(&elem);
+                let drop_old = if drop_h.is_empty() { String::new() } else { format!("{}(&__p->data[__i]); ", drop_h) };
+                let ect = self.ctype(&elem);
+                format!(
+                    "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) {{ false; }} else {{ {} __nv = {}; {}__p->data[__i] = __nv; true; }} }})",
+                    bp, bp, val, idx, ect, nv, drop_old
+                )
+            }
+            "arena-len" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Arena").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Arena", &elem);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, val)
+            }
+            "arena-clear!" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Arena").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Arena", &elem);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                let drop_h = self.ensure_drop_helper(&elem);
+                let loop_drop = if drop_h.is_empty() {
+                    String::new()
+                } else {
+                    format!("for (size_t __ci = 0; __ci < __p->len; __ci++) {}(&__p->data[__ci]); ", drop_h)
+                };
+                format!(
+                    "({{ {} __p = ({})({}); if (__p) {{ {}__p->len = 0; }} (int64_t)0; }})",
+                    bp, bp, val, loop_drop
+                )
+            }
+            "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "Vec4f" | "Vec2d" | "Vec4i" => {
+                let canon = match name {
+                    "F32x4" | "Vec4f" => "F32x4",
+                    "F64x2" | "Vec2d" => "F64x2",
+                    "I32x4" | "Vec4i" => "I32x4",
+                    "I64x2" => "I64x2",
+                    _ => "U8x16",
+                };
+                let vty = Ty::Named(format!("Prelude.{}", canon), vec![]);
+                let (_, lanes, scalar) = simd_info(&vty).unwrap();
+                let vct = self.ctype(&vty);
+                let sct = self.ctype(&scalar);
+                let mut parts = Vec::new();
+                for i in 0..lanes {
+                    let e = args.get(i).map(|a| self.build_val(a)).unwrap_or_else(|| "0".into());
+                    parts.push(format!("({})({})", sct, e));
+                }
+                format!("(({}){{ {} }})", vct, parts.join(", "))
+            }
+            "splat-f32x4" | "splat-f64x2" | "splat-i32x4" | "splat-i64x2" | "splat-u8x16" => {
+                let canon = match name {
+                    "splat-f32x4" => "F32x4",
+                    "splat-f64x2" => "F64x2",
+                    "splat-i32x4" => "I32x4",
+                    "splat-i64x2" => "I64x2",
+                    _ => "U8x16",
+                };
+                let vty = Ty::Named(format!("Prelude.{}", canon), vec![]);
+                let (_, lanes, scalar) = simd_info(&vty).unwrap();
+                let vct = self.ctype(&vty);
+                let sct = self.ctype(&scalar);
+                let e = self.build_val(&args[0]);
+                let elems = vec!["__s"; lanes].join(", ");
+                format!("({{ {} __s = ({})({}); (({}){{ {} }}); }})", sct, sct, e, vct, elems)
+            }
+            "simd-add" | "simd-sub" | "simd-mul" | "simd-div" | "simd-neg" | "simd-sqrt"
+            | "simd-abs" | "simd-min" | "simd-max" | "simd-fma" | "simd-lane" | "simd-set-lane"
+            | "simd-reduce-add" | "simd-dot" => {
+                let t = arg_ty(self, 0);
+                let (short, lanes, scalar) = match simd_info(&t) {
+                    Some(x) => x,
+                    None => {
+                        self.error("SIMD operation on non-vector value");
+                        ("F32x4", 4, Ty::Float(FloatWidth::F32))
+                    }
+                };
+                let vty = Ty::Named(format!("Prelude.{}", short), vec![]);
+                let vct = self.ctype(&vty);
+                let sct = self.ctype(&scalar);
+                let is_float = short.starts_with('F');
+                let a = self.build_expr(&args[0]);
+                match name {
+                    "simd-neg" => format!("({{ {} __a = {}; -__a; }})", vct, a),
+                    "simd-sqrt" | "simd-abs" | "simd-min" | "simd-max" | "simd-fma" => {
+                        let b = if name != "simd-sqrt" && name != "simd-abs" { Some(self.build_expr(&args[1])) } else { None };
+                        let c = if name == "simd-fma" { Some(self.build_expr(&args[2])) } else { None };
+                        let mut pre = format!("{} __a = {}; ", vct, a);
+                        if let Some(b) = &b { pre.push_str(&format!("{} __b = {}; ", vct, b)); }
+                        if let Some(c) = &c { pre.push_str(&format!("{} __c = {}; ", vct, c)); }
+                        let op = match name {
+                            "simd-sqrt" => if short == "F32x4" { format!("sqrtf((float)__a[__i])") } else { format!("sqrt((double)__a[__i])") },
+                            "simd-abs" => if is_float { format!("({})fabs((double)__a[__i])", sct) } else { "(__a[__i] < 0 ? -__a[__i] : __a[__i])".to_string() },
+                            "simd-min" => format!("(__a[__i] < __b[__i] ? __a[__i] : __b[__i])"),
+                            "simd-max" => format!("(__a[__i] > __b[__i] ? __a[__i] : __b[__i])"),
+                            _ => format!("(__a[__i] * __b[__i] + __c[__i])"),
+                        };
+                        format!("({{ {} {} __r = __a; for (int __i = 0; __i < {}; __i++) __r[__i] = ({})({}); __r; }})", pre, vct, lanes, sct, op)
+                    }
+                    "simd-add" | "simd-sub" | "simd-mul" | "simd-div" => {
+                        let b = self.build_expr(&args[1]);
+                        let op = match name { "simd-add" => "+", "simd-sub" => "-", "simd-mul" => "*", _ => "/" };
+                        format!("({{ {} __a = {}; {} __b = {}; __a {} __b; }})", vct, a, vct, b, op)
+                    }
+                    "simd-lane" => {
+                        let idx = self.build_expr(&args[1]);
+                        format!("({{ {} __a = {}; int64_t __i = (int64_t)({}); if (__i < 0 || __i >= {}) crips_panic(\"simd lane out of bounds\"); ({})(__a[__i]); }})", vct, a, idx, lanes, sct)
+                    }
+                    "simd-set-lane" => {
+                        let idx = self.build_expr(&args[1]);
+                        let val = self.build_val(&args[2]);
+                        format!("({{ {} __a = {}; int64_t __i = (int64_t)({}); if (__i < 0 || __i >= {}) crips_panic(\"simd lane out of bounds\"); __a[__i] = ({})({}); __a; }})", vct, a, idx, lanes, sct, val)
+                    }
+                    "simd-reduce-add" | "simd-dot" => {
+                        let dot = if name == "simd-dot" { Some(self.build_expr(&args[1])) } else { None };
+                        let mut pre = format!("{} __a = {}; ", vct, a);
+                        if let Some(b) = &dot { pre.push_str(&format!("{} __b = {}; ", vct, b)); }
+                        let acc = if is_float { format!("{} __s = 0; for (int __i = 0; __i < {}; __i++) __s += ({})({}{}); __s;", sct, lanes, sct, if dot.is_some() { "__a[__i] * __b[__i]" } else { "__a[__i]" }, "") } else { format!("{} __s = 0; for (int __i = 0; __i < {}; __i++) __s += ({})({}); __s;", sct, lanes, sct, if dot.is_some() { "__a[__i] * __b[__i]" } else { "__a[__i]" }) };
+                        format!("({{ {}{} }})", pre, acc)
+                    }
+                    _ => "0".into(),
+                }
+            }
+            "map-new" | "Map" | "HashMap" | "OrderedMap" | "hash-map-new" | "ordered-map-new" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let cs = container_args(&rt, "Map").unwrap_or_default();
+                let k = cs.first().cloned().unwrap_or(Ty::Error);
+                let v = cs.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let bp = format!("{}*", base);
+                format!("({{ {} __p = ({} )crips_xmalloc(sizeof(*__p)); __p->keys = NULL; __p->vals = NULL; __p->len = 0; __p->cap = 0; __p; }})", bp, bp)
+            }
+            "set-new" | "Set" | "HashSet" | "OrderedSet" | "hash-set-new" | "ordered-set-new" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let elem = container_inner(&rt, "Set").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Set", &elem);
+                let bp = format!("{}*", base);
+                format!("({{ {} __p = ({} )crips_xmalloc(sizeof(*__p)); __p->data = NULL; __p->len = 0; __p->cap = 0; __p; }})", bp, bp)
+            }
+            "deque-new" | "Deque" => {
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let elem = container_inner(&rt, "Deque").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Deque", &elem);
+                let bp = format!("{}*", base);
+                format!("({{ {} __p = ({} )crips_xmalloc(sizeof(*__p)); __p->data = NULL; __p->len = 0; __p->cap = 0; __p->head = 0; __p; }})", bp, bp)
+            }
+            "map-put!" => {
+                let t = arg_ty(self, 0);
+                let cs = container_args(&t, "Map").unwrap_or_default();
+                let k = cs.first().cloned().unwrap_or(Ty::Error);
+                let v = cs.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let bp = format!("{}*", base);
+                let kt = self.ctype(&k);
+                let vt = self.ctype(&v);
+                let hk = self.ensure_helper("clone", &k);
+                let hv = self.ensure_helper("clone", &v);
+                let eq = self.ensure_helper("eq", &k);
+                let dk = self.ensure_drop_helper(&k);
+                let dv = self.ensure_drop_helper(&v);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let key = self.build_val(&args[1]);
+                let val = self.build_val(&args[2]);
+                let nk = self.walk_wrap(&k, &format!("{}({})", hk, key), false, false);
+                let nv = self.walk_wrap(&v, &format!("{}({})", hv, val), false, false);
+                let drop_old_v = if dv.is_empty() { String::new() } else { format!("{}(&__p->vals[__i]); ", dv) };
+                let drop_nk = if dk.is_empty() { String::new() } else { format!("{}(&__nk); ", dk) };
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __nk = {}; {} __nv = {}; size_t __i = 0; int __found = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __nk)) {{ __found = 1; break; }} }} bool __res; if (__found) {{ {}__p->vals[__i] = __nv; {}(&__nk); __res = true; }} else {{ if (__p->len == __p->cap) {{ size_t __nc = __p->cap ? __p->cap * 2 : 8; __p->keys = ({}*)crips_xrealloc(__p->keys, __nc * sizeof({})); __p->vals = ({}*)crips_xrealloc(__p->vals, __nc * sizeof({})); __p->cap = __nc; }} __p->keys[__p->len] = __nk; __p->vals[__p->len] = __nv; __p->len++; __res = false; }} __res; }})",
+                    bp, bp, mv, kt, nk, vt, nv, eq, drop_old_v, drop_nk, kt, kt, vt, vt
+                )
+            }
+            "map-get" | "map-get-or" => {
+                let t = arg_ty(self, 0);
+                let cs = container_args(&t, "Map").unwrap_or_default();
+                let k = cs.first().cloned().unwrap_or(Ty::Error);
+                let v = cs.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let bp = format!("{}*", base);
+                let kt = self.ctype(&k);
+                let vt = self.ctype(&v);
+                let hv = self.ensure_helper("clone", &v);
+                let eq = self.ensure_helper("eq", &k);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let key = self.build_val(&args[1]);
+                let (some_tag, none_tag) = self.maybe_tags();
+                if name == "map-get" {
+                    let rt = self.real(&self.prog.expr_type(call.id));
+                    let mct = self.ctype(&rt);
+                    format!(
+                        "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; int __found = 0; size_t __i = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} {} __r = {{0}}; if (__found) {{ __r.tag = {}; __r.u.c_Some.f_value = {}(__p->vals[__i]); }} else {{ __r.tag = {}; }} __r; }})",
+                        bp, bp, mv, kt, key, eq, mct, some_tag, hv, none_tag
+                    )
+                } else {
+                    let defv = self.build_val(&args[2]);
+                    format!(
+                        "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; {} __d = {}; int __found = 0; size_t __i = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} __found ? {}(__p->vals[__i]) : {}(__d); }})",
+                        bp, bp, mv, kt, key, vt, defv, eq, hv, hv
+                    )
+                }
+            }
+            "map-contains?" => {
+                let t = arg_ty(self, 0);
+                let cs = container_args(&t, "Map").unwrap_or_default();
+                let k = cs.first().cloned().unwrap_or(Ty::Error);
+                let v = cs.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let bp = format!("{}*", base);
+                let kt = self.ctype(&k);
+                let eq = self.ensure_helper("eq", &k);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let key = self.build_val(&args[1]);
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; int __found = 0; for (size_t __i = 0; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} __found != 0; }})",
+                    bp, bp, mv, kt, key, eq
+                )
+            }
+            "map-remove!" => {
+                let t = arg_ty(self, 0);
+                let cs = container_args(&t, "Map").unwrap_or_default();
+                let k = cs.first().cloned().unwrap_or(Ty::Error);
+                let v = cs.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let bp = format!("{}*", base);
+                let kt = self.ctype(&k);
+                let vt = self.ctype(&v);
+                let eq = self.ensure_helper("eq", &k);
+                let dk = self.ensure_drop_helper(&k);
+                let dv = self.ensure_drop_helper(&v);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let key = self.build_val(&args[1]);
+                let mut body = format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; size_t __i = 0; int __found = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} if (__found) {{ ",
+                    bp, bp, mv, kt, key, eq
+                );
+                if !dk.is_empty() {
+                    body.push_str(&format!("{}(&__p->keys[__i]); ", dk));
+                }
+                if !dv.is_empty() {
+                    body.push_str(&format!("{}(&__p->vals[__i]); ", dv));
+                }
+                body.push_str(&format!(
+                    "if (__i + 1 < __p->len) {{ memmove(&__p->keys[__i], &__p->keys[__i + 1], (__p->len - __i - 1) * sizeof({})); memmove(&__p->vals[__i], &__p->vals[__i + 1], (__p->len - __i - 1) * sizeof({})); }} __p->len--; }} __found != 0; }})",
+                    kt, vt
+                ));
+                body
+            }
+            "map-len" | "map-clear!" => {
+                let t = arg_ty(self, 0);
+                let cs = container_args(&t, "Map").unwrap_or_default();
+                let k = cs.first().cloned().unwrap_or(Ty::Error);
+                let v = cs.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let bp = format!("{}*", base);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                if name == "map-len" {
+                    format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, mv)
+                } else {
+                    let dk = self.ensure_drop_helper(&k);
+                    let dv = self.ensure_drop_helper(&v);
+                    let mut body = format!("({{ {} __p = ({})({}); if (__p) {{ for (size_t __i = 0; __i < __p->len; __i++) {{ ", bp, bp, mv);
+                    if !dk.is_empty() {
+                        body.push_str(&format!("{}(&__p->keys[__i]); ", dk));
+                    }
+                    if !dv.is_empty() {
+                        body.push_str(&format!("{}(&__p->vals[__i]); ", dv));
+                    }
+                    body.push_str("} __p->len = 0; } (int64_t)0; })");
+                    body
+                }
+            }
+            "map-key-at" | "map-value-at" => {
+                let t = arg_ty(self, 0);
+                let cs = container_args(&t, "Map").unwrap_or_default();
+                let k = cs.first().cloned().unwrap_or(Ty::Error);
+                let v = cs.get(1).cloned().unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let bp = format!("{}*", base);
+                let elem = if name == "map-key-at" { k } else { v };
+                let h = self.ensure_helper("clone", &elem);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let idx = self.build_expr(&args[1]);
+                let field = if name == "map-key-at" { "keys" } else { "vals" };
+                format!(
+                    "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"map index out of bounds\"); {}(__p->{}[__i]); }})",
+                    bp, bp, mv, idx, h, field
+                )
+            }
+            "set-insert!" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Set").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Set", &elem);
+                let bp = format!("{}*", base);
+                let et = self.ctype(&elem);
+                let h = self.ensure_helper("clone", &elem);
+                let eq = self.ensure_helper("eq", &elem);
+                let d = self.ensure_drop_helper(&elem);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let v = self.build_val(&args[1]);
+                let nv = self.walk_wrap(&elem, &format!("{}({})", h, v), false, false);
+                let drop_dup = if d.is_empty() { String::new() } else { format!("{}(&__nv); ", d) };
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; int __found = 0; for (size_t __i = 0; __i < __p->len; __i++) {{ if ({}(__p->data[__i], __nv)) {{ __found = 1; break; }} }} bool __res; if (__found) {{ {}__res = true; }} else {{ if (__p->len == __p->cap) {{ size_t __nc = __p->cap ? __p->cap * 2 : 8; __p->data = ({}*)crips_xrealloc(__p->data, __nc * sizeof({})); __p->cap = __nc; }} __p->data[__p->len++] = __nv; __res = false; }} __res; }})",
+                    bp, bp, mv, et, nv, eq, drop_dup, et, et
+                )
+            }
+            "set-contains?" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Set").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Set", &elem);
+                let bp = format!("{}*", base);
+                let et = self.ctype(&elem);
+                let eq = self.ensure_helper("eq", &elem);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let v = self.build_val(&args[1]);
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; int __found = 0; for (size_t __i = 0; __i < __p->len; __i++) {{ if ({}(__p->data[__i], __nv)) {{ __found = 1; break; }} }} __found != 0; }})",
+                    bp, bp, mv, et, v, eq
+                )
+            }
+            "set-remove!" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Set").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Set", &elem);
+                let bp = format!("{}*", base);
+                let et = self.ctype(&elem);
+                let eq = self.ensure_helper("eq", &elem);
+                let d = self.ensure_drop_helper(&elem);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let v = self.build_val(&args[1]);
+                let mut body = format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; size_t __i = 0; int __found = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->data[__i], __nv)) {{ __found = 1; break; }} }} if (__found) {{ ",
+                    bp, bp, mv, et, v, eq
+                );
+                if !d.is_empty() {
+                    body.push_str(&format!("{}(&__p->data[__i]); ", d));
+                }
+                body.push_str(&format!(
+                    "if (__i + 1 < __p->len) {{ memmove(&__p->data[__i], &__p->data[__i + 1], (__p->len - __i - 1) * sizeof({})); }} __p->len--; }} __found != 0; }})",
+                    et
+                ));
+                body
+            }
+            "set-len" | "set-clear!" | "set-at" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Set").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Set", &elem);
+                let bp = format!("{}*", base);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                match name {
+                    "set-len" => format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, mv),
+                    "set-clear!" => {
+                        let d = self.ensure_drop_helper(&elem);
+                        let mut body = format!("({{ {} __p = ({})({}); if (__p) {{ ", bp, bp, mv);
+                        if !d.is_empty() {
+                            body.push_str(&format!("for (size_t __i = 0; __i < __p->len; __i++) {}(&__p->data[__i]); ", d));
+                        }
+                        body.push_str("__p->len = 0; } (int64_t)0; })");
+                        body
+                    }
+                    _ => {
+                        let idx = self.build_expr(&args[1]);
+                        let h = self.ensure_helper("clone", &elem);
+                        format!(
+                            "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"set index out of bounds\"); {}(__p->data[__i]); }})",
+                            bp, bp, mv, idx, h
+                        )
+                    }
+                }
+            }
+            "deque-push-back!" | "deque-push-front!" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Deque").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Deque", &elem);
+                let bp = format!("{}*", base);
+                let et = self.ctype(&elem);
+                let h = self.ensure_helper("clone", &elem);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let v = self.build_val(&args[1]);
+                let nv = self.walk_wrap(&elem, &format!("{}({})", h, v), false, false);
+                let push = if name == "deque-push-back!" {
+                    "__p->data[(__p->head + __p->len) % __p->cap] = __nv; __p->len++;"
+                } else {
+                    "__p->head = (__p->head + __p->cap - 1) % __p->cap; __p->data[__p->head] = __nv; __p->len++;"
+                };
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Deque\"); {} __nv = {}; if (__p->len == __p->cap) {{ size_t __oldcap = __p->cap; size_t __nc = __oldcap ? __oldcap * 2 : 8; {}* __nd = ({}*)crips_xmalloc(__nc * sizeof({})); for (size_t __i = 0; __i < __p->len; __i++) __nd[__i] = __p->data[(__p->head + __i) % (__oldcap ? __oldcap : 1)]; crips_xfree(__p->data); __p->data = __nd; __p->cap = __nc; __p->head = 0; }} {} (int64_t)0; }})",
+                    bp, bp, mv, et, nv, et, et, et, push
+                )
+            }
+            "deque-pop-back" | "deque-pop-front" | "deque-peek-back" | "deque-peek-front" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Deque").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Deque", &elem);
+                let bp = format!("{}*", base);
+                let rt = self.real(&self.prog.expr_type(call.id));
+                let mct = self.ctype(&rt);
+                let h = self.ensure_helper("clone", &elem);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                let (some_tag, none_tag) = self.maybe_tags();
+                let is_back = name.ends_with("back");
+                let is_peek = name.contains("peek");
+                let val_expr = if is_back {
+                    if is_peek {
+                        format!("{}(__p->data[(__p->head + __p->len - 1) % __p->cap])", h)
+                    } else {
+                        "__p->data[(__p->head + --__p->len) % __p->cap]".to_string()
+                    }
+                } else if is_peek {
+                    format!("{}(__p->data[__p->head])", h)
+                } else {
+                    "__p->data[__p->head]".to_string()
+                };
+                let pop_adjust = if !is_peek && !is_back {
+                    "__p->head = (__p->head + 1) % __p->cap; __p->len--; "
+                } else {
+                    ""
+                };
+                let _ = is_back;
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Deque\"); {} __r = {{0}}; if (__p->len == 0) {{ __r.tag = {}; }} else {{ __r.tag = {}; __r.u.c_Some.f_value = {}; {} }} __r; }})",
+                    bp, bp, mv, mct, none_tag, some_tag, val_expr, pop_adjust
+                )
+            }
+            "deque-len" | "deque-is-empty?" | "deque-clear!" | "deque-at" => {
+                let t = arg_ty(self, 0);
+                let elem = container_inner(&t, "Deque").unwrap_or(Ty::Error);
+                let base = self.ensure_builtin_type("Deque", &elem);
+                let bp = format!("{}*", base);
+                let ma = self.build_expr(&args[0]);
+                let mv = self.load(&ma, &t);
+                match name {
+                    "deque-len" => format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, mv),
+                    "deque-is-empty?" => format!("({{ {} __p = ({})({}); !__p || __p->len == 0; }})", bp, bp, mv),
+                    "deque-clear!" => {
+                        let d = self.ensure_drop_helper(&elem);
+                        let mut body = format!("({{ {} __p = ({})({}); if (__p) {{ ", bp, bp, mv);
+                        if !d.is_empty() {
+                            body.push_str(&format!(
+                                "for (size_t __i = 0; __i < __p->len; __i++) {{ {}(&__p->data[(__p->head + __i) % (__p->cap ? __p->cap : 1)]); }} ",
+                                d
+                            ));
+                        }
+                        body.push_str("__p->len = 0; __p->head = 0; } (int64_t)0; })");
+                        body
+                    }
+                    _ => {
+                        let idx = self.build_expr(&args[1]);
+                        let h = self.ensure_helper("clone", &elem);
+                        format!(
+                            "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"deque index out of bounds\"); {}(__p->data[(__p->head + (size_t)__i) % __p->cap]); }})",
+                            bp, bp, mv, idx, h
+                        )
                     }
                 }
             }
@@ -3405,7 +4909,7 @@ impl<'a> Codegen<'a> {
         }
         let mut out = String::from("({ crips_str __o = crips_str_empty(); ");
         for p in parts {
-            out.push_str(&format!("__o = crips_str_concat(__o, {}); ", p));
+            out.push_str(&format!("crips_str_append(&__o, {}); ", p));
         }
         out.push_str("__o; })");
         out
@@ -3459,7 +4963,7 @@ impl<'a> Codegen<'a> {
 
     fn complete_types(&mut self) {
         loop {
-            let before = (self.named_order.len(), self.list_order.len(), self.helpers.len());
+            let before = (self.named_order.len(), self.list_order.len(), self.builtin_order.len(), self.helpers.len());
             let keys = self.named_order.clone();
             for key in keys {
                 let inst = match self.named.get(&key) {
@@ -3496,7 +5000,18 @@ impl<'a> Codegen<'a> {
                 self.ensure_list_ops(&e);
                 let _ = self.ensure_helper("clone", &e);
             }
-            if (self.named_order.len(), self.list_order.len(), self.helpers.len()) == before {
+            let bin_elems: Vec<(Ty, Ty)> = self
+                .builtin_order
+                .iter()
+                .filter_map(|k| self.builtin_types.get(k).map(|i| (i.elem.clone(), i.elem2.clone())))
+                .collect();
+            for (e, e2) in bin_elems {
+                let _ = self.ctype(&e);
+                if !matches!(e2, Ty::Error) {
+                    let _ = self.ctype(&e2);
+                }
+            }
+            if (self.named_order.len(), self.list_order.len(), self.builtin_order.len(), self.helpers.len()) == before {
                 break;
             }
         }
@@ -3614,10 +5129,20 @@ impl<'a> Codegen<'a> {
         }
         c.push_str(RUNTIME_C);
         c.push('\n');
+        c.push_str("typedef float crips_F32x4 __attribute__((vector_size(16)));\n");
+        c.push_str("typedef double crips_F64x2 __attribute__((vector_size(16)));\n");
+        c.push_str("typedef int32_t crips_I32x4 __attribute__((vector_size(16)));\n");
+        c.push_str("typedef int64_t crips_I64x2 __attribute__((vector_size(16)));\n");
+        c.push_str("typedef uint8_t crips_U8x16 __attribute__((vector_size(16)));\n");
         c.push_str("static int crips_argc = 0;\nstatic char** crips_argv = NULL;\n");
         // forward typedefs for named structs
         for key in self.named_order.clone() {
             if let Some(inst) = self.named.get(&key) {
+                c.push_str(&format!("typedef struct {} {};\n", inst.c_name, inst.c_name));
+            }
+        }
+        for key in self.builtin_order.clone() {
+            if let Some(inst) = self.builtin_types.get(&key) {
                 c.push_str(&format!("typedef struct {} {};\n", inst.c_name, inst.c_name));
             }
         }
@@ -3639,6 +5164,47 @@ impl<'a> Codegen<'a> {
             self.emit_named_def(&key, &mut done, &mut defs);
         }
         c.push_str(&defs);
+        // compiler-native generic container definitions
+        for key in self.builtin_order.clone() {
+            let inst = match self.builtin_types.get(&key) {
+                Some(i) => i.clone(),
+                None => continue,
+            };
+            let ect = self.ctype(&inst.elem);
+            let def = match inst.kind.as_str() {
+                "Shared" => format!(
+                    "struct {} {{ _Atomic int64_t strong; _Atomic int64_t weak; {} value; }};\n",
+                    inst.c_name, ect
+                ),
+                "Cell" => format!("struct {} {{ {} value; }};\n", inst.c_name, ect),
+                "RefCell" => format!(
+                    "struct {} {{ {} value; int64_t borrowing; int64_t writing; }};\n",
+                    inst.c_name, ect
+                ),
+                "Arena" => format!(
+                    "struct {} {{ {}* data; size_t len; size_t cap; }};\n",
+                    inst.c_name, ect
+                ),
+                "Map" => {
+                    let kt = self.ctype(&inst.elem);
+                    let vt = self.ctype(&inst.elem2);
+                    format!(
+                        "struct {} {{ {}* keys; {}* vals; size_t len; size_t cap; }};\n",
+                        inst.c_name, kt, vt
+                    )
+                }
+                "Set" => format!(
+                    "struct {} {{ {}* data; size_t len; size_t cap; }};\n",
+                    inst.c_name, ect
+                ),
+                "Deque" => format!(
+                    "struct {} {{ {}* data; size_t len; size_t cap; size_t head; }};\n",
+                    inst.c_name, ect
+                ),
+                _ => String::new(),
+            };
+            c.push_str(&def);
+        }
         // Any (dynamic contract) handles
         for n in self.any_order.clone() {
             c.push_str(&format!("typedef struct {{ int32_t tag; void* data; void* origin; }} {};\n", n));

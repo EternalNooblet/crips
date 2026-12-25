@@ -1,0 +1,75 @@
+(set Strings
+  (export strings-join strings-split strings-lines strings-replace
+          strings-starts? strings-ends? strings-contains?
+          strings-pad-left strings-pad-right strings-chars
+          StringBuilder sb-new sb-append! sb-finish)
+
+  (cane strings-join ((parts (view (List Text))) (sep (view Text))) -> Text
+    (var out "")
+    (var i 0)
+    (while (< i (len parts))
+      (if (> i 0) (put! out (text-concat out sep)) ())
+      (put! out (text-concat out (at parts i)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane strings-split ((s (view Text)) (sep (view Text))) -> (List Text)
+    (text-split s sep))
+
+  (cane strings-lines ((s (view Text))) -> (List Text)
+    (text-split s "\n"))
+
+  (cane strings-replace ((s (view Text)) (from (view Text)) (to (view Text))) -> Text
+    (if (empty? from)
+        (text-slice s 0 (text-len s))
+        (strings-join (text-split s from) to)))
+
+  (cane strings-starts? ((s (view Text)) (prefix (view Text))) -> Bool
+    (text-starts-with s prefix))
+
+  (cane strings-ends? ((s (view Text)) (suffix (view Text))) -> Bool
+    (text-ends-with s suffix))
+
+  (cane strings-contains? ((s (view Text)) (needle (view Text))) -> Bool
+    (text-contains s needle))
+
+  (cane repeat-char ((c Char) (n Int)) -> Text
+    (var out "")
+    (var i 0)
+    (while (< i n)
+      (put! out (text-concat out (text-from-char c)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane strings-pad-left ((s (view Text)) (width Int) (c Char)) -> Text
+    (let n (text-len s))
+    (if (>= n width)
+        (text-slice s 0 n)
+        (text-concat (repeat-char c (- width n)) s)))
+
+  (cane strings-pad-right ((s (view Text)) (width Int) (c Char)) -> Text
+    (let n (text-len s))
+    (if (>= n width)
+        (text-slice s 0 n)
+        (text-concat s (repeat-char c (- width n)))))
+
+  (cane strings-chars ((s (view Text))) -> (List Text)
+    (var out (list))
+    (var i 0)
+    (let n (text-len s))
+    (while (< i n)
+      (push! out (text-from-char (at s i)))
+      (put! i (+ i 1)))
+    out)
+
+  (blueprint StringBuilder
+    (text Text))
+
+  (cane sb-new () -> StringBuilder
+    (StringBuilder ""))
+
+  (cane sb-append! ((self (edit StringBuilder)) (s (view Text))) -> ()
+    (put! self text (text-concat (get self text) s)))
+
+  (cane sb-finish ((self (take StringBuilder))) -> Text
+    (get self text)))

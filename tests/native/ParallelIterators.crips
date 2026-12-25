@@ -1,0 +1,12 @@
+(set NativeParallel
+  (export main)
+  (use Parallel (par-sum-ints par-map-scale-ints par-count-positive))
+
+  (cane main () -> ()
+    (let xs (list 1 2 3 4 5 6 7 8 9 10))
+    (let ys (par-map-scale-ints xs 2))
+    (println (format "parallel=~a:~a:~a:~a"
+                     (par-sum-ints xs)
+                     (par-count-positive (list -1 2 3 -4 5 6 -7 8))
+                     (len ys)
+                     (at ys 9)))))

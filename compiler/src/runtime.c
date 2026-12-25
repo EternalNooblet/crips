@@ -2,14 +2,16 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#include <ucontext.h>
 #ifdef CRIPS_USE_CONCURRENCY
-#include <stdatomic.h>
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -31,19 +33,18 @@ typedef struct crips_mem_node {
     size_t pad;
 } crips_mem_node;
 
-typedef struct crips_env_node {
-    void* ptr;
+typedef struct crips_env_hdr {
+    int refs;
     void (*dtor)(void*);
-    struct crips_env_node* next;
-} crips_env_node;
+} crips_env_hdr;
 
 static crips_mem_node* crips_mem_head = NULL;
-static crips_env_node* crips_env_head = NULL;
 static pthread_mutex_t crips_alloc_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t crips_cleanup_once = PTHREAD_ONCE_INIT;
 
 static void crips_runtime_cleanup(void);
 static void crips_sched_shutdown(void);
+static void crips_blocking_shutdown(void);
 #ifdef CRIPS_USE_CONCURRENCY
 static void crips_async_shutdown(void);
 #endif
@@ -116,24 +117,30 @@ static void crips_xfree(void* p) {
 }
 
 static void* crips_env_alloc(size_t n, void (*dtor)(void*)) {
-    crips_register_cleanup();
-    void* p = calloc(1, n);
-    if (!p) {
-        fprintf(stderr, "panic: out of memory\n");
-        abort();
-    }
-    crips_env_node* node = (crips_env_node*)malloc(sizeof(crips_env_node));
-    if (!node) {
-        fprintf(stderr, "panic: out of memory\n");
-        abort();
-    }
-    node->ptr = p;
-    node->dtor = dtor;
-    pthread_mutex_lock(&crips_alloc_mu);
-    node->next = crips_env_head;
-    crips_env_head = node;
-    pthread_mutex_unlock(&crips_alloc_mu);
+    crips_env_hdr* h = (crips_env_hdr*)crips_xmalloc(sizeof(crips_env_hdr) + n);
+    h->refs = 1;
+    h->dtor = dtor;
+    void* p = (void*)(h + 1);
+    memset(p, 0, n);
     return p;
+}
+
+static void crips_env_retain(void* p) {
+    if (!p) return;
+    crips_env_hdr* h = ((crips_env_hdr*)p) - 1;
+    h->refs++;
+}
+
+static void crips_env_release(void* p) {
+    if (!p) return;
+    crips_env_hdr* h = ((crips_env_hdr*)p) - 1;
+    if (h->refs > 1) {
+        h->refs--;
+        return;
+    }
+    h->refs = 0;
+    if (h->dtor) h->dtor(p);
+    crips_xfree(h);
 }
 
 static void crips_runtime_cleanup(void) {
@@ -141,19 +148,18 @@ static void crips_runtime_cleanup(void) {
     crips_async_shutdown();
 #endif
     crips_sched_shutdown();
-    while (crips_env_head) {
-        crips_env_node* node = crips_env_head;
-        crips_env_head = node->next;
-        if (node->dtor) node->dtor(node->ptr);
-        free(node->ptr);
-        free(node);
-    }
+    crips_blocking_shutdown();
     while (crips_mem_head) {
         crips_mem_node* node = crips_mem_head;
         crips_mem_head = node->next;
         free(node);
     }
 }
+
+#define CRIPS_TASK_STACK_SIZE (256 * 1024)
+
+typedef struct crips_tmp_frame crips_tmp_frame;
+static __thread crips_tmp_frame* crips_tmp_top = NULL;
 
 typedef struct crips_task_core {
     void* (*fn)(void*);
@@ -163,6 +169,21 @@ typedef struct crips_task_core {
     int joined;
     pthread_mutex_t mu;
     pthread_cond_t cv;
+    /* User-level stackful coroutine state. A started task stays on one worker
+       thread; yielding swaps back to that worker's scheduler context. */
+    ucontext_t ctx;
+    void* stack;
+    int started;
+    int state; /* 0 new, 1 running, 2 suspended, 3 done */
+    int worker;
+    int ready_queued;
+    int sleeping;
+    int64_t wake_at_ms;
+    struct crips_task_core* waiters;
+    struct crips_task_core* wait_next;
+    struct crips_task_core* ready_next;
+    struct crips_task_core* sleep_next;
+    crips_tmp_frame* tmp_top;
 } crips_task_core;
 
 typedef struct {
@@ -172,10 +193,12 @@ typedef struct {
 } crips_tasklist;
 
 /* ---- Stackful work-stealing task scheduler ----
-   Tasks run on a persistent worker pool.  Each worker owns a double-ended
-   queue (push/pop at the tail); idle workers steal from the head of other
-   workers' queues before consuming the shared injector queue.  A joining
-   worker helps execute available tasks instead of blocking indefinitely. */
+   Tasks are user-level coroutines on a persistent worker pool.  Each worker
+   owns a double-ended deque of unstarted tasks (push/pop at the tail); idle
+   workers steal unstarted tasks from the head of other workers' deques before
+   consuming the shared injector queue.  Once started, a coroutine stays on its
+   worker thread and resumed tasks are placed on that worker's ready list.
+   await/async-wait suspend the coroutine instead of blocking the worker. */
 #define CRIPS_MAX_WORKERS 16
 
 typedef struct {
@@ -189,6 +212,9 @@ typedef struct {
     pthread_t th;
     int id;
     crips_deque deque;
+    crips_task_core* ready_head;
+    crips_task_core* ready_tail;
+    ucontext_t sched_ctx;
 } crips_worker;
 
 static crips_worker crips_workers[CRIPS_MAX_WORKERS];
@@ -199,7 +225,15 @@ static pthread_mutex_t crips_sched_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t crips_sched_cv = PTHREAD_COND_INITIALIZER;
 static pthread_once_t crips_sched_once = PTHREAD_ONCE_INIT;
 static crips_deque crips_injector;
+static crips_task_core* crips_sleepers = NULL;
 static __thread int crips_tls_worker = -1;
+static __thread crips_task_core* crips_tls_task = NULL;
+
+static int64_t crips_sched_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+}
 
 static void crips_task_abort(const char* msg) {
     fprintf(stderr, "panic: %s\n", msg);
@@ -240,13 +274,71 @@ static crips_task_core* crips_deque_pop_head(crips_deque* d) {
     return t;
 }
 
-static void crips_task_run(crips_task_core* t) {
+static void crips_coro_wake_locked(crips_task_core* t) {
+    if (!t || t->done || t->state != 2 || t->ready_queued) return;
+    t->ready_queued = 1;
+    t->ready_next = NULL;
+    int w = t->worker;
+    if (w < 0 || w >= crips_worker_count) w = 0;
+    t->worker = w;
+    crips_worker* worker = &crips_workers[w];
+    if (worker->ready_tail) worker->ready_tail->ready_next = t;
+    else worker->ready_head = t;
+    worker->ready_tail = t;
+    pthread_cond_broadcast(&crips_sched_cv);
+}
+
+static void crips_coro_entry(void) {
+    crips_task_core* t = crips_tls_task;
     void* res = t->fn(t->arg);
     pthread_mutex_lock(&t->mu);
     t->result = res;
     t->done = 1;
+    t->state = 3;
+    crips_task_core* ws = t->waiters;
+    t->waiters = NULL;
     pthread_cond_broadcast(&t->cv);
     pthread_mutex_unlock(&t->mu);
+    if (ws) {
+        pthread_mutex_lock(&crips_sched_mu);
+        for (crips_task_core* w = ws; w;) {
+            crips_task_core* nx = w->wait_next;
+            w->wait_next = NULL;
+            crips_coro_wake_locked(w);
+            w = nx;
+        }
+        pthread_mutex_unlock(&crips_sched_mu);
+    }
+    crips_worker* w = &crips_workers[t->worker];
+    swapcontext(&t->ctx, &w->sched_ctx);
+    abort();
+}
+
+static void crips_coro_swap_out(crips_task_core* t) {
+    int w = t->worker;
+    if (w < 0 || w >= crips_worker_count) w = 0;
+    swapcontext(&t->ctx, &crips_workers[w].sched_ctx);
+}
+
+static void crips_coro_sleep(crips_task_core* t, int64_t ms) {
+    if (ms < 1) ms = 1;
+    t->state = 2;
+    pthread_mutex_lock(&crips_sched_mu);
+    t->wake_at_ms = crips_sched_now_ms() + ms;
+    t->sleeping = 1;
+    t->sleep_next = crips_sleepers;
+    crips_sleepers = t;
+    pthread_mutex_unlock(&crips_sched_mu);
+    crips_coro_swap_out(t);
+}
+
+static void crips_sched_poke_sleepers(void) {
+    if (!crips_sched_started) return;
+    pthread_mutex_lock(&crips_sched_mu);
+    int64_t now = crips_sched_now_ms();
+    for (crips_task_core* s = crips_sleepers; s; s = s->sleep_next) s->wake_at_ms = now;
+    pthread_cond_broadcast(&crips_sched_cv);
+    pthread_mutex_unlock(&crips_sched_mu);
 }
 
 static crips_task_core* crips_sched_take_locked(int me) {
@@ -276,16 +368,72 @@ static void* crips_worker_main(void* arg) {
         pthread_mutex_lock(&crips_sched_mu);
         crips_task_core* t = NULL;
         for (;;) {
+            if (w->ready_head) {
+                t = w->ready_head;
+                w->ready_head = t->ready_next;
+                if (!w->ready_head) w->ready_tail = NULL;
+                t->ready_next = NULL;
+                break;
+            }
+            int has_sleepers = 0;
+            int64_t now = crips_sched_now_ms();
+            crips_task_core** pp = &crips_sleepers;
+            while (*pp) {
+                crips_task_core* s = *pp;
+                if (now >= s->wake_at_ms) {
+                    *pp = s->sleep_next;
+                    s->sleep_next = NULL;
+                    s->sleeping = 0;
+                    crips_coro_wake_locked(s);
+                } else {
+                    has_sleepers = 1;
+                    pp = &s->sleep_next;
+                }
+            }
+            if (w->ready_head) continue;
             t = crips_sched_take_locked(w->id);
             if (t) break;
             if (crips_sched_stopping) {
                 pthread_mutex_unlock(&crips_sched_mu);
                 return NULL;
             }
-            pthread_cond_wait(&crips_sched_cv, &crips_sched_mu);
+            if (has_sleepers) {
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 1000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec++;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                pthread_cond_timedwait(&crips_sched_cv, &crips_sched_mu, &ts);
+            } else {
+                pthread_cond_wait(&crips_sched_cv, &crips_sched_mu);
+            }
         }
         pthread_mutex_unlock(&crips_sched_mu);
-        crips_task_run(t);
+        if (!t->started) {
+            t->started = 1;
+            t->worker = w->id;
+            t->stack = malloc(CRIPS_TASK_STACK_SIZE);
+            if (!t->stack) crips_task_abort("failed to allocate task stack");
+            getcontext(&t->ctx);
+            t->ctx.uc_stack.ss_sp = t->stack;
+            t->ctx.uc_stack.ss_size = CRIPS_TASK_STACK_SIZE;
+            t->ctx.uc_link = &w->sched_ctx;
+            makecontext(&t->ctx, crips_coro_entry, 0);
+        }
+        t->state = 1;
+        t->ready_queued = 0;
+        crips_tls_task = t;
+        crips_tmp_top = t->tmp_top;
+        swapcontext(&w->sched_ctx, &t->ctx);
+        t->tmp_top = crips_tmp_top;
+        crips_tmp_top = NULL;
+        crips_tls_task = NULL;
+        if (t->state == 3 && t->stack) {
+            free(t->stack);
+            t->stack = NULL;
+        }
     }
 }
 
@@ -319,6 +467,16 @@ static crips_task_core* crips_sched_try_take(int me) {
     return t;
 }
 
+/* Kept for compatibility with older runtime helpers; suspension uses coroutines. */
+static void crips_task_run(crips_task_core* t) {
+    void* res = t->fn(t->arg);
+    pthread_mutex_lock(&t->mu);
+    t->result = res;
+    t->done = 1;
+    pthread_cond_broadcast(&t->cv);
+    pthread_mutex_unlock(&t->mu);
+}
+
 static void crips_sched_shutdown(void) {
     if (!crips_sched_started || crips_sched_stopping) return;
     pthread_mutex_lock(&crips_sched_mu);
@@ -332,7 +490,9 @@ static void crips_sched_shutdown(void) {
             crips_workers[i].deque.items = NULL;
         }
         crips_workers[i].deque.head = crips_workers[i].deque.len = crips_workers[i].deque.cap = 0;
+        crips_workers[i].ready_head = crips_workers[i].ready_tail = NULL;
     }
+    crips_sleepers = NULL;
     if (crips_injector.items) {
         crips_xfree(crips_injector.items);
         crips_injector.items = NULL;
@@ -350,48 +510,37 @@ static crips_task_core* crips_task_spawn(void* (*tramp)(void*), void* arg) {
     pthread_cond_init(&t->cv, NULL);
     pthread_mutex_lock(&crips_sched_mu);
     int me = crips_tls_worker;
+    t->worker = -1;
     if (me >= 0 && me < crips_worker_count)
         crips_deque_push_tail(&crips_workers[me].deque, t);
     else
         crips_deque_push_tail(&crips_injector, t);
-    pthread_cond_signal(&crips_sched_cv);
+    pthread_cond_broadcast(&crips_sched_cv);
     pthread_mutex_unlock(&crips_sched_mu);
     return t;
 }
 
 static void crips_task_join(crips_task_core* t) {
     if (!t || t->joined) return;
-    int me = crips_tls_worker;
-    for (;;) {
+    crips_task_core* me = crips_tls_task;
+    if (me && me != t) {
+        me->state = 2;
         pthread_mutex_lock(&t->mu);
         if (t->done) {
             pthread_mutex_unlock(&t->mu);
-            break;
-        }
-        if (me < 0) {
-            while (!t->done) pthread_cond_wait(&t->cv, &t->mu);
+            me->state = 1;
+        } else {
+            me->wait_next = t->waiters;
+            t->waiters = me;
             pthread_mutex_unlock(&t->mu);
-            break;
+            crips_coro_swap_out(me);
         }
-        pthread_mutex_unlock(&t->mu);
-        crips_task_core* w = crips_sched_try_take(me);
-        if (w) {
-            crips_task_run(w);
-            continue;
-        }
-        pthread_mutex_lock(&t->mu);
-        if (!t->done) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 1000000L;
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec++;
-                ts.tv_nsec -= 1000000000L;
-            }
-            pthread_cond_timedwait(&t->cv, &t->mu, &ts);
-        }
-        pthread_mutex_unlock(&t->mu);
+        t->joined = 1;
+        return;
     }
+    pthread_mutex_lock(&t->mu);
+    while (!t->done) pthread_cond_wait(&t->cv, &t->mu);
+    pthread_mutex_unlock(&t->mu);
     t->joined = 1;
 }
 
@@ -414,12 +563,288 @@ static void crips_tasklist_cleanup(crips_tasklist* l) {
     l->cap = 0;
 }
 
-typedef struct { const char* p; size_t len; } crips_str;
+/* ---- Dedicated blocking-syscall pool ----
+   Synchronous file/network/stdio operations are executed here. When called
+   from a task coroutine the task suspends while the blocking pool thread runs
+   the syscall, so scheduler workers are never blocked by blocking I/O. */
+#define CRIPS_BLOCK_MAX_WORKERS 16
+typedef struct crips_block_job {
+    void (*fn)(void*);
+    void* arg;
+    _Atomic int done;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    struct crips_block_job* next;
+} crips_block_job;
+
+static pthread_mutex_t crips_block_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t crips_block_cv = PTHREAD_COND_INITIALIZER;
+static pthread_once_t crips_block_once = PTHREAD_ONCE_INIT;
+static pthread_t crips_block_threads[CRIPS_BLOCK_MAX_WORKERS];
+static int crips_block_worker_count = 0;
+static int crips_block_started = 0;
+static int crips_block_stopping = 0;
+static crips_block_job* crips_block_head = NULL;
+static crips_block_job* crips_block_tail = NULL;
+
+static void* crips_block_worker_main(void* unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&crips_block_mu);
+        while (!crips_block_head && !crips_block_stopping)
+            pthread_cond_wait(&crips_block_cv, &crips_block_mu);
+        if (crips_block_stopping && !crips_block_head) {
+            pthread_mutex_unlock(&crips_block_mu);
+            return NULL;
+        }
+        crips_block_job* job = crips_block_head;
+        crips_block_head = job->next;
+        if (!crips_block_head) crips_block_tail = NULL;
+        job->next = NULL;
+        pthread_mutex_unlock(&crips_block_mu);
+        job->fn(job->arg);
+        atomic_store(&job->done, 1);
+        pthread_mutex_lock(&job->mu);
+        pthread_cond_broadcast(&job->cv);
+        pthread_mutex_unlock(&job->mu);
+        if (crips_sched_started) crips_sched_poke_sleepers();
+    }
+}
+
+static void crips_blocking_init(void) {
+    long n = 4;
+    const char* env = getenv("CRIPS_BLOCK_WORKERS");
+    if (env && *env) {
+        char* end = NULL;
+        long v = strtol(env, &end, 10);
+        if (end && *end == 0 && v >= 1 && v <= CRIPS_BLOCK_MAX_WORKERS) n = v;
+    }
+    if (n > CRIPS_BLOCK_MAX_WORKERS) n = CRIPS_BLOCK_MAX_WORKERS;
+    for (long i = 0; i < n; i++) {
+        if (pthread_create(&crips_block_threads[i], NULL, crips_block_worker_main, NULL) != 0)
+            crips_task_abort("failed to start blocking pool worker");
+        crips_block_worker_count++;
+    }
+    crips_block_started = 1;
+}
+
+static void crips_block_ensure(void) {
+    pthread_once(&crips_block_once, crips_blocking_init);
+}
+
+static void crips_block_run(void (*fn)(void*), void* arg) {
+    crips_block_ensure();
+    crips_block_job job;
+    memset(&job, 0, sizeof(job));
+    job.fn = fn;
+    job.arg = arg;
+    atomic_init(&job.done, 0);
+    pthread_mutex_init(&job.mu, NULL);
+    pthread_cond_init(&job.cv, NULL);
+    pthread_mutex_lock(&crips_block_mu);
+    if (crips_block_tail) crips_block_tail->next = &job;
+    else crips_block_head = &job;
+    crips_block_tail = &job;
+    pthread_cond_signal(&crips_block_cv);
+    pthread_mutex_unlock(&crips_block_mu);
+    crips_task_core* task = crips_tls_task;
+    if (task) {
+        while (!atomic_load(&job.done)) crips_coro_sleep(task, 1);
+    } else {
+        pthread_mutex_lock(&job.mu);
+        while (!atomic_load(&job.done)) pthread_cond_wait(&job.cv, &job.mu);
+        pthread_mutex_unlock(&job.mu);
+    }
+    pthread_mutex_destroy(&job.mu);
+    pthread_cond_destroy(&job.cv);
+}
+
+static void crips_blocking_shutdown(void) {
+    if (!crips_block_started) return;
+    pthread_mutex_lock(&crips_block_mu);
+    if (crips_block_stopping) {
+        pthread_mutex_unlock(&crips_block_mu);
+        return;
+    }
+    crips_block_stopping = 1;
+    pthread_cond_broadcast(&crips_block_cv);
+    pthread_mutex_unlock(&crips_block_mu);
+    for (int i = 0; i < crips_block_worker_count; i++) pthread_join(crips_block_threads[i], NULL);
+    crips_block_worker_count = 0;
+    crips_block_started = 0;
+}
+
+typedef struct crips_str_alloc {
+    struct crips_str_alloc* prev_frame;
+    struct crips_str_alloc* next_frame;
+    crips_tmp_frame* frame;
+    size_t len;
+    char data[];
+} crips_str_alloc;
+
+struct crips_tmp_frame {
+    crips_str_alloc* head;
+    crips_tmp_frame* prev;
+    int is_function;
+};
+
+typedef struct { const char* p; size_t len; void* owner; } crips_str;
 typedef struct { uint8_t* p; size_t len; } crips_bytes;
 typedef struct { int64_t start; int64_t end; } crips_range;
 
 static crips_bytes crips_read_file(crips_str path, int* ok);
 static int crips_write_file(crips_str path, crips_str content);
+
+/* ---- Scope-exact Text ownership and temporary frames ----
+   Owned Text values carry an allocation owner. Literals and borrowed slices
+   have a NULL owner. The compiler pushes a cleanup temp frame for each body
+   scope; unadopted temporaries free at scope exit. Guards adopt owned values
+   into the binding and release them at scope exit. */
+static void crips_tmp_attach(crips_str_alloc* a) {
+    crips_tmp_frame* f = crips_tmp_top;
+    a->frame = f;
+    if (!f) {
+        a->prev_frame = NULL;
+        a->next_frame = NULL;
+        return;
+    }
+    a->prev_frame = NULL;
+    a->next_frame = f->head;
+    if (f->head) f->head->prev_frame = a;
+    f->head = a;
+}
+
+static void crips_tmp_detach(crips_str_alloc* a) {
+    if (!a || !a->frame) return;
+    crips_tmp_frame* f = a->frame;
+    if (a->prev_frame) a->prev_frame->next_frame = a->next_frame;
+    else f->head = a->next_frame;
+    if (a->next_frame) a->next_frame->prev_frame = a->prev_frame;
+    a->prev_frame = NULL;
+    a->next_frame = NULL;
+    a->frame = NULL;
+}
+
+static void crips_tmp_push(crips_tmp_frame* f, int is_function) {
+    f->head = NULL;
+    f->prev = crips_tmp_top;
+    f->is_function = is_function;
+    crips_tmp_top = f;
+}
+
+static void crips_tmp_pop(crips_tmp_frame* f) {
+    if (!f) return;
+    if (crips_tmp_top == f) {
+        while (f->head) {
+            crips_str_alloc* a = f->head;
+            crips_tmp_detach(a);
+            crips_xfree(a);
+        }
+        crips_tmp_top = f->prev;
+        f->head = NULL;
+    } else {
+        /* Defensive: unwind nested frames until f is reached. */
+        while (crips_tmp_top && crips_tmp_top != f) {
+            crips_tmp_frame* inner = crips_tmp_top;
+            while (inner->head) {
+                crips_str_alloc* a = inner->head;
+                crips_tmp_detach(a);
+                crips_xfree(a);
+            }
+            crips_tmp_top = inner->prev;
+            inner->head = NULL;
+        }
+        if (crips_tmp_top == f) {
+            while (f->head) {
+                crips_str_alloc* a = f->head;
+                crips_tmp_detach(a);
+                crips_xfree(a);
+            }
+            crips_tmp_top = f->prev;
+            f->head = NULL;
+        }
+    }
+}
+
+static void crips_tmp_frame_cleanup(crips_tmp_frame* f) {
+    if (crips_tmp_top == f) crips_tmp_pop(f);
+}
+
+static crips_str crips_str_alloc_owned(size_t len) {
+    crips_str_alloc* a = (crips_str_alloc*)crips_xmalloc(sizeof(crips_str_alloc) + len + 1);
+    a->prev_frame = NULL;
+    a->next_frame = NULL;
+    a->frame = NULL;
+    a->len = len;
+    a->data[len] = 0;
+    crips_tmp_attach(a);
+    crips_str s = { a->data, len, a };
+    return s;
+}
+
+static crips_str crips_str_from_raw_owned(char* raw, size_t len) {
+    crips_str s = crips_str_alloc_owned(len);
+    if (len && raw) memcpy((char*)s.p, raw, len);
+    if (raw) crips_xfree(raw);
+    return s;
+}
+
+static crips_str crips_str_clone(crips_str s) {
+    crips_str r = crips_str_alloc_owned(s.len);
+    if (s.len && s.p) memcpy((char*)r.p, s.p, s.len);
+    return r;
+}
+
+static void crips_text_adopt(crips_str s) {
+    if (s.owner) crips_tmp_detach((crips_str_alloc*)s.owner);
+}
+
+static void crips_text_attach_temp(crips_str s) {
+    if (!s.owner) return;
+    crips_str_alloc* a = (crips_str_alloc*)s.owner;
+    if (!a->frame && crips_tmp_top) crips_tmp_attach(a);
+}
+
+static crips_str crips_text_adopt_val(crips_str s) {
+    crips_text_adopt(s);
+    return s;
+}
+
+static void crips_text_release(crips_str* s) {
+    if (!s) return;
+    if (s->owner) {
+        crips_str_alloc* a = (crips_str_alloc*)s->owner;
+        crips_tmp_detach(a);
+        crips_xfree(a);
+    }
+    s->p = "";
+    s->len = 0;
+    s->owner = NULL;
+}
+
+static crips_str crips_text_escape_val(crips_str s, int to_caller) {
+    if (!s.owner) return s;
+    crips_str_alloc* a = (crips_str_alloc*)s.owner;
+    crips_tmp_detach(a);
+    crips_tmp_frame* target = NULL;
+    if (crips_tmp_top) {
+        if (to_caller) {
+            crips_tmp_frame* f = crips_tmp_top;
+            while (f && !f->is_function) f = f->prev;
+            target = f ? f->prev : NULL;
+        } else {
+            target = crips_tmp_top->prev;
+        }
+    }
+    if (target) {
+        a->frame = target;
+        a->prev_frame = NULL;
+        a->next_frame = target->head;
+        if (target->head) target->head->prev_frame = a;
+        target->head = a;
+    }
+    return s;
+}
 
 __attribute__((noreturn, cold, noinline))
 static void crips_panic(const char* msg) {
@@ -436,35 +861,41 @@ static void crips_panic_str(crips_str s) {
 }
 
 static crips_str crips_str_lit(const char* p, size_t len) {
-    crips_str s = { p, len };
+    crips_str s = { p, len, NULL };
     return s;
 }
 
 static crips_str crips_str_empty(void) {
-    crips_str s = { "", 0 };
+    crips_str s = { "", 0, NULL };
     return s;
 }
 
 static crips_str crips_str_concat(crips_str a, crips_str b) {
-    char* p = (char*)crips_xmalloc(a.len + b.len + 1);
+    crips_str s = crips_str_alloc_owned(a.len + b.len);
+    char* p = (char*)s.p;
     if (a.len) memcpy(p, a.p, a.len);
     if (b.len) memcpy(p + a.len, b.p, b.len);
     p[a.len + b.len] = 0;
-    crips_str s = { p, a.len + b.len };
     return s;
+}
+
+static void crips_str_append(crips_str* acc, crips_str part) {
+    crips_str next = crips_str_concat(*acc, part);
+    if (acc->owner) crips_text_release(acc);
+    *acc = next;
 }
 
 static crips_str crips_str_concat_many(const crips_str* arr, size_t n) {
     size_t total = 0;
     for (size_t i = 0; i < n; i++) total += arr[i].len;
-    char* p = (char*)crips_xmalloc(total + 1);
+    crips_str s = crips_str_alloc_owned(total);
+    char* p = (char*)s.p;
     size_t at = 0;
     for (size_t i = 0; i < n; i++) {
         if (arr[i].len) memcpy(p + at, arr[i].p, arr[i].len);
         at += arr[i].len;
     }
     p[total] = 0;
-    crips_str s = { p, total };
     return s;
 }
 
@@ -472,7 +903,7 @@ static crips_str crips_read_text_panic(crips_str path) {
     int ok = 0;
     crips_bytes b = crips_read_file(path, &ok);
     if (!ok) crips_panic("cannot read file");
-    crips_str s = { (const char*)b.p, b.len };
+    crips_str s = crips_str_from_raw_owned((char*)b.p, b.len);
     return s;
 }
 
@@ -480,18 +911,26 @@ static int crips_write_text(crips_str path, crips_str content) {
     return crips_write_file(path, content);
 }
 
-static int64_t crips_system(crips_str cmd) {
-    char* p = (char*)malloc(cmd.len + 1);
+typedef struct { crips_str cmd; int64_t result; } crips_system_ctx;
+static void crips_system_work(void* arg) {
+    crips_system_ctx* c = (crips_system_ctx*)arg;
+    char* p = (char*)malloc(c->cmd.len + 1);
     if (!p) crips_panic("out of memory");
-    memcpy(p, cmd.p, cmd.len);
-    p[cmd.len] = 0;
-    int r = system(p);
+    memcpy(p, c->cmd.p, c->cmd.len);
+    p[c->cmd.len] = 0;
+    c->result = (int64_t)system(p);
     free(p);
-    return (int64_t)r;
+}
+static int64_t crips_system(crips_str cmd) {
+    crips_system_ctx ctx;
+    ctx.cmd = cmd;
+    ctx.result = 0;
+    crips_block_run(crips_system_work, &ctx);
+    return ctx.result;
 }
 
 static crips_str crips_str_from_cstr(const char* c) {
-    crips_str s = { c, strlen(c) };
+    crips_str s = { c, strlen(c), NULL };
     return s;
 }
 
@@ -511,23 +950,29 @@ static int crips_str_cmp(crips_str a, crips_str b) {
 }
 
 static crips_str crips_i64_to_str(int64_t x) {
-    char* p = (char*)crips_xmalloc(32);
-    int n = snprintf(p, 32, "%lld", (long long)x);
-    crips_str s = { p, (size_t)n };
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%lld", (long long)x);
+    if (n < 0) n = 0;
+    crips_str s = crips_str_alloc_owned((size_t)n);
+    memcpy((char*)s.p, buf, (size_t)n + 1);
     return s;
 }
 
 static crips_str crips_u64_to_str(uint64_t x) {
-    char* p = (char*)crips_xmalloc(32);
-    int n = snprintf(p, 32, "%llu", (unsigned long long)x);
-    crips_str s = { p, (size_t)n };
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)x);
+    if (n < 0) n = 0;
+    crips_str s = crips_str_alloc_owned((size_t)n);
+    memcpy((char*)s.p, buf, (size_t)n + 1);
     return s;
 }
 
 static crips_str crips_f64_to_str(double x) {
-    char* p = (char*)crips_xmalloc(64);
-    int n = snprintf(p, 64, "%.15g", x);
-    crips_str s = { p, (size_t)n };
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "%.15g", x);
+    if (n < 0) n = 0;
+    crips_str s = crips_str_alloc_owned((size_t)n);
+    memcpy((char*)s.p, buf, (size_t)n + 1);
     return s;
 }
 
@@ -536,14 +981,15 @@ static crips_str crips_bool_to_str(bool b) {
 }
 
 static crips_str crips_char_to_str(uint32_t c) {
-    char* p = (char*)crips_xmalloc(8);
+    char buf[8];
     size_t n = 0;
-    if (c < 0x80) { p[n++] = (char)c; }
-    else if (c < 0x800) { p[n++] = (char)(0xC0 | (c >> 6)); p[n++] = (char)(0x80 | (c & 0x3F)); }
-    else if (c < 0x10000) { p[n++] = (char)(0xE0 | (c >> 12)); p[n++] = (char)(0x80 | ((c >> 6) & 0x3F)); p[n++] = (char)(0x80 | (c & 0x3F)); }
-    else { p[n++] = (char)(0xF0 | (c >> 18)); p[n++] = (char)(0x80 | ((c >> 12) & 0x3F)); p[n++] = (char)(0x80 | ((c >> 6) & 0x3F)); p[n++] = (char)(0x80 | (c & 0x3F)); }
-    p[n] = 0;
-    crips_str s = { p, n };
+    if (c < 0x80) { buf[n++] = (char)c; }
+    else if (c < 0x800) { buf[n++] = (char)(0xC0 | (c >> 6)); buf[n++] = (char)(0x80 | (c & 0x3F)); }
+    else if (c < 0x10000) { buf[n++] = (char)(0xE0 | (c >> 12)); buf[n++] = (char)(0x80 | ((c >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (c & 0x3F)); }
+    else { buf[n++] = (char)(0xF0 | (c >> 18)); buf[n++] = (char)(0x80 | ((c >> 12) & 0x3F)); buf[n++] = (char)(0x80 | ((c >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (c & 0x3F)); }
+    buf[n] = 0;
+    crips_str s = crips_str_alloc_owned(n);
+    memcpy((char*)s.p, buf, n + 1);
     return s;
 }
 
@@ -591,7 +1037,8 @@ static crips_str crips_text_slice(crips_str s, int64_t start, int64_t end) {
     if (start < 0 || end < start) crips_panic("text slice out of bounds");
     size_t a = crips_utf8_offset(s, start);
     size_t b = crips_utf8_offset(s, end);
-    crips_str r = { s.p + a, b - a };
+    crips_str r = crips_str_alloc_owned(b - a);
+    if (b > a) memcpy((char*)r.p, s.p + a, b - a);
     return r;
 }
 
@@ -629,7 +1076,8 @@ static crips_str crips_text_trim(crips_str a) {
     size_t s = 0, e = a.len;
     while (s < e && (a.p[s] == ' ' || a.p[s] == '\t' || a.p[s] == '\n' || a.p[s] == '\r')) s++;
     while (e > s && (a.p[e-1] == ' ' || a.p[e-1] == '\t' || a.p[e-1] == '\n' || a.p[e-1] == '\r')) e--;
-    crips_str r = { a.p + s, e - s };
+    crips_str r = crips_str_alloc_owned(e - s);
+    if (e > s) memcpy((char*)r.p, a.p + s, e - s);
     return r;
 }
 
@@ -697,14 +1145,20 @@ static int64_t crips_chk_mod_i64(int64_t a, int64_t b) {
     return a % b;
 }
 
-static crips_bytes crips_read_file(crips_str path, int* ok) {
+typedef struct { crips_str path; int ok; crips_bytes result; } crips_read_file_ctx;
+static void crips_read_file_work(void* arg) {
+    crips_read_file_ctx* c = (crips_read_file_ctx*)arg;
+    crips_str path = c->path;
+    c->ok = 0;
+    c->result.p = NULL;
+    c->result.len = 0;
     char* p = (char*)malloc(path.len + 1);
     if (!p) crips_panic("out of memory");
     memcpy(p, path.p, path.len);
     p[path.len] = 0;
     FILE* f = fopen(p, "rb");
     free(p);
-    if (!f) { *ok = 0; crips_bytes b = { NULL, 0 }; return b; }
+    if (!f) return;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -713,22 +1167,43 @@ static crips_bytes crips_read_file(crips_str path, int* ok) {
     size_t got = fread(buf, 1, (size_t)n, f);
     fclose(f);
     buf[got] = 0;
-    *ok = 1;
-    crips_bytes b = { buf, got };
-    return b;
+    c->ok = 1;
+    c->result.p = buf;
+    c->result.len = got;
+}
+static crips_bytes crips_read_file(crips_str path, int* ok) {
+    crips_read_file_ctx ctx;
+    ctx.path = path;
+    ctx.ok = 0;
+    ctx.result.p = NULL;
+    ctx.result.len = 0;
+    crips_block_run(crips_read_file_work, &ctx);
+    *ok = ctx.ok;
+    return ctx.result;
 }
 
-static int crips_write_file(crips_str path, crips_str content) {
+typedef struct { crips_str path; crips_str content; int result; } crips_write_file_ctx;
+static void crips_write_file_work(void* arg) {
+    crips_write_file_ctx* c = (crips_write_file_ctx*)arg;
+    crips_str path = c->path;
     char* p = (char*)malloc(path.len + 1);
     if (!p) crips_panic("out of memory");
     memcpy(p, path.p, path.len);
     p[path.len] = 0;
     FILE* f = fopen(p, "wb");
     free(p);
-    if (!f) return 0;
-    size_t w = fwrite(content.p, 1, content.len, f);
-    fclose(f);
-    return w == content.len;
+    if (!f) { c->result = 0; return; }
+    size_t w = fwrite(c->content.p, 1, c->content.len, f);
+    int cl = fclose(f);
+    c->result = w == c->content.len && cl == 0;
+}
+static int crips_write_file(crips_str path, crips_str content) {
+    crips_write_file_ctx ctx;
+    ctx.path = path;
+    ctx.content = content;
+    ctx.result = 0;
+    crips_block_run(crips_write_file_work, &ctx);
+    return ctx.result;
 }
 
 static int crips_parse_i64(crips_str s, int64_t* out) {
@@ -761,6 +1236,12 @@ static int crips_parse_f64(crips_str s, double* out) {
     return ok;
 }
 
+static crips_str crips_str_copy_range(const char* p, size_t n) {
+    crips_str r = crips_str_alloc_owned(n);
+    if (n) memcpy((char*)r.p, p, n);
+    return r;
+}
+
 static crips_str* crips_text_split_arr(crips_str s, crips_str sep, size_t* out_n) {
     size_t cap = 8, n = 0;
     crips_str* arr = (crips_str*)crips_xmalloc(cap * sizeof(crips_str));
@@ -771,7 +1252,7 @@ static crips_str* crips_text_split_arr(crips_str s, crips_str sep, size_t* out_n
             size_t l = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
             if (i + l > s.len) l = 1;
             if (n == cap) { cap *= 2; arr = (crips_str*)crips_xrealloc(arr, cap * sizeof(crips_str)); }
-            arr[n].p = s.p + i; arr[n].len = l; n++;
+            arr[n] = crips_str_copy_range(s.p + i, l); n++;
             i += l;
         }
     } else {
@@ -779,7 +1260,7 @@ static crips_str* crips_text_split_arr(crips_str s, crips_str sep, size_t* out_n
         while (i + sep.len <= s.len) {
             if (memcmp(s.p + i, sep.p, sep.len) == 0) {
                 if (n == cap) { cap *= 2; arr = (crips_str*)crips_xrealloc(arr, cap * sizeof(crips_str)); }
-                arr[n].p = s.p + start; arr[n].len = i - start; n++;
+                arr[n] = crips_str_copy_range(s.p + start, i - start); n++;
                 i += sep.len;
                 start = i;
             } else {
@@ -787,7 +1268,7 @@ static crips_str* crips_text_split_arr(crips_str s, crips_str sep, size_t* out_n
             }
         }
         if (n == cap) { cap *= 2; arr = (crips_str*)crips_xrealloc(arr, cap * sizeof(crips_str)); }
-        arr[n].p = s.p + start; arr[n].len = s.len - start; n++;
+        arr[n] = crips_str_copy_range(s.p + start, s.len - start); n++;
     }
     *out_n = n;
     return arr;
@@ -845,6 +1326,108 @@ int64_t crips_atomic_add(int64_t h, int64_t v) { return atomic_fetch_add(crips_a
 bool crips_atomic_cas(int64_t h, int64_t expected, int64_t desired) {
     int64_t exp = expected;
     return atomic_compare_exchange_strong(crips_as_atomic(h), &exp, desired);
+}
+
+static memory_order crips_atomic_order(int64_t order) {
+    switch (order) {
+        case 0: return memory_order_relaxed;
+        case 1: return memory_order_acquire;
+        case 2: return memory_order_release;
+        case 3: return memory_order_acq_rel;
+        default: return memory_order_seq_cst;
+    }
+}
+static memory_order crips_atomic_fail_order(int64_t order) {
+    switch (order) {
+        case 0: return memory_order_relaxed;
+        case 1: return memory_order_acquire;
+        case 2: return memory_order_relaxed;
+        case 3: return memory_order_acquire;
+        default: return memory_order_seq_cst;
+    }
+}
+int64_t crips_atomic_load_ex(int64_t h, int64_t order) {
+    return atomic_load_explicit(crips_as_atomic(h), crips_atomic_order(order));
+}
+bool crips_atomic_store_ex(int64_t h, int64_t v, int64_t order) {
+    atomic_store_explicit(crips_as_atomic(h), v, crips_atomic_order(order));
+    return true;
+}
+int64_t crips_atomic_add_ex(int64_t h, int64_t v, int64_t order) {
+    return atomic_fetch_add_explicit(crips_as_atomic(h), v, crips_atomic_order(order)) + v;
+}
+bool crips_atomic_cas_ex(int64_t h, int64_t expected, int64_t desired, int64_t order) {
+    int64_t exp = expected;
+    return atomic_compare_exchange_strong_explicit(
+        crips_as_atomic(h), &exp, desired,
+        crips_atomic_order(order), crips_atomic_fail_order(order));
+}
+int64_t crips_atomic_exchange_ex(int64_t h, int64_t v, int64_t order) {
+    return atomic_exchange_explicit(crips_as_atomic(h), v, crips_atomic_order(order));
+}
+bool crips_atomic_fence(int64_t order) {
+    atomic_thread_fence(crips_atomic_order(order));
+    return true;
+}
+
+int64_t crips_cond_new(void) {
+    pthread_cond_t* c = (pthread_cond_t*)crips_xmalloc(sizeof(pthread_cond_t));
+    if (pthread_cond_init(c, NULL) != 0) crips_panic("condvar init failed");
+    return (int64_t)(intptr_t)c;
+}
+bool crips_cond_wait(int64_t ch, int64_t mh) {
+    pthread_cond_t* c = (pthread_cond_t*)(intptr_t)ch;
+    pthread_mutex_t* m = (pthread_mutex_t*)(intptr_t)mh;
+    return pthread_cond_wait(c, m) == 0;
+}
+bool crips_cond_wait_timeout(int64_t ch, int64_t mh, int64_t timeout_ms) {
+    pthread_cond_t* c = (pthread_cond_t*)(intptr_t)ch;
+    pthread_mutex_t* m = (pthread_mutex_t*)(intptr_t)mh;
+    if (timeout_ms < 0) timeout_ms = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    int64_t add_ns = (timeout_ms % 1000) * 1000000L;
+    ts.tv_sec += timeout_ms / 1000 + (ts.tv_nsec + add_ns) / 1000000000L;
+    ts.tv_nsec = (ts.tv_nsec + add_ns) % 1000000000L;
+    return pthread_cond_timedwait(c, m, &ts) == 0;
+}
+bool crips_cond_notify(int64_t ch) {
+    return pthread_cond_signal((pthread_cond_t*)(intptr_t)ch) == 0;
+}
+bool crips_cond_notify_all(int64_t ch) {
+    return pthread_cond_broadcast((pthread_cond_t*)(intptr_t)ch) == 0;
+}
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int64_t count;
+    int64_t waiting;
+    int64_t generation;
+} crips_barrier;
+int64_t crips_barrier_new(int64_t count) {
+    if (count < 1) count = 1;
+    crips_barrier* b = (crips_barrier*)crips_xcalloc(1, sizeof(crips_barrier));
+    pthread_mutex_init(&b->mu, NULL);
+    pthread_cond_init(&b->cv, NULL);
+    b->count = count;
+    return (int64_t)(intptr_t)b;
+}
+bool crips_barrier_wait(int64_t h) {
+    crips_barrier* b = (crips_barrier*)(intptr_t)h;
+    if (!b) return false;
+    pthread_mutex_lock(&b->mu);
+    int64_t gen = b->generation;
+    b->waiting++;
+    if (b->waiting >= b->count) {
+        b->waiting = 0;
+        b->generation++;
+        pthread_cond_broadcast(&b->cv);
+    } else {
+        while (gen == b->generation) pthread_cond_wait(&b->cv, &b->mu);
+    }
+    pthread_mutex_unlock(&b->mu);
+    return true;
 }
 
 int64_t crips_cancel_new(void) {
@@ -905,7 +1488,9 @@ bool crips_chan_text_send(int64_t h, crips_str value) {
         if (q->values) crips_xfree(q->values);
         q->values = nv; q->cap = nc; q->head = 0; q->tail = q->len;
     }
-    q->values[q->tail] = value;
+    crips_str stored = crips_str_clone(value);
+    crips_text_adopt(stored);
+    q->values[q->tail] = stored;
     q->tail = (q->tail + 1) % q->cap;
     q->len++;
     pthread_cond_signal(&q->cv);
@@ -920,6 +1505,7 @@ crips_str crips_chan_text_recv(int64_t h) {
     q->head = (q->head + 1) % q->cap;
     q->len--;
     pthread_mutex_unlock(&q->mu);
+    crips_text_attach_temp(v);
     return v;
 }
 
@@ -943,11 +1529,25 @@ int64_t crips_tcp_local_port(int64_t fd) {
     if (getsockname((int)fd, (struct sockaddr*)&addr, &len) != 0) return -1;
     return (int64_t)ntohs(addr.sin_port);
 }
-int64_t crips_tcp_accept(int64_t fd) {
-    int c = accept((int)fd, NULL, NULL);
-    return c < 0 ? -1 : (int64_t)c;
+typedef struct { int64_t fd; int64_t result; } crips_tcp_accept_ctx;
+static void crips_tcp_accept_work(void* arg) {
+    crips_tcp_accept_ctx* c = (crips_tcp_accept_ctx*)arg;
+    int fd = (int)c->fd;
+    int cfd = accept(fd, NULL, NULL);
+    c->result = cfd < 0 ? -1 : (int64_t)cfd;
 }
-int64_t crips_tcp_connect(crips_str host, int64_t port) {
+int64_t crips_tcp_accept(int64_t fd) {
+    crips_tcp_accept_ctx ctx;
+    ctx.fd = fd;
+    ctx.result = -1;
+    crips_block_run(crips_tcp_accept_work, &ctx);
+    return ctx.result;
+}
+typedef struct { crips_str host; int64_t port; int64_t result; } crips_tcp_connect_ctx;
+static void crips_tcp_connect_work(void* arg) {
+    crips_tcp_connect_ctx* c = (crips_tcp_connect_ctx*)arg;
+    crips_str host = c->host;
+    int64_t port = c->port;
     char buf[1024];
     size_t n = host.len < sizeof(buf) - 1 ? host.len : sizeof(buf) - 1;
     memcpy(buf, host.p, n);
@@ -958,7 +1558,7 @@ int64_t crips_tcp_connect(crips_str host, int64_t port) {
     hints.ai_socktype = SOCK_STREAM;
     char pstr[32];
     snprintf(pstr, sizeof(pstr), "%lld", (long long)port);
-    if (getaddrinfo(host.len ? buf : "127.0.0.1", pstr, &hints, &res) != 0 || !res) return -1;
+    if (getaddrinfo(host.len ? buf : "127.0.0.1", pstr, &hints, &res) != 0 || !res) { c->result = -1; return; }
     int fd = -1;
     for (struct addrinfo* ai = res; ai; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
@@ -968,25 +1568,55 @@ int64_t crips_tcp_connect(crips_str host, int64_t port) {
         fd = -1;
     }
     freeaddrinfo(res);
-    return fd;
+    c->result = fd;
 }
-bool crips_tcp_send(int64_t fd, crips_str data) {
+int64_t crips_tcp_connect(crips_str host, int64_t port) {
+    crips_tcp_connect_ctx ctx;
+    ctx.host = host;
+    ctx.port = port;
+    ctx.result = -1;
+    crips_block_run(crips_tcp_connect_work, &ctx);
+    return ctx.result;
+}
+typedef struct { int64_t fd; crips_str data; bool result; } crips_tcp_send_ctx;
+static void crips_tcp_send_work(void* arg) {
+    crips_tcp_send_ctx* c = (crips_tcp_send_ctx*)arg;
     size_t sent = 0;
-    while (sent < data.len) {
-        ssize_t n = send((int)fd, data.p + sent, data.len - sent, 0);
-        if (n <= 0) return false;
+    c->result = true;
+    while (sent < c->data.len) {
+        ssize_t n = send((int)c->fd, c->data.p + sent, c->data.len - sent, 0);
+        if (n <= 0) { c->result = false; return; }
         sent += (size_t)n;
     }
-    return true;
 }
-crips_str crips_tcp_recv(int64_t fd, int64_t max_bytes) {
+bool crips_tcp_send(int64_t fd, crips_str data) {
+    crips_tcp_send_ctx ctx;
+    ctx.fd = fd;
+    ctx.data = data;
+    ctx.result = false;
+    crips_block_run(crips_tcp_send_work, &ctx);
+    return ctx.result;
+}
+typedef struct { int64_t fd; int64_t max_bytes; crips_str result; } crips_tcp_recv_ctx;
+static void crips_tcp_recv_work(void* arg) {
+    crips_tcp_recv_ctx* c = (crips_tcp_recv_ctx*)arg;
+    int64_t max_bytes = c->max_bytes;
     if (max_bytes <= 0) max_bytes = 4096;
     char* buf = (char*)crips_xmalloc((size_t)max_bytes + 1);
-    ssize_t n = recv((int)fd, buf, (size_t)max_bytes, 0);
+    ssize_t n = recv((int)c->fd, buf, (size_t)max_bytes, 0);
     if (n < 0) n = 0;
     buf[n] = 0;
-    crips_str s = { buf, (size_t)n };
-    return s;
+    c->result.p = buf;
+    c->result.len = (size_t)n;
+}
+crips_str crips_tcp_recv(int64_t fd, int64_t max_bytes) {
+    crips_tcp_recv_ctx ctx;
+    ctx.fd = fd;
+    ctx.max_bytes = max_bytes;
+    ctx.result.p = NULL;
+    ctx.result.len = 0;
+    crips_block_run(crips_tcp_recv_work, &ctx);
+    return ctx.result;
 }
 bool crips_tcp_close(int64_t fd) {
     return close((int)fd) == 0;
@@ -1067,10 +1697,8 @@ static size_t crips_async_slot_cap = 0;
 static int crips_async_free_head = -1;
 
 static crips_str crips_async_copy_str(crips_str s) {
-    char* p = (char*)crips_xmalloc(s.len + 1);
-    if (s.len) memcpy(p, s.p, s.len);
-    p[s.len] = 0;
-    crips_str r = { p, s.len };
+    crips_str r = crips_str_clone(s);
+    crips_text_adopt(r);
     return r;
 }
 
@@ -1079,9 +1707,10 @@ static void crips_async_complete_impl(crips_async_job* j, int ok, int64_t fd, cr
     if (j->done) {
         pthread_mutex_unlock(&j->mu);
         if (fd >= 0) close((int)fd);
-        if (owns_text && text.p) crips_xfree((void*)text.p);
+        if (owns_text) crips_text_release(&text);
         return;
     }
+    if (owns_text) crips_text_adopt(text);
     j->ok = ok ? 1 : 0;
     j->result_fd = fd;
     j->result_text = text;
@@ -1095,6 +1724,7 @@ static void crips_async_complete_impl(crips_async_job* j, int ok, int64_t fd, cr
     j->done = 1;
     pthread_cond_broadcast(&j->cv);
     pthread_mutex_unlock(&j->mu);
+    crips_sched_poke_sleepers();
 }
 
 static void crips_async_complete(crips_async_job* j, int ok, int64_t fd, crips_str text, const char* err) {
@@ -1117,22 +1747,10 @@ static void crips_async_unref(crips_async_job* j) {
         close((int)j->result_fd);
         j->result_fd = -1;
     }
-    if (j->result_text_owned && j->result_text.p) {
-        crips_xfree((void*)j->result_text.p);
-        j->result_text.p = NULL;
-        j->result_text.len = 0;
-        j->result_text_owned = 0;
-    }
-    if (j->arg_text.p) {
-        crips_xfree((void*)j->arg_text.p);
-        j->arg_text.p = NULL;
-        j->arg_text.len = 0;
-    }
-    if (j->arg_text2.p) {
-        crips_xfree((void*)j->arg_text2.p);
-        j->arg_text2.p = NULL;
-        j->arg_text2.len = 0;
-    }
+    crips_text_release(&j->result_text);
+    j->result_text_owned = 0;
+    crips_text_release(&j->arg_text);
+    crips_text_release(&j->arg_text2);
     pthread_mutex_unlock(&j->mu);
     pthread_mutex_destroy(&j->mu);
     pthread_cond_destroy(&j->cv);
@@ -1263,7 +1881,7 @@ static void crips_async_exec_read_file(crips_async_job* j) {
         return;
     }
     buf[got] = 0;
-    crips_str out = { buf, got };
+    crips_str out = crips_str_from_raw_owned(buf, got);
     crips_async_complete_owned(j, -1, out);
 }
 
@@ -1521,7 +2139,7 @@ static void crips_async_exec_tcp_recv(crips_async_job* j) {
             return;
         }
         buf[n] = 0;
-        crips_str out = { buf, (size_t)n };
+        crips_str out = crips_str_from_raw_owned(buf, (size_t)n);
         crips_async_complete_owned(j, -1, out);
         return;
     }
@@ -1631,7 +2249,7 @@ static void crips_async_exec_udp_recv(crips_async_job* j) {
             return;
         }
         buf[n] = 0;
-        crips_str out = { buf, (size_t)n };
+        crips_str out = crips_str_from_raw_owned(buf, (size_t)n);
         crips_async_complete_owned(j, -1, out);
         return;
     }
@@ -1689,9 +2307,8 @@ static void crips_async_exec_dns_resolve(crips_async_job* j) {
         return;
     }
     size_t len = strlen(addr);
-    char* p = (char*)crips_xmalloc(len + 1);
-    memcpy(p, addr, len + 1);
-    crips_str out = { p, len };
+    crips_str out = crips_str_alloc_owned(len);
+    memcpy((char*)out.p, addr, len + 1);
     crips_async_complete_owned(j, -1, out);
 }
 
@@ -1994,9 +2611,8 @@ crips_str crips_async_udp_local_addr(int64_t fd) {
     char buf[64];
     if (!inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf))) return crips_str_empty();
     size_t n = strlen(buf);
-    char* p = (char*)crips_xmalloc(n + 1);
-    memcpy(p, buf, n + 1);
-    crips_str out = { p, n };
+    crips_str out = crips_str_alloc_owned(n);
+    memcpy((char*)out.p, buf, n + 1);
     return out;
 }
 
@@ -2060,7 +2676,42 @@ static int64_t crips_async_wait_handle(crips_async_job* j, int has_timeout, int6
             else wait_deadline = now + timeout_ms;
         }
     }
-    int me = crips_tls_worker;
+    crips_task_core* task = crips_tls_task;
+    if (task) {
+        /* Language-level suspension: yield the stackful task instead of
+           blocking the worker thread; it is re-checked when I/O completes
+           or the timeout expires. */
+        for (;;) {
+            pthread_mutex_lock(&j->mu);
+            if (j->done) {
+                int64_t rc = j->ok ? 0 : 1;
+                pthread_mutex_unlock(&j->mu);
+                return rc;
+            }
+            int64_t now = crips_async_now_ms();
+            int timed_out = 0;
+            if (j->deadline_ms < 0) timed_out = 1;
+            else if (j->deadline_ms > 0 && now >= j->deadline_ms) timed_out = 1;
+            if (wait_deadline < 0) timed_out = 1;
+            else if (wait_deadline > 0 && now >= wait_deadline) timed_out = 1;
+            pthread_mutex_unlock(&j->mu);
+            if (timed_out) {
+                crips_async_fail_pending(j, "async operation timed out");
+                return 1;
+            }
+            int64_t poll_ms = 2;
+            if (j->deadline_ms > 0) {
+                int64_t rem = j->deadline_ms - now;
+                if (rem > 0 && rem < poll_ms) poll_ms = rem;
+            }
+            if (wait_deadline > 0) {
+                int64_t rem = wait_deadline - now;
+                if (rem > 0 && rem < poll_ms) poll_ms = rem;
+            }
+            if (poll_ms < 1) poll_ms = 1;
+            crips_coro_sleep(task, poll_ms);
+        }
+    }
     for (;;) {
         pthread_mutex_lock(&j->mu);
         if (j->done) {
@@ -2090,36 +2741,15 @@ static int64_t crips_async_wait_handle(crips_async_job* j, int has_timeout, int6
             else if (rem < wait_ms) wait_ms = rem;
         }
         if (wait_ms < 1) wait_ms = 1;
-        if (me < 0) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += (time_t)(wait_ms / 1000);
-            ts.tv_nsec += (long)((wait_ms % 1000) * 1000000L);
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec++;
-                ts.tv_nsec -= 1000000000L;
-            }
-            pthread_cond_timedwait(&j->cv, &j->mu, &ts);
-            pthread_mutex_unlock(&j->mu);
-            continue;
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += (time_t)(wait_ms / 1000);
+        ts.tv_nsec += (long)((wait_ms % 1000) * 1000000L);
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
         }
-        pthread_mutex_unlock(&j->mu);
-        crips_task_core* w = crips_sched_try_take(me);
-        if (w) {
-            crips_task_run(w);
-            continue;
-        }
-        pthread_mutex_lock(&j->mu);
-        if (!j->done) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 1000000L;
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec++;
-                ts.tv_nsec -= 1000000000L;
-            }
-            pthread_cond_timedwait(&j->cv, &j->mu, &ts);
-        }
+        pthread_cond_timedwait(&j->cv, &j->mu, &ts);
         pthread_mutex_unlock(&j->mu);
     }
 }
@@ -2190,11 +2820,10 @@ crips_str crips_async_error(int64_t handle) {
     if (j->done && !j->ok) {
         const char* msg = j->error[0] ? j->error : "async operation failed";
         size_t n = strlen(msg);
-        char* copy = (char*)crips_xmalloc(n + 1);
-        memcpy(copy, msg, n + 1);
+        crips_str out = crips_str_alloc_owned(n);
+        memcpy((char*)out.p, msg, n + 1);
         pthread_mutex_unlock(&j->mu);
         crips_async_unref(j);
-        crips_str out = { copy, n };
         return out;
     }
     pthread_mutex_unlock(&j->mu);
@@ -2209,9 +2838,11 @@ crips_str crips_async_result_text(int64_t handle) {
     pthread_mutex_lock(&j->mu);
     if (j->done && j->ok && j->result_text.p) {
         crips_str out = j->result_text;
+        j->result_text = crips_str_empty();
         j->result_text_owned = 0;
         pthread_mutex_unlock(&j->mu);
         crips_async_unref(j);
+        crips_text_attach_temp(out);
         return out;
     }
     pthread_mutex_unlock(&j->mu);
@@ -2259,12 +2890,8 @@ bool crips_async_release(int64_t handle) {
         close((int)j->result_fd);
         j->result_fd = -1;
     }
-    if (j->result_text_owned && j->result_text.p) {
-        crips_xfree((void*)j->result_text.p);
-        j->result_text.p = NULL;
-        j->result_text.len = 0;
-        j->result_text_owned = 0;
-    }
+    crips_text_release(&j->result_text);
+    j->result_text_owned = 0;
     slot->in_use = 0;
     slot->job = NULL;
     slot->generation++;
@@ -2272,9 +2899,49 @@ bool crips_async_release(int64_t handle) {
     slot->next_free = crips_async_free_head;
     crips_async_free_head = (int)idx;
     pthread_mutex_unlock(&j->mu);
+    /* Shrink the slot table: drop trailing free slots, rebuild the free list,
+       and release the backing array once every slot is free. */
+    while (crips_async_slot_count > 0 && !crips_async_slots[crips_async_slot_count - 1].in_use) {
+        crips_async_slot_count--;
+    }
+    if (crips_async_slot_count == 0) {
+        if (crips_async_slots) crips_xfree(crips_async_slots);
+        crips_async_slots = NULL;
+        crips_async_slot_cap = 0;
+        crips_async_free_head = -1;
+    } else {
+        crips_async_free_head = -1;
+        for (size_t i = crips_async_slot_count; i > 0; i--) {
+            size_t si = i - 1;
+            if (!crips_async_slots[si].in_use) {
+                crips_async_slots[si].next_free = crips_async_free_head;
+                crips_async_free_head = (int)si;
+            }
+        }
+        size_t min_cap = 64;
+        while (min_cap < crips_async_slot_count) min_cap *= 2;
+        if (crips_async_slot_cap > min_cap * 2) {
+            crips_async_slots = (crips_async_slot*)crips_xrealloc(
+                crips_async_slots, min_cap * sizeof(crips_async_slot));
+            crips_async_slot_cap = min_cap;
+        }
+    }
     pthread_mutex_unlock(&crips_async_mu);
     crips_async_unref(j);
     return true;
+}
+
+int64_t crips_async_table_capacity(void) {
+    pthread_mutex_lock(&crips_async_mu);
+    int64_t cap = (int64_t)crips_async_slot_cap;
+    pthread_mutex_unlock(&crips_async_mu);
+    return cap;
+}
+int64_t crips_async_table_used(void) {
+    pthread_mutex_lock(&crips_async_mu);
+    int64_t n = (int64_t)crips_async_slot_count;
+    pthread_mutex_unlock(&crips_async_mu);
+    return n;
 }
 
 static void crips_async_shutdown(void) {

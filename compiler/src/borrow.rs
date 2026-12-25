@@ -60,6 +60,7 @@ struct Bc<'a> {
     cur_cane: Option<String>,
     regions: HashMap<String, Vec<usize>>,
     unsafe_depth: u32,
+    collect_errors: bool,
 }
 
 fn ty_is_copy(prog: &ProgramInfo, ty: &Ty) -> bool {
@@ -68,17 +69,18 @@ fn ty_is_copy(prog: &ProgramInfo, ty: &Ty) -> bool {
         return true;
     }
     match t {
+        Ty::Named(c, _) if is_simd_canon(c) => true,
         Ty::Named(c, _) => prog.blueprints.get(c).map(|b| b.is_copy).unwrap_or(false),
         _ => false,
     }
 }
 
-pub fn check(prog: &mut ProgramInfo) {
-    let files = prog.files.clone();
+fn borrow_pass(prog: &ProgramInfo, collect_errors: bool) -> (HashMap<String, Vec<usize>>, Vec<Diagnostic>) {
     let mut bc_regions: HashMap<String, Vec<usize>> = HashMap::new();
     let mut diags: Vec<Diagnostic> = Vec::new();
-    // canes
-    let canes: Vec<CaneInfo> = prog.canes.values().cloned().collect();
+    // canes in deterministic order
+    let mut canes: Vec<CaneInfo> = prog.canes.values().cloned().collect();
+    canes.sort_by(|a, b| a.canon.cmp(&b.canon));
     for c in &canes {
         if c.is_extern {
             continue;
@@ -100,20 +102,28 @@ pub fn check(prog: &mut ProgramInfo) {
             cur_cane: Some(c.canon.clone()),
             regions: HashMap::new(),
             unsafe_depth: 0,
+            collect_errors,
         };
         bc.check_function(&c.sig, &c.def.body, c.def.is_unsafe);
         if let Some(r) = bc.regions.remove(&c.canon) {
+            let mut r = r;
+            r.sort();
+            r.dedup();
             bc_regions.insert(c.canon.clone(), r);
         }
         diags.extend(bc.errors);
     }
     // impl methods
     let impls = prog.impls.clone();
-    for imp in &impls {
+    for (ii, imp) in impls.iter().enumerate() {
         let fi = *prog.file_of_set.get(&imp.set).unwrap_or(&0);
         let file = prog.contexts.get(fi).map(|x| x.file.clone()).unwrap_or_default();
-        for (_mname, m) in &imp.methods {
+        let mut names: Vec<String> = imp.methods.keys().cloned().collect();
+        names.sort();
+        for mname in names {
+            let m = &imp.methods[&mname];
             let sig = m.sig.clone();
+            let key = format!("impl#{}#{}", ii, mname);
             let mut bc = Bc {
                 prog,
                 file: file.clone(),
@@ -126,11 +136,18 @@ pub fn check(prog: &mut ProgramInfo) {
                 param_modes: Vec::new(),
                 param_names: Vec::new(),
                 param_indices: HashMap::new(),
-                cur_cane: None,
+                cur_cane: Some(key.clone()),
                 regions: HashMap::new(),
                 unsafe_depth: 0,
+                collect_errors,
             };
             bc.check_function(&sig, &m.def.body, m.def.is_unsafe);
+            if let Some(r) = bc.regions.remove(&key) {
+                let mut r = r;
+                r.sort();
+                r.dedup();
+                bc_regions.insert(key, r);
+            }
             diags.extend(bc.errors);
         }
     }
@@ -152,25 +169,44 @@ pub fn check(prog: &mut ProgramInfo) {
             cur_cane: None,
             regions: HashMap::new(),
             unsafe_depth: 0,
+            collect_errors,
         };
         bc.push_scope();
         bc.check_body(&t.body);
         bc.pop_scope();
         diags.extend(bc.errors);
     }
-    for d in diags {
-        prog.diagnostics.push(d);
+    (bc_regions, diags)
+}
+
+pub fn check(prog: &mut ProgramInfo) {
+    // Solve hidden region schemes across all sets to a fixed point. Each pass
+    // only overwrites schemes from the previous pass, so over-approximations
+    // from unresolved calls shrink as callee schemes become precise.
+    let mut prev: Option<HashMap<String, Vec<usize>>> = None;
+    for _ in 0..64 {
+        let (regions, _) = borrow_pass(prog, false);
+        if prev.as_ref() == Some(&regions) {
+            break;
+        }
+        prog.regions = regions.clone();
+        prev = Some(regions);
     }
-    for (canon, deps) in bc_regions {
-        prog.regions.insert(canon.clone(), deps.clone());
-        if let Some(ci) = prog.canes.get_mut(&canon) {
-            ci.view_deps = deps;
+    let (regions, diags) = borrow_pass(prog, true);
+    prog.regions = regions;
+    for ci in prog.canes.values_mut() {
+        if let Some(deps) = prog.regions.get(&ci.canon) {
+            ci.view_deps = deps.clone();
         }
     }
+    prog.diagnostics.extend(diags);
 }
 
 impl<'a> Bc<'a> {
     fn err(&mut self, span: Span, code: &'static str, msg: impl Into<String>) {
+        if !self.collect_errors {
+            return;
+        }
         self.errors.push(Diagnostic {
             file: self.file.clone(),
             line: span.line,
@@ -1000,6 +1036,7 @@ impl<'a> Bc<'a> {
         // user cane / contract method / closure
         let mut prelude_loans: Vec<(u32, bool)> = Vec::new();
         let mut result_roots: HashSet<u32> = HashSet::new();
+        let mut arg_roots: Vec<HashSet<u32>> = vec![HashSet::new(); args.len()];
         for (i, a) in args.iter().enumerate() {
             let mode = modes.get(i).copied().unwrap_or(Mode::View);
             match mode {
@@ -1063,8 +1100,14 @@ impl<'a> Bc<'a> {
                         }
                         prelude_loans.push((rid, true));
                         let v = self.check_expr(a, &[], Mode::View);
+                        let mut ar = v.roots;
+                        ar.insert(rid);
+                        arg_roots[i].extend(ar.iter().copied());
+                        result_roots.extend(ar);
+                    } else {
+                        let v = self.check_expr(a, &[], Mode::Take);
+                        arg_roots[i].extend(v.roots.iter().copied());
                         result_roots.extend(v.roots);
-                        result_roots.insert(rid);
                     }
                 }
                 Mode::View => {
@@ -1085,17 +1128,49 @@ impl<'a> Bc<'a> {
                     }
                     let v = self.check_expr(a, &[], Mode::View);
                     if v.is_ref {
+                        arg_roots[i].extend(v.roots.iter().copied());
                         result_roots.extend(v.roots);
                     } else if let Some(p) = place {
+                        arg_roots[i].insert(p.0);
                         result_roots.insert(p.0);
                     }
                 }
             }
         }
-        // If the result type is a view/edit, it may depend on all borrowed inputs.
+        // If the result type is a view/edit, refine dependencies using the
+        // callee's inferred hidden region scheme when available.
         let ret_real = ty.clone();
         if matches!(ret_real, Ty::View(_) | Ty::Edit(_)) {
-            return Val { ty: ret_real, is_ref: true, edit_ref: matches!(ty, Ty::Edit(_)), roots: result_roots };
+            let scheme_key: Option<String> = match &callee_res {
+                Some(Resolve::Cane { canon }) => {
+                    if self.prog.canes.get(canon).map(|c| !c.is_extern).unwrap_or(false) {
+                        Some(canon.clone())
+                    } else {
+                        None
+                    }
+                }
+                _ => match &call_res {
+                    Some(Resolve::ContractMethod { method, .. }) => {
+                        self.prog.call_impls.get(&e.id).map(|idx| format!("impl#{}#{}", idx, method))
+                    }
+                    _ => None,
+                },
+            };
+            let mut roots = result_roots;
+            if let Some(key) = scheme_key {
+                if let Some(deps) = self.prog.regions.get(&key) {
+                    if !deps.is_empty() {
+                        let mut refined = HashSet::new();
+                        for idx in deps {
+                            if let Some(rs) = arg_roots.get(*idx) {
+                                refined.extend(rs.iter().copied());
+                            }
+                        }
+                        roots = refined;
+                    }
+                }
+            }
+            return Val { ty: ret_real, is_ref: true, edit_ref: matches!(ty, Ty::Edit(_)), roots };
         }
         Val { ty, ..Default::default() }
     }
