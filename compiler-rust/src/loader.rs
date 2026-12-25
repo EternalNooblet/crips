@@ -18,7 +18,7 @@ pub fn lib_dirs() -> Vec<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            // target/release/crips -> compiler/target/release -> project root
+            // target/release/crips -> compiler-rust/target/release -> project root
             for up in [2usize, 3, 4] {
                 let mut p = dir.to_path_buf();
                 for _ in 0..up {
@@ -30,7 +30,7 @@ pub fn lib_dirs() -> Vec<PathBuf> {
     }
     if let Ok(cwd) = std::env::current_dir() {
         dirs.push(cwd.join("lib"));
-        dirs.push(cwd.join("compiler").join("lib"));
+        dirs.push(cwd.join("compiler-rust").join("lib"));
     }
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("lib"));
     dirs

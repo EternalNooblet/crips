@@ -4,13 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CRIPS="${CRIPS_BIN:-./compiler/target/debug/crips}"
+CRIPS="${CRIPS_BIN:-./compiler-rust/target/debug/crips}"
 if [ ! -x "$CRIPS" ]; then
-  CRIPS="./compiler/target/release/crips"
+  CRIPS="./compiler-rust/target/release/crips"
 fi
 if [ ! -x "$CRIPS" ]; then
-  cargo build --manifest-path compiler/Cargo.toml -q
-  CRIPS="./compiler/target/debug/crips"
+  cargo build --manifest-path compiler-rust/Cargo.toml -q
+  CRIPS="./compiler-rust/target/debug/crips"
 fi
 
 # Default to ASan+UBSan instrumentation. Override with CRIPS_SANITIZE=thread

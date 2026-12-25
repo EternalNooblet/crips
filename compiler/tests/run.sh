@@ -3,11 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 BIN=./build/cripsc2
-OUT=build/selfhost-tests
+OUT=build/compiler-tests
 mkdir -p "$OUT"
 
 if [ ! -x "$BIN" ]; then
-  echo "missing $BIN; run: bash selfhost/build.sh" >&2
+  echo "missing $BIN; run: bash compiler/build.sh" >&2
   exit 1
 fi
 
@@ -40,7 +40,7 @@ check_ok() {
 check_bad() {
   local file="$1" needle="$2" out rc
   set +e
-  out="$("$BIN" "selfhost/tests/bad/$file" "$OUT/bad" 2>&1)"
+  out="$("$BIN" "compiler/tests/bad/$file" "$OUT/bad" 2>&1)"
   rc=$?
   set -e
   if [ "$rc" -eq 0 ]; then
@@ -56,34 +56,34 @@ check_bad() {
   fi
 }
 
-check_ok loops_demo selfhost/tests/loops_demo.crips selfhost/tests/expected/loops_demo.out
-check_ok records_choices_demo selfhost/tests/records_choices_demo.crips selfhost/tests/expected/records_choices_demo.out
-check_ok import_demo selfhost/tests/import_demo.crips selfhost/tests/expected/import_demo.out
-check_ok prelude_demo selfhost/tests/prelude_demo.crips selfhost/tests/expected/prelude_demo.out
-check_ok generics_contracts_demo selfhost/tests/generics_contracts_demo.crips selfhost/tests/expected/generics_contracts_demo.out
-check_ok generic_impl_demo selfhost/tests/generic_impl_demo.crips selfhost/tests/expected/generic_impl_demo.out
-check_ok closures_demo selfhost/tests/closures_demo.crips selfhost/tests/expected/closures_demo.out
-check_ok mutable_closures_demo selfhost/tests/mutable_closures_demo.crips selfhost/tests/expected/mutable_closures_demo.out
-check_ok closure_lifecycle_demo selfhost/tests/closure_lifecycle_demo.crips selfhost/tests/expected/closure_lifecycle_demo.out
-check_ok closure_list_ops_demo selfhost/tests/closure_list_ops_demo.crips selfhost/tests/expected/closure_list_ops_demo.out
-check_ok record_closure_demo selfhost/tests/record_closure_demo.crips selfhost/tests/expected/record_closure_demo.out
-check_ok shared_tasks_demo selfhost/tests/shared_tasks_demo.crips selfhost/tests/expected/shared_tasks_demo.out
-check_ok task_pool_demo selfhost/tests/task_pool_demo.crips selfhost/tests/expected/task_pool_demo.out
-rm -f build/selfhost-tests/auto_join_probe.txt
-check_ok auto_join_demo selfhost/tests/auto_join_demo.crips selfhost/tests/expected/auto_join_demo.out
-if [ ! -f build/selfhost-tests/auto_join_probe.txt ] || [ "$(cat build/selfhost-tests/auto_join_probe.txt)" != "ok" ]; then
+check_ok loops_demo compiler/tests/loops_demo.crips compiler/tests/expected/loops_demo.out
+check_ok records_choices_demo compiler/tests/records_choices_demo.crips compiler/tests/expected/records_choices_demo.out
+check_ok import_demo compiler/tests/import_demo.crips compiler/tests/expected/import_demo.out
+check_ok prelude_demo compiler/tests/prelude_demo.crips compiler/tests/expected/prelude_demo.out
+check_ok generics_contracts_demo compiler/tests/generics_contracts_demo.crips compiler/tests/expected/generics_contracts_demo.out
+check_ok generic_impl_demo compiler/tests/generic_impl_demo.crips compiler/tests/expected/generic_impl_demo.out
+check_ok closures_demo compiler/tests/closures_demo.crips compiler/tests/expected/closures_demo.out
+check_ok mutable_closures_demo compiler/tests/mutable_closures_demo.crips compiler/tests/expected/mutable_closures_demo.out
+check_ok closure_lifecycle_demo compiler/tests/closure_lifecycle_demo.crips compiler/tests/expected/closure_lifecycle_demo.out
+check_ok closure_list_ops_demo compiler/tests/closure_list_ops_demo.crips compiler/tests/expected/closure_list_ops_demo.out
+check_ok record_closure_demo compiler/tests/record_closure_demo.crips compiler/tests/expected/record_closure_demo.out
+check_ok shared_tasks_demo compiler/tests/shared_tasks_demo.crips compiler/tests/expected/shared_tasks_demo.out
+check_ok task_pool_demo compiler/tests/task_pool_demo.crips compiler/tests/expected/task_pool_demo.out
+rm -f build/compiler-tests/auto_join_probe.txt
+check_ok auto_join_demo compiler/tests/auto_join_demo.crips compiler/tests/expected/auto_join_demo.out
+if [ ! -f build/compiler-tests/auto_join_probe.txt ] || [ "$(cat build/compiler-tests/auto_join_probe.txt)" != "ok" ]; then
   echo "FAIL auto_join_demo: pending task was not joined at cleanup"
   fail=$((fail + 1))
 fi
-check_ok path_move_demo selfhost/tests/path_move_demo.crips selfhost/tests/expected/path_move_demo.out
-check_ok match_move_demo selfhost/tests/match_move_demo.crips selfhost/tests/expected/match_move_demo.out
-check_ok loop_fixed_point_demo selfhost/tests/loop_fixed_point_demo.crips selfhost/tests/expected/loop_fixed_point_demo.out
-check_ok unreachable_early_demo selfhost/tests/unreachable_early_demo.crips selfhost/tests/expected/unreachable_early_demo.out
-check_ok nll_view_demo selfhost/tests/nll_view_demo.crips selfhost/tests/expected/nll_view_demo.out
-check_ok view_origin_demo selfhost/tests/view_origin_demo.crips selfhost/tests/expected/view_origin_demo.out
-check_ok closure_view_demo selfhost/tests/closure_view_demo.crips selfhost/tests/expected/closure_view_demo.out
-check_ok copy_ownership_demo selfhost/tests/copy_ownership_demo.crips selfhost/tests/expected/copy_ownership_demo.out
-check_ok macros_demo selfhost/tests/macros_demo.crips selfhost/tests/expected/macros_demo.out
+check_ok path_move_demo compiler/tests/path_move_demo.crips compiler/tests/expected/path_move_demo.out
+check_ok match_move_demo compiler/tests/match_move_demo.crips compiler/tests/expected/match_move_demo.out
+check_ok loop_fixed_point_demo compiler/tests/loop_fixed_point_demo.crips compiler/tests/expected/loop_fixed_point_demo.out
+check_ok unreachable_early_demo compiler/tests/unreachable_early_demo.crips compiler/tests/expected/unreachable_early_demo.out
+check_ok nll_view_demo compiler/tests/nll_view_demo.crips compiler/tests/expected/nll_view_demo.out
+check_ok view_origin_demo compiler/tests/view_origin_demo.crips compiler/tests/expected/view_origin_demo.out
+check_ok closure_view_demo compiler/tests/closure_view_demo.crips compiler/tests/expected/closure_view_demo.out
+check_ok copy_ownership_demo compiler/tests/copy_ownership_demo.crips compiler/tests/expected/copy_ownership_demo.out
+check_ok macros_demo compiler/tests/macros_demo.crips compiler/tests/expected/macros_demo.out
 
 check_bad bad_type.crips "type mismatch in binding x"
 check_bad bad_name.crips "unknown variable: missing-variable"
@@ -134,5 +134,5 @@ check_bad bad_view_helper_local_return.crips "cannot return a view of local: p"
 check_bad bad_view_closure_stored_conflict.crips "cannot edit p while view h is live"
 check_bad bad_view_region_mismatch.crips "cannot return a view of local: local"
 
-echo "selfhost tests: $ok run, $bad rejected, $fail failed"
+echo "compiler tests: $ok run, $bad rejected, $fail failed"
 [ "$fail" -eq 0 ]

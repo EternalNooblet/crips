@@ -13,7 +13,7 @@ sanitizers, and which known approximations remain.
 
 ## 1. Compiler pipeline
 
-The seed compiler is a Rust crate at `compiler/` (no external crates):
+The seed compiler is a Rust crate at `compiler-rust/` (no external crates):
 
 ```text
 source (.crips)
@@ -104,14 +104,15 @@ profile tools).
 - **Optimizations:** fused checked multiply-add and checked unsigned self-tail
   accumulator lowering.
 
-### 1.2 Self-hosted compiler
+### 1.2 Crips-written compiler
 
-`selfhost/compiler.crips` is a crips-written compiler that emits C11 and invokes
-clang, using `selfhost/crips_rt.c` as its runtime include. `bash
-selfhost/build.sh` runs the Rust seed → stage1 → stage2 → stage3 bootstrap and
-verifies stage2 = stage3 byte-identical; `bash selfhost/tests/run.sh` checks 23
-valid programs and 48 rejected programs. The supported subset, bootstrap
-details, runtime caveats, and known gaps are specified in `docs/SPEC.md` §16.4.
+`compiler/compiler.crips` is the crips-written compiler (the target
+self-hosted compiler). It emits C11 and invokes clang, using
+`compiler/crips_rt.c` as its runtime include. `bash compiler/build.sh` runs the
+Rust seed in `compiler-rust/` → stage1 → stage2 → stage3 bootstrap and verifies
+stage2 = stage3 byte-identical; `bash compiler/tests/run.sh` checks 23 valid
+programs and 48 rejected programs. The supported subset, bootstrap details,
+runtime caveats, and known gaps are specified in `docs/SPEC.md` §16.4.
 
 ### 1.3 Performance requirement
 
@@ -127,14 +128,14 @@ times with all five workloads ahead of both baselines.
 
 ### 2.1 Components in the trusted computing base
 
-1. **Rust seed front end** (`compiler/src/{sexpr,expand,ast,check,borrow,ty,range}.rs`)
+1. **Rust seed front end** (`compiler-rust/src/{sexpr,expand,ast,check,borrow,ty,range}.rs`)
    — assumed to implement the checks described in `docs/SPEC.md`; memory-safe as
    Rust code, but logically unverified.
-2. **Interpreter** (`compiler/src/interp.rs`) — Rust memory-safe host; shares
+2. **Interpreter** (`compiler-rust/src/interp.rs`) — Rust memory-safe host; shares
    checker tables but has independent evaluation semantics (see `docs/SPEC.md`
    §17 items 7 and 10).
-3. **Native backend and runtime** (`compiler/src/codegen.rs`,
-   `compiler/src/runtime.c`) — emits C11 and links a hand-written C runtime.
+3. **Native backend and runtime** (`compiler-rust/src/codegen.rs`,
+   `compiler-rust/src/runtime.c`) — emits C11 and links a hand-written C runtime.
    This code is trusted for memory safety, checked arithmetic, cleanup guards,
    task scheduling, async helpers, and synchronization. It is not formally
    verified; it relies on C/LLVM semantics while the compiler emits code intended
@@ -143,7 +144,7 @@ times with all five workloads ahead of both baselines.
 5. **Standard library sets** (`lib/*.crips`) — trusted wrappers around `extern`
    C runtime primitives. Safe wrappers are expected to uphold their contracts;
    their unsafe bodies are the documented unsafe boundary.
-6. **Self-hosted compiler** (`selfhost/`) — independent implementation of a
+6. **Crips-written compiler** (`compiler/`) — independent implementation of a
    documented subset (see `docs/SPEC.md` §16.4); its guarantees are limited to
    its documented checks/tests and are not assumed for programs relying on the
    full seed surface.
@@ -579,15 +580,15 @@ documented surface are not exposed.
 ## 6. Verification evidence
 
 Verified in this worktree on 2026-12-24 (release seed compiler built with
-`cargo build --release --manifest-path compiler/Cargo.toml`):
+`cargo build --release --manifest-path compiler-rust/Cargo.toml`):
 
 | Suite / check | Command | Result |
 |---|---|---|
 | Interpreter conformance + compile-fail | `bash tests/run_tests.sh` | `51/51` files ok, `185` tests passed, `0` failed; `54/54` compile-fail; `TOTAL: 239 passed, 0 failed` |
 | Native semantic fixtures (default ASan+UBSan) | `bash tests/run_native_tests.sh` | `native sanitizer: address,undefined`; `native conformance: 53 passed, 0 failed` (`29` fixture files + `12` `native_fail` cases ×2 modes = `24` checks; `6` output-checked `WorkStealing`/`AsyncIOCompletes`/`AsyncCancelStress` reruns checked separately) |
 | Native TSan mode | `CRIPS_SANITIZE=thread bash tests/run_native_tests.sh` | `native sanitizer: thread`; `native conformance: 53 passed, 0 failed` |
-| Selfhost fixed point | `bash selfhost/build.sh` | stage2 = stage3 byte-identical; fixed point OK (~30 s bench) |
-| Selfhost tests | `bash selfhost/tests/run.sh` | `23 run, 48 rejected, 0 failed` |
+| Compiler bootstrap fixed point | `bash compiler/build.sh` | stage2 = stage3 byte-identical; fixed point OK (~30 s bench) |
+| Compiler tests | `bash compiler/tests/run.sh` | `23 run, 48 rejected, 0 failed` |
 | Benchmarks | `node benchmarks/measure_crips.mjs --runs 7` | all five workloads beat Blood/Rust; `benchmarks/REPORT.md` |
 
 The extra output-checked reruns are `WorkStealing.crips` with
@@ -626,7 +627,7 @@ How the evidence maps to claims:
   stored/closure views, and unsafe surface. `tests/native_fail/` adds 12 cases
   run in both native and interpreter modes (arithmetic overflow/zero/MIN/-1,
   array bounds, loop move rejection, RefCell borrow conflict).
-- **Selfhost tests**: 23 valid programs exercise loops, records/choices,
+- **Compiler tests**: 23 valid programs exercise loops, records/choices,
   imports, prelude, generics/contracts/defaults/generic impls, closures
   (including lifecycle/mutable cells/list ops/record fields/view origins),
   shared tasks/task pool/auto-join, path/match/loop-fixed-point moves, NLL/view
@@ -692,8 +693,8 @@ mechanized formal soundness/1.0 proof; custom `Error-From` unimplemented;
 coherence/orphan rules and associated types missing; macro free-symbol hygiene
 missing; language-level task cancellation propagation absent; interpreter
 eager/async/extern/pointer/asm differences; OS `getaddrinfo` uninterruptibility;
-shared mutable capture interior-mutation caveat; selfhost guarantees limited to
-its subset; TSan/loom-style exhaustive concurrency verification absent;
+shared mutable capture interior-mutation caveat; crips-compiler guarantees
+limited to its subset; TSan/loom-style exhaustive concurrency verification absent;
 dynamic-dispatch escaped-handle copy fallback; `abs` on signed `MIN` and
 out-of-range shift semantics not comprehensively specified/tested; C argument
 evaluation order unspecified; panic cleanup not guaranteed; raw `alloc` memory
@@ -706,7 +707,7 @@ When changing the compiler, runtime, or tests:
 1. Keep the default ASan+UBSan native test suite and `CRIPS_SANITIZE=thread`
    TSan mode passing when changing runtime, task/async, or ownership code; add
    targeted fixtures for any new concurrency or cleanup path.
-2. Update `docs/SPEC.md` for implemented language/CLI/selfhost behaviour and
+2. Update `docs/SPEC.md` for implemented language/CLI/crips-compiler behaviour and
    limits, this document for architecture/safety/evidence changes, and
    `docs/plans/crips-language-plan.md` for status/remaining work.
 3. Keep sanitizer/benchmark claims tied to committed artifacts and reproducible

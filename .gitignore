@@ -3,7 +3,7 @@
 node_modules/
 .bar/
 .crips-build/
-compiler/target/
+compiler-rust/target/
 benchmarks/target/
 build/
 benchmarks/blood/.blood/

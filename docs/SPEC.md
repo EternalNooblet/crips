@@ -1,7 +1,7 @@
 # crips Language Specification (1.0 implementation snapshot)
 
 **Status:** implementation specification for the current crips snapshot of the
-Rust seed compiler (`compiler/`), its tree-walking interpreter (`crips test`,
+Rust seed compiler (`compiler-rust/`), its tree-walking interpreter (`crips test`,
 `crips run --interp`), and its native C11/LLVM backend (`crips run`,
 `crips build`). This document describes what is implemented and tested today,
 not the full long-term design wishlist in `docs/plans/crips-language-plan.md`.
@@ -13,7 +13,7 @@ the safety argument, assumptions, and verification evidence, and
 Normative terms: **must** / **must not** describe required behaviour of the
 language implementation; **may** describes implementation latitude. "Seed
 implementation" means the Rust compiler plus interpreter/native backend.
-`selfhost/compiler.crips` is an independent crips-written compiler that
+`compiler/compiler.crips` is an independent crips-written compiler that
 implements a documented subset (see §16.4).
 
 ---
@@ -184,7 +184,7 @@ Notes and parser rules:
 - Set files are located by searching the entry file's directory and nearby
   `lib/`, `sets/`, and `src/` directories, walking up from the entry file,
   then `$CRIPS_HOME/lib`, the current working directory's `lib/` and
-  `compiler/lib/`, and the repository's `lib/` relative to the compiler build.
+  `compiler-rust/lib/`, and the repository's `lib/` relative to the compiler build.
   Candidate filenames are `<Set>.crips`, dotted paths translated to
   directories, the last dotted component `<Set>.crips`, and `<Set>/mod.crips`.
 - The embedded `Prelude` always loads first unless the entry set is `Prelude`.
@@ -1109,8 +1109,8 @@ Sanitized native builds keep symbols/unwind info and add
 `CRIPS_SANITIZE=address,undefined`; `CRIPS_SANITIZE=thread` selects TSan mode,
 and `CRIPS_SANITIZE=none` disables instrumentation.
 
-Compiler build: `cargo build --release --manifest-path compiler/Cargo.toml`
-(producing `compiler/target/release/crips`; debug build works too). Native
+Compiler build: `cargo build --release --manifest-path compiler-rust/Cargo.toml`
+(producing `compiler-rust/target/release/crips`; debug build works too). Native
 execution requires `clang` (plus `lld` and `libm`, pthreads). Test and
 verification commands are listed in `README.md`; current verified counts and
 remaining work are in `docs/plans/crips-language-plan.md`.
@@ -1125,23 +1125,25 @@ exit 1 in native/interpreter). Other return types are treated permissively
 (native ignores the value and exits 0). `crips test` runs each test in a fresh
 interpreter with a clean environment; tests must evaluate to `()`.
 
-### 16.4 Self-hosted compiler
+### 16.4 Crips-written compiler
 
-`selfhost/compiler.crips` is the crips-written compiler. It compiles crips,
-including its own source, to C11 and invokes clang; `selfhost/crips_rt.c` is
-its runtime include (UTF-8 text, checked values, type-erased lists, closures,
-formatting, threads/tasks, and file/process primitives).
+`compiler/compiler.crips` is the crips-written compiler (the target
+self-hosted compiler). It compiles crips, including its own source, to C11 and
+invokes clang; `compiler/crips_rt.c` is its runtime include (UTF-8 text,
+checked values, type-erased lists, closures, formatting, threads/tasks, and
+file/process primitives).
 
-**Bootstrap fixed point.** `bash selfhost/build.sh` runs the Rust seed against
-`selfhost/compiler.crips` to produce `build/cripsc1`, then builds
-`build/cripsc2` with cripsc1 and `build/cripsc3` with cripsc2, verifies
-`build/cripsc2.c` and `build/cripsc3.c` are byte-identical, and benchmarks
-cripsc2 compiling its own source (~30 s in the current snapshot).
+**Bootstrap fixed point.** `bash compiler/build.sh` builds the Rust seed in
+`compiler-rust/` if needed, compiles `compiler/compiler.crips` to produce
+`build/cripsc1`, then builds `build/cripsc2` with cripsc1 and `build/cripsc3`
+with cripsc2, verifies `build/cripsc2.c` and `build/cripsc3.c` are
+byte-identical, and benchmarks cripsc2 compiling its own source (~30 s in the
+current snapshot).
 
-**Selfhost tests.** `bash selfhost/tests/run.sh` runs 23 valid programs against
-expected output and checks that 48 invalid programs under `selfhost/tests/bad/`
+**Compiler tests.** `bash compiler/tests/run.sh` runs 23 valid programs against
+expected output and checks that 48 invalid programs under `compiler/tests/bad/`
 are rejected with diagnostics (`23 run, 48 rejected, 0 failed`). Test names are
-listed in `selfhost/tests/run.sh`; valid cases cover loops, records/choices,
+listed in `compiler/tests/run.sh`; valid cases cover loops, records/choices,
 imports, prelude error handling, generics/contracts/generic impls, closures and
 mutable cells, closure lifecycle/list ops/record fields, shared tasks/task pool/
 auto-join, path/match/loop-fixed-point moves, unreachable early code, NLL/view
@@ -1227,22 +1229,24 @@ cases, and unreachable code.
   diagnostics, and unreachable code are emitted as `panic: <message>` with
   nonzero exit.
 
-**Selfhost caveats and unsupported features:**
+**Crips-compiler caveats and unsupported features:**
 
 - `(unsafe ...)` and `(unsafe-cane ...)` are accepted and compiled as normal
-  expressions/definitions; unsafe operations are not gated in selfhost.
+  expressions/definitions; unsafe operations are not gated in the crips
+  compiler.
 - Export visibility is parsed but not enforced; `where` clauses are skipped
   for dispatch; return-type hints are not used for generic cane inference.
-- It does not cover the full seed surface, `lib/` stdlib sets (selfhost has its
-  own prelude subset), dynamic `any`, unsafe gating, async/concurrency APIs,
-  or SIMD; macro helpers are a subset; diagnostics are basic and there are no
-  runtime panic/assert semantics matching the seed; fixed-point guarantees are
-  verified for this subset only. It has no separate interface files; allocation
-  registry cleanup at `atexit` is a safety net for some temporaries.
+- It does not cover the full seed surface, `lib/` stdlib sets (the crips
+  compiler has its own prelude subset), dynamic `any`, unsafe gating,
+  async/concurrency APIs, or SIMD; macro helpers are a subset; diagnostics are
+  basic and there are no runtime panic/assert semantics matching the seed;
+  fixed-point guarantees are verified for this subset only. It has no separate
+  interface files; allocation registry cleanup at `atexit` is a safety net for
+  some temporaries.
 - CLI: `cripsc <input.crips> <output-binary>` emits `<output>.c` and runs
-  `clang -std=gnu11 -O2 -w -I selfhost -o <output> <output>.c -lm -pthread`
-  (selfhost respects `CRIPS_SANITIZE` for sanitizer builds). All repository
-  examples compile and run with `build/cripsc2`.
+  `clang -std=gnu11 -O2 -w -I compiler -o <output> <output>.c -lm -pthread`
+  (respects `CRIPS_SANITIZE` for sanitizer builds). All repository examples
+  compile and run with `build/cripsc2`.
 
 ---
 
@@ -1349,13 +1353,14 @@ fixed and regression-tested; see `docs/ARCHITECTURE.md` §6.1 and
     the native suite (`53 passed, 0 failed`). This is empirical evidence, not a
     mechanized proof; `LeakFree` still relies on `crips_runtime_cleanup` at
     process exit as a safety net.
-17. **Self-hosted compiler subset.** `selfhost/` is a separate implementation
-    with its own documented limitations (fixed point verified, but export
-    visibility not enforced, no gensym/text macro helpers, partial hygiene, no
-    full seed surface/stdlib/dynamic `any`/unsafe gating/async/concurrency/SIMD).
+17. **Crips-written compiler subset.** `compiler/` is the target self-hosted
+    compiler with its own documented limitations (fixed point verified, but
+    export visibility not enforced, no gensym/text macro helpers, partial
+    hygiene, no full seed surface/stdlib/dynamic `any`/unsafe gating/async/
+    concurrency/SIMD).
 18. **No complete mechanized formal soundness/1.0 proof.** The safety case is
     an engineering argument plus tests and sanitizer evidence; the borrow/view
     checker is not a mechanized lattice, shared mutable capture cells
     synchronize whole-variable reads/`put!` but not concurrent interior mutation
     of enclosing collections, OS `getaddrinfo` remains uninterruptible, and
-    selfhost guarantees are limited to its documented subset/tests.
+    crips-compiler guarantees are limited to its documented subset/tests.

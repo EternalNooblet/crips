@@ -16,7 +16,7 @@ const expected = {
   matmul: "329107716048",
   text: "1581327011706",
 };
-const compiler = path.join(root, "compiler/target/release/crips");
+const compiler = path.join(root, "compiler-rust/target/release/crips");
 const outDir = path.join(root, "benchmarks/out");
 const binDir = path.join(root, "benchmarks/target/crips");
 fs.mkdirSync(outDir, { recursive: true });

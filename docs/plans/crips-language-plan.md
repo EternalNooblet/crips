@@ -13,7 +13,7 @@
 
 ## 0. Current status
 
-A working seed/selfhost implementation snapshot exists. It is not a complete
+A working Rust-seed/crips-compiler implementation snapshot exists. It is not a complete
 mechanized 1.0 soundness proof of every long-term plan idea. Current scope is
 **only the crips language**: memory/ownership semantics, task runtime semantics,
 unsafe surface, the standard-library surface implemented so far,
@@ -26,15 +26,15 @@ collected in `docs/SPEC.md` §17, safety/evidence details are in
 
 - **Compiler (Rust seed):** S-expression reader, hygienic pure macro expander with fuel/depth limits, set/import resolver, local type inference, blueprints/records/choices/generics with defaults, pattern matching and exhaustiveness checking, contracts (default methods, `where` bounds, static and dynamic `(any Contract)` dispatch including generic impls and edit-through-`any` writeback), `Copy`/`Release` marker contracts with field validation, `Outcome`/`?` error conversion (Text→Problem), unsafe blocks, first-class generic canes, and an ownership/territory checker (take moves with repeated-iteration loop fixed point, immutable-edit rejection, stored/closure view validation, stored-view last-use conflict detection, view-escape rejection, fixed-point region schemes, Task `Transfer`/`Share` capture checks including `put!`-only captures). Known checker limits are listed in `docs/SPEC.md` §17 and below.
 - **Execution:** tree-walking interpreter shared with the compiler's typed tables (`crips test`, `run --interp`) and a native backend lowering through clang/LLVM. Native supports closures with refcounted environments and shared locked mutable-capture cells, monomorphized generics, fixed-size generic `Array<T,N>`, insertion-ordered bucketed `Map`/`Set`, 128/256-bit SIMD (float-only sqrt/fma, compile-time lane checks where constant), structured inline `asm` operand constraints/clobbers (`%N`, `%%`), static + dynamic dispatch, edit-through-`any` writeback, stackful work-stealing `spawn`/`await` tasks with auto-join and a dedicated blocking pool, cancellation-aware async file/TCP/UDP helpers and an owned joined DNS resolver pool (`CRIPS_DNS_WORKERS` default 4/max 16; abandoned requests reaped; no detached helpers; OS `getaddrinfo` uninterruptible), deterministic `Release` lowering plus List/Bytes/Box/Array cleanup and value guards, allocation-tracked Text/temporary/closure environment cleanup at runtime cleanup, checked width-aware arithmetic/IEEE float division, lazy once-initialized `static`/`const` storage, sanitizer flags (`--sanitize[=SPEC]` / `CRIPS_SANITIZE`), and text/bytes/list/read/write/parse builtins. Range analysis elides provably safe overflow checks; checked multiply-add fusion; checked unsigned self-tail accumulator lowering.
-- **Self-hosting (`selfhost/`) — complete for its documented subset:** `selfhost/compiler.crips` is the crips-written compiler: sets/exports/imports and aliases, consts, records/choices/pattern matching, for/loop/break/continue, floats, prelude Outcome/Maybe/Problem/Ordering with `?`, generic blueprints/canes monomorphization, contract default methods and where helper dispatch, generic implementations over blueprint families, macros/quasiquote with hygienic binder renaming and fuel/depth limits, first-class closures/lambdas with refcounted environments/destructors and locked refcounted mutable captures, inline spawn/await on a persistent work-stealing task pool with per-worker-mutex deques, untyped empty-list inference, static Copy classification, CFG-style move merging with repeated-iteration loop fixed-point analysis, unreachable-code rejection, use-after-move/double-move/take-view checks, view-origin propagation with path-aware NLL view/edit conflicts, generated drop-and-clone helpers, spawn-env destructors, runtime cleanup, and a basic static checker. `selfhost/build.sh` verifies stage2 = stage3 byte-identical; `selfhost/tests/run.sh` verifies 23 valid and 48 rejected programs. It is a subset (no full seed surface/stdlib/dynamic `any`/unsafe gating/async/concurrency/SIMD; export visibility not enforced in selfhost; macro helpers are a subset) — exact supported surface and caveats are in `docs/SPEC.md` §16.4.
+- **Crips-written compiler (`compiler/`) — complete for its documented subset:** `compiler/compiler.crips` is the crips-written compiler and target self-hosted compiler: sets/exports/imports and aliases, consts, records/choices/pattern matching, for/loop/break/continue, floats, prelude Outcome/Maybe/Problem/Ordering with `?`, generic blueprints/canes monomorphization, contract default methods and where helper dispatch, generic implementations over blueprint families, macros/quasiquote with hygienic binder renaming and fuel/depth limits, first-class closures/lambdas with refcounted environments/destructors and locked refcounted mutable captures, inline spawn/await on a persistent work-stealing task pool with per-worker-mutex deques, untyped empty-list inference, static Copy classification, CFG-style move merging with repeated-iteration loop fixed-point analysis, unreachable-code rejection, use-after-move/double-move/take-view checks, view-origin propagation with path-aware NLL view/edit conflicts, generated drop-and-clone helpers, spawn-env destructors, runtime cleanup, and a basic static checker. `compiler/build.sh` bootstraps from `compiler-rust/` and verifies stage2 = stage3 byte-identical; `compiler/tests/run.sh` verifies 23 valid and 48 rejected programs. It is a subset (no full seed surface/stdlib/dynamic `any`/unsafe gating/async/concurrency/SIMD; export visibility not enforced in the crips compiler; macro helpers are a subset) — exact supported surface and caveats are in `docs/SPEC.md` §16.4.
 - **Standard library:** Prelude plus 29 crips sets (30 `.crips` files total): `Math`, `TextUtil`, `Json`, `JsonParse`, `Iter`, `Unicode`, `Result`, `Csv`, `Path`, `Collections`, `CollectionsExtra`, `Bitset`, `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`, `Concurrency`, `Async`, `SmartPointers`, `Allocator`, `Io`, `Net`, `Sql`, `Random`, `Http`, `Reader`, `Strings`, `Parallel`. `Concurrency` wraps runtime mutex/rwlock/atomics/cancellation/channels/TCP primitives plus condvars/barriers/explicit orderings; `Async` exposes generation-tagged/refcounted async file/TCP/UDP/DNS handles over a lazy I/O helper pool; `SmartPointers` wraps `CellInt`/`RefCellInt`/`RcInt`/`ArcInt`/`WeakInt`/`ArenaInt`; `Allocator` provides a custom `Allocator` contract with a `BumpArena` and `BumpList` (contract/arena wrapper, not a general allocator ABI); `Strings`/`Parallel` add text helpers/builders and task-parallel list helpers.
-- **Tests:** conformance suite (`51` files, `185` tests), compile-fail ownership/type/copy/release/array/asm/simd/loop/view/smart-pointer/task cases (`54`), native semantic fixtures (`29` files; default ASan+UBSan `53 passed` including `12` `native_fail` cases in native+interpreter = `24` checks, plus `6` worker/pool reruns not counted in the pass total), TSan mode `53 passed`, selfhost tests (`23` valid / `48` rejected), fixed point verified. Detailed evidence is in `docs/ARCHITECTURE.md` §6; remaining coverage/work gaps are below.
+- **Tests:** conformance suite (`51` files, `185` tests), compile-fail ownership/type/copy/release/array/asm/simd/loop/view/smart-pointer/task cases (`54`), native semantic fixtures (`29` files; default ASan+UBSan `53 passed` including `12` `native_fail` cases in native+interpreter = `24` checks, plus `6` worker/pool reruns not counted in the pass total), TSan mode `53 passed`, crips-compiler tests (`23` valid / `48` rejected), fixed point verified. Detailed evidence is in `docs/ARCHITECTURE.md` §6; remaining coverage/work gaps are below.
 - **Performance (hard requirement):** crips must beat Blood and Rust on speed and binary size. Committed current-main benchmark artifacts (`benchmarks/REPORT.md`, `benchmarks/out/*`; 7-run baseline inputs) show geomean `1.356x` faster than Blood 0.0.22 and `1.250x` faster than Rust 1.100.1; stripped binaries `7,080–9,576 B` (`10.61x` / `35.33x` smaller); clean compile `72.5–94.9 ms` (`8.29x` / `19.46x` faster). Per-workload medians: `fib` 20.20 ms/7,080 B, `sieve` 12.71/8,304, `mandelbrot` 122.63/7,904, `matmul` 25.05/9,576, `text` 36.28/8,440. All five workloads beat both baselines with identical checksums; the earlier `matmul` caveat is closed.
 
 ### Verified baseline
 
 Verified in this worktree on 2026-12-24 (release seed compiler built with
-`cargo build --release --manifest-path compiler/Cargo.toml`):
+`cargo build --release --manifest-path compiler-rust/Cargo.toml`):
 
 - Conformance: `51/51` files ok, `185` tests passed, `0` failed; compile-fail
   `54/54` cases passed; `TOTAL: 239 passed, 0 failed`.
@@ -45,8 +45,9 @@ Verified in this worktree on 2026-12-24 (release seed compiler built with
   output-checked and counted by the failure counter, not the pass total).
 - Native TSan mode: `CRIPS_SANITIZE=thread bash tests/run_native_tests.sh` →
   `native sanitizer: thread`; `native conformance: 53 passed, 0 failed`.
-- Selfhost: fixed point OK (`build/cripsc2.c` = `build/cripsc3.c` byte-identical,
-  benchmark ~30 s in this run); tests `23 run, 48 rejected`, `0 failed`.
+- Crips compiler: fixed point OK (`build/cripsc2.c` = `build/cripsc3.c`
+  byte-identical, benchmark ~30 s in this run); tests `23 run, 48 rejected`,
+  `0 failed`.
 - Benchmarks (current-main rerun committed in `benchmarks/out/`):
   `fib` 20.20 ms / 7,080 B, `sieve` 12.71 ms / 8,304 B, `mandelbrot`
   122.63 ms / 7,904 B, `matmul` 25.05 ms / 9,576 B, `text` 36.28 ms / 8,440 B.
@@ -61,8 +62,8 @@ Baseline commands:
 bash tests/run_tests.sh
 bash tests/run_native_tests.sh          # default CRIPS_SANITIZE=address,undefined
 CRIPS_SANITIZE=thread bash tests/run_native_tests.sh   # TSan mode
-bash selfhost/build.sh
-bash selfhost/tests/run.sh
+bash compiler/build.sh
+bash compiler/tests/run.sh
 node benchmarks/measure_crips.mjs --runs 7
 ```
 
@@ -72,7 +73,7 @@ node benchmarks/measure_crips.mjs --runs 7
 2. **Task runtime semantics:** implemented — stackful coroutine suspend/resume, dedicated blocking pool for synchronous blocking syscalls, cancellation-aware cooperative async file/TCP/UDP helpers that unwind/release pool slots on cancel/deadline, owned joined DNS resolver pool (`CRIPS_DNS_WORKERS` default 4/max 16; abandoned requests reaped; workers joined at shutdown; no detached helpers), and shrinking async slot tables. OS `getaddrinfo` itself remains uninterruptible. Language-level task cancellation propagation at `await` is not implemented (library `CancellationToken` + `Async` cancel/timeout only); interpreter tasks are eager and async UDP/DNS/TCP are native-only.
 3. **Unsafe surface:** implemented — raw pointers/arithmetic, unchecked indexing/casts/arithmetic, manual alloc/dealloc, structured inline `asm` with validated `out`/`in`/`in-out`/`clobber` constraints, `%N`/`%%` templates, and target intrinsics behind unsafe contexts. The interpreter emulates the listed common integer asm instructions and rejects other instructions/templates as native-only; arbitrary `extern` canes are native-only beyond the runtime whitelist and aggregate pointer reads/writes are unsupported in the interpreter.
 4. **Standard library surface:** implemented — compiler-native generic smart pointers/arenas/collections (fixed-size generic `Array<T,N>` with literal/filled/new creation, bounds-checked indexing, iteration, clone/equality, cleanup and compile-fail cases; insertion-ordered bucketed `Map`/`Set` with structural hashing; `Deque`; independent clone for `Cell`/`RefCell`/`Arena`/`Deque`; `arena-set!` returns `Bool`), strings helpers/builders, `Iterator` contract with `for` over custom iterators, task-parallel iterators, condition variables/barriers, explicit atomic orderings, and 128-bit/256-bit SIMD families. Remaining nuances: exotic target-specific SIMD/asm instructions beyond the documented surface; `Allocator` is a contract/arena wrapper not a general allocator ABI; `Array` length is a literal with no grow/shrink surface; `HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases share the bucketed implementation.
-5. **Parity:** interpreter mirrors native behavior for all new language and standard-library surfaces covered by the conformance suite, including checked arithmetic, IEEE float division, mutable captures, stored/closure views, `Array`/`Map`/`Set`/smart pointers/SIMD, and the asm integer subset. Remaining differences are listed under remaining work below and in `docs/SPEC.md` §17: eager interpreter tasks, async native-only UDP/DNS/TCP, extern whitelist, aggregate pointer limits, native-only asm templates outside the emulated integer subset, immutable capture snapshots, and selfhost subset limits.
+5. **Parity:** interpreter mirrors native behavior for all new language and standard-library surfaces covered by the conformance suite, including checked arithmetic, IEEE float division, mutable captures, stored/closure views, `Array`/`Map`/`Set`/smart pointers/SIMD, and the asm integer subset. Remaining differences are listed under remaining work below and in `docs/SPEC.md` §17: eager interpreter tasks, async native-only UDP/DNS/TCP, extern whitelist, aggregate pointer limits, native-only asm templates outside the emulated integer subset, immutable capture snapshots, and crips-compiler subset limits.
 6. **Performance:** current-main benchmark rerun verified and committed (see `benchmarks/REPORT.md`); all five workloads beat Blood and Rust, including `matmul` 25.05 ms vs 48.85/44.54 ms. The earlier matmul caveat is closed.
 
 ### Known deviations from the long-term design baseline
@@ -106,8 +107,9 @@ node benchmarks/measure_crips.mjs --runs 7
   `tests/run_native_tests.sh` defaults to `address,undefined`; TSan mode is
   `CRIPS_SANITIZE=thread`. This is empirical evidence, not a mechanized proof.
 - Macro hygiene is binder hygiene only (free template symbols resolve at use
-  sites), and macros are pure/fuel-limited. Selfhost is a documented subset
-  (fixed point verified; export visibility not enforced; macro helpers subset).
+  sites), and macros are pure/fuel-limited. The crips-written compiler is a
+  documented subset (fixed point verified; export visibility not enforced;
+  macro helpers subset).
 - The safety case is an engineering argument plus tests/sanitizers and does not
   constitute a complete mechanized formal soundness or 1.0 proof.
 
@@ -120,27 +122,31 @@ async helpers, and feature/benchmark/sanitizer coverage) are fixed and
 regression-tested; their evidence is summarized in `docs/ARCHITECTURE.md` §6.1.
 The items below are not claimed fixed.
 
-**1. Full selfhost parity.** `selfhost/compiler.crips` currently implements the
-documented subset in `docs/SPEC.md` §16.4 and reaches a verified fixed point for
-that subset. Remaining work before the Rust seed can be retired:
+**1. Full crips-compiler parity (retiring the Rust seed).** The end goal is
+crips in crips: `compiler/` must become the complete compiler and
+`compiler-rust/` only the historical bootstrap seed. `compiler/compiler.crips`
+currently implements the documented subset in `docs/SPEC.md` §16.4 and reaches a
+verified fixed point for that subset. Remaining work before the Rust seed can be
+retired:
 - Enumerate and implement the full seed surface, not only the current subset
   categories: complete syntax/type/checker/ownership parity, complete builtins
   and diagnostics, runtime panic/assert behavior, and CLI/tool behavior parity
   as required.
-- Implement `lib/` standard-library set support (selfhost currently has only its
-  own prelude subset), dynamic `(any Contract)` dispatch, unsafe gating (selfhost
-  currently accepts unsafe syntax/definitions without gating), async and full
-  concurrency APIs, and SIMD.
+- Implement `lib/` standard-library set support (the crips compiler currently
+  has only its own prelude subset), dynamic `(any Contract)` dispatch, unsafe
+  gating (the crips compiler currently accepts unsafe syntax/definitions without
+  gating), async and full concurrency APIs, and SIMD.
 - Enforce export visibility (currently parsed but ignored).
 - Close macro gaps: `gensym`, text helpers, arbitrary list/atom predicates,
   full quasiquote depth handling, macro-local recursion, and definition-site
   hygiene for non-binder template symbols.
 - Replace remaining runtime-exit temporary reclamation with dedicated drop
-  guards where needed, and bring selfhost diagnostics/error behavior to seed
-  parity.
-- Extend selfhost test coverage to match the seed surfaces, and define explicit
-  acceptance criteria/definition of done for "full selfhost" (which seed
-  features/libraries/CLI/tests must pass before retiring the Rust seed).
+  guards where needed, and bring crips-compiler diagnostics/error behavior to
+  seed parity.
+- Extend crips-compiler test coverage to match the seed surfaces, and define
+  explicit acceptance criteria/definition of done for full crips-compiler parity
+  (which seed features/libraries/CLI/tests must pass before retiring
+  `compiler-rust/`).
 
 **2. Language, checker, and coherence.**
 - Language-level cooperative task cancellation tokens and propagation at
@@ -232,7 +238,7 @@ that subset. Remaining work before the Rust seed can be retired:
 - No mechanized formal soundness/1.0 proof; borrow/view checker approximations
   remain part of the trusted argument.
 - Add regression/adversarial coverage for every fix above and keep default
-  ASan+UBSan, TSan, selfhost fixed-point, and benchmark checks passing.
+  ASan+UBSan, TSan, crips-compiler fixed-point, and benchmark checks passing.
 - §17 Definition of done remains the release bar: safe code cannot cause memory
   unsafety/UB/data races; every plan feature is specified/implemented/documented/
   tested (views, hidden lifetimes, generics, contracts, typed errors, `?`, panic
@@ -654,7 +660,7 @@ Set interface files contain everything needed for separate checking and speciali
 
 ## 14. Verification and performance acceptance
 
-- Correctness is checked by the crips conformance suite, compile-fail cases, native semantic fixtures, and selfhost fixed-point tests.
+- Correctness is checked by the crips conformance suite, compile-fail cases, native semantic fixtures, and crips-compiler fixed-point tests.
 - Performance is checked with the five-workload suite in `benchmarks/` against Blood and Rust using verified checksums.
 - Release acceptance requires crips to beat Blood and Rust on speed and binary size across the suite.
 

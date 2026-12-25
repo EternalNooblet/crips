@@ -4,6 +4,6 @@
   (cane main () -> ()
     (spawn (cane () -> ()
       (do
-        (write-text! "build/selfhost-tests/auto_join_probe.txt" "ok")
+        (write-text! "build/compiler-tests/auto_join_probe.txt" "ok")
         ())))
     (println "main")))

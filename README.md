@@ -7,7 +7,7 @@
 - **Set** — a module and compilation unit.
 - **Territory** — an inferred lifetime, ownership, and task region.
 
-The Rust seed compiler provides a type/contract checker, ownership/territory checker, tree-walking interpreter, and native C11/LLVM backend. The language includes hygienic compile-time macros, generics with contracts, exhaustive pattern matching, `Outcome` errors with `?`, hidden-lifetime `view`/`edit`/`take` modes, deterministic cleanup, closures with mutable capture cells, structured stackful tasks with a work-stealing runtime, unsafe raw pointers/intrinsics/inline asm, compiler-native arrays/smart pointers/collections/SIMD, and 29 standard-library sets plus `Prelude`. A crips-written compiler in `selfhost/` reaches a verified stage2 = stage3 fixed point for its documented subset.
+The Rust seed compiler (`compiler-rust/`) provides a type/contract checker, ownership/territory checker, tree-walking interpreter, and native C11/LLVM backend. The language includes hygienic compile-time macros, generics with contracts, exhaustive pattern matching, `Outcome` errors with `?`, hidden-lifetime `view`/`edit`/`take` modes, deterministic cleanup, closures with mutable capture cells, structured stackful tasks with a work-stealing runtime, unsafe raw pointers/intrinsics/inline asm, compiler-native arrays/smart pointers/collections/SIMD, and 29 standard-library sets plus `Prelude`. The crips-written compiler (`compiler/`) is the target compiler and reaches a verified stage2 = stage3 fixed point for its documented subset.
 
 ## Speed and size requirement
 
@@ -27,8 +27,8 @@ Geomean: **1.356× faster than Blood**, **1.250× faster than Rust**; binaries *
 
 ```sh
 cd compiler && cargo build --release && cd ..
-./compiler/target/release/crips run examples/hello.crips
-./compiler/target/release/crips run examples/bank.crips
+./compiler-rust/target/release/crips run examples/hello.crips
+./compiler-rust/target/release/crips run examples/bank.crips
 bash tests/run_tests.sh
 bash tests/run_native_tests.sh   # default ASan+UBSan; CRIPS_SANITIZE=thread for TSan
 ```
@@ -55,14 +55,15 @@ Native `run`/`build` accept `--sanitize` (equivalent to `--sanitize=address,unde
 
 ## Repository layout
 
-- `compiler/` — Rust seed compiler: reader, hygienic macro expander, type/contract checker, ownership checker, range optimizer, interpreter, native backend, and benchmark/profile tools.
-- `selfhost/` — crips-written compiler (`selfhost/compiler.crips`) and runtime (`selfhost/crips_rt.c`). It compiles crips, including its own source, to a verified stage2 = stage3 fixed point for a documented subset.
+- `compiler/` — crips-written compiler (`compiler/compiler.crips`) and runtime (`compiler/crips_rt.c`), bootstrap script (`compiler/build.sh`), and compiler tests (`compiler/tests/`). It compiles crips, including its own source, to a verified stage2 = stage3 fixed point for its documented subset and is the target self-hosted compiler.
+- `compiler-rust/` — Rust seed compiler: reader, hygienic macro expander, type/contract checker, ownership checker, range optimizer, interpreter, native backend, and benchmark/profile tools; used as the bootstrap seed and current full-surface compiler.
 - `lib/` — standard library sets in crips (30 `.crips` files including `Prelude`: 29 sets plus the prelude).
 - `examples/` — runnable programs (bank, macros, shapes, stacks, tasks, word count, stdlib demo).
 - `tests/` — conformance tests, compile-fail cases, native semantic fixtures, and native_fail cases.
 - `benchmarks/` — Blood, Rust and crips workloads, harness, raw results and report.
+- `website/` — project website (`index.html`, `styles.css`, `app.js`, and `assets/`).
 - `docs/` — documentation:
-  - `docs/SPEC.md` — implemented language specification, CLI, standard library, and selfhost subset.
+  - `docs/SPEC.md` — implemented language specification, CLI, standard library, and crips compiler subset.
   - `docs/ARCHITECTURE.md` — compiler/runtime internals, trust model, safety argument, assumptions, and verification evidence.
   - `docs/plans/crips-language-plan.md` — long-term language plan, current status, verified baseline, remaining work, and definition of done.
   - `benchmarks/README.md`, `benchmarks/REPORT.md` — benchmark harness and current results.
@@ -73,8 +74,8 @@ Native `run`/`build` accept `--sanitize` (equivalent to `--sanitize=address,unde
 bash tests/run_tests.sh              # conformance + compile-fail
 bash tests/run_native_tests.sh       # native fixtures, default ASan+UBSan
 CRIPS_SANITIZE=thread bash tests/run_native_tests.sh   # TSan mode
-bash selfhost/build.sh               # Rust seed -> stage1 -> stage2 -> stage3 fixed point
-bash selfhost/tests/run.sh           # selfhost valid/reject tests
+bash compiler/build.sh              # Rust seed -> stage1 -> stage2 -> stage3 fixed point
+bash compiler/tests/run.sh          # compiler valid/reject tests
 node benchmarks/measure_crips.mjs --runs 7
 ```
 

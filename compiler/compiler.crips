@@ -5901,6 +5901,6 @@
               (eprintln (cat2 "cripsc: cannot write " cpath))
               1)
             (do
-              (let cmd Text (text-concat-many (list "if [ x$CRIPS_SANITIZE = x1 ]; then clang -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -w -I selfhost -o " (dup output) " " (dup cpath) " -lm -pthread; elif [ x$CRIPS_SANITIZE = xthread ]; then clang -std=gnu11 -O1 -g -fsanitize=thread -fno-omit-frame-pointer -w -I selfhost -o " (dup output) " " (dup cpath) " -lm -pthread; else clang -std=gnu11 -O2 -w -I selfhost -o " (dup output) " " (dup cpath) " -lm -pthread; fi")))
+              (let cmd Text (text-concat-many (list "if [ x$CRIPS_SANITIZE = x1 ]; then clang -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -w -I compiler -o " (dup output) " " (dup cpath) " -lm -pthread; elif [ x$CRIPS_SANITIZE = xthread ]; then clang -std=gnu11 -O1 -g -fsanitize=thread -fno-omit-frame-pointer -w -I compiler -o " (dup output) " " (dup cpath) " -lm -pthread; else clang -std=gnu11 -O2 -w -I compiler -o " (dup output) " " (dup cpath) " -lm -pthread; fi")))
               (let rc Int (system cmd))
               (if (== rc 0) 0 1))))))

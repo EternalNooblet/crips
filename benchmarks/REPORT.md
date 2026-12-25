@@ -60,7 +60,7 @@ Each language implementation is in `benchmarks/{crips,blood,rust}/`; all five ch
 
 ## Why crips wins / how it stays safe
 
-1. **Checked arithmetic with proof-based elision.** Every `+ - * / %` in safe code is overflow-checked; an interprocedural interval analysis (`compiler/src/range.rs`) propagates bounded call-site argument ranges, summarizes pure recursive returns, tracks loop-guard bounds and local list element ranges, and elides only checks it can prove unreachable. Unproven arithmetic stays checked.
+1. **Checked arithmetic with proof-based elision.** Every `+ - * / %` in safe code is overflow-checked; an interprocedural interval analysis (`compiler-rust/src/range.rs`) propagates bounded call-site argument ranges, summarizes pure recursive returns, tracks loop-guard bounds and local list element ranges, and elides only checks it can prove unreachable. Unproven arithmetic stays checked.
 2. **Checked multiply-add.** `(+ c (* a b))` evaluates both the checked product and checked sum; when range analysis proves the operands and result fit, the checks are elided and clean `imul`/`add` (or vectorized) code is emitted.
 3. **Self-tail accumulator.** Self-recursive unsigned addition (`fib`) becomes an accumulator loop; with the bounded call-site proof (`fib(35)`), the accumulator additions are proven in range and lowered without per-iteration overflow branches while still trapping on overflow for out-of-range inputs.
 4. **Bounds checks eliminated by clang after being proven.** List/byte/text indexing carries explicit bounds checks in generated code, which LLVM eliminates for loops like sieve, matmul and text; unsafe/unproven indexing still traps.
