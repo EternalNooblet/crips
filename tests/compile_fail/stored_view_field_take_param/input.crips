@@ -1,0 +1,11 @@
+(set CfStoredViewFieldTake
+  (export main)
+
+  (blueprint Holder
+    (val (view Text)))
+
+  (cane wrap ((p (take Text))) -> Holder
+    (Holder p))
+
+  (cane main () -> ()
+    ()))

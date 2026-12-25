@@ -1,0 +1,11 @@
+(set CfStoredViewChoiceLocal
+  (export main)
+
+  (blueprint ChoiceHolder
+    (case Has (val (view Text)))
+    (case Empty))
+
+  (cane main () -> ()
+    (let t (text-concat "he" "llo"))
+    (let h (Has t))
+    (println "bad")))

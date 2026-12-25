@@ -1,0 +1,14 @@
+(set CfStoredViewFieldPutLocal
+  (export main)
+
+  (blueprint Holder
+    (val (view Text)))
+
+  (cane wrap ((p (view Text))) -> Holder
+    (Holder p))
+
+  (cane main () -> ()
+    (let t (text-concat "he" "llo"))
+    (var h (wrap t))
+    (put! h val t)
+    (println (get h val))))

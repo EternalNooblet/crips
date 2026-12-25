@@ -20,6 +20,7 @@ pub struct Codegen<'a> {
     builtin_order: Vec<String>,
     cane_types: HashMap<String, CaneTypeInst>,
     cane_type_order: Vec<String>,
+    emitted_cane_types: HashSet<String>,
     helpers: Vec<(String, String, String)>, // (name, prototype, definition)
     helper_keys: HashSet<String>,
     drop_protos: Vec<String>,
@@ -171,6 +172,7 @@ impl<'a> Codegen<'a> {
             builtin_order: Vec::new(),
             cane_types: HashMap::new(),
             cane_type_order: Vec::new(),
+            emitted_cane_types: HashSet::new(),
             helpers: Vec::new(),
             helper_keys: HashSet::new(),
             drop_protos: Vec::new(),
@@ -456,6 +458,50 @@ impl<'a> Codegen<'a> {
         c_name
     }
 
+    fn cane_sig_ready_before_named_defs(&self, ty: &Ty) -> bool {
+        let r = self.prog.resolve_ty(ty);
+        match r {
+            Ty::Unit
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Int(_)
+            | Ty::Float(_)
+            | Ty::Text
+            | Ty::Bytes
+            | Ty::Never
+            | Ty::Error
+            | Ty::Range(_)
+            | Ty::View(_)
+            | Ty::Edit(_) => true,
+            Ty::Named(c, _)
+                if c == "Prelude.RawPtr"
+                    || is_simd_canon(&c)
+                    || matches!(
+                        c.as_str(),
+                        "Prelude.List"
+                            | "Prelude.Box"
+                            | "Prelude.Array"
+                            | "Prelude.Map"
+                            | "Prelude.Set"
+                            | "Prelude.Deque"
+                            | "Prelude.Rc"
+                            | "Prelude.Arc"
+                            | "Prelude.Weak"
+                            | "Prelude.Cell"
+                            | "Prelude.RefCell"
+                            | "Prelude.Arena"
+                    ) =>
+            {
+                true
+            }
+            Ty::Cane(ps, ret) => {
+                ps.iter().all(|(_, t)| self.cane_sig_ready_before_named_defs(t))
+                    && self.cane_sig_ready_before_named_defs(&ret)
+            }
+            _ => false,
+        }
+    }
+
     fn ensure_cane_type(&mut self, ps: &[(Mode, Ty)], ret: &Ty) -> String {
         let mut key = String::new();
         for (m, t) in ps {
@@ -478,6 +524,33 @@ impl<'a> Codegen<'a> {
         );
         self.cane_type_order.push(key);
         c_name
+    }
+
+    fn emit_cane_typedef(&mut self, key: &str, out: &mut String) {
+        if self.emitted_cane_types.contains(key) {
+            return;
+        }
+        self.emitted_cane_types.insert(key.to_string());
+        let inst = match self.cane_types.get(key) {
+            Some(i) => i.clone(),
+            None => return,
+        };
+        let params: Vec<String> = inst
+            .params
+            .iter()
+            .map(|(m, t)| self.ctype(&self.param_eff(t, *m)))
+            .collect();
+        let ret = self.ctype(&inst.ret);
+        let mut sig = vec!["void* env".to_string()];
+        for (i, p) in params.iter().enumerate() {
+            sig.push(format!("{} p{}", p, i));
+        }
+        out.push_str(&format!(
+            "typedef struct {{ {} (*fn)({}); void* env; }} {};\n",
+            ret,
+            sig.join(", "),
+            inst.c_name
+        ));
     }
 
     fn ensure_list_type(&mut self, elem: &Ty) -> String {
@@ -2517,9 +2590,14 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 };
                 let at = self.real(&self.prog.expr_type(value.id));
                 let borrowed = matches!(at, Ty::View(_) | Ty::Edit(_));
-                let pre = if matches!(self.real(&expected), Ty::Any(_, _)) || borrowed { String::new() } else { self.moved_mark_stmt(value) };
-                let v = self.build_expected_val(value, &expected);
-                let v = self.stored_value(value, &expected, v);
+                let expected_real = self.real(&expected);
+                let pre = if matches!(expected_real, Ty::Any(_, _)) || borrowed { String::new() } else { self.moved_mark_stmt(value) };
+                let v = if self.is_ptr_like(&expected_real) {
+                    self.build_ret_expr(value)
+                } else {
+                    let v = self.build_expected_val(value, &expected);
+                    self.stored_value(value, &expected, v)
+                };
                 let (target, ptr_like) = if let Some(fname) = field {
                     let cfield = format!("f_{}", sanitize(fname));
                     if self.is_ptr_like(&ty) {
@@ -2573,8 +2651,14 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 } else {
                     format!("(({}).{})", oc, cfield)
                 };
-                if matches!(res_ty, Ty::View(_)) {
-                    format!("(&{})", base)
+                let field_ty = self.field_ty_of(&ot, field).map(|t| self.real(&t));
+                let stored_view = matches!(field_ty, Some(Ty::View(_) | Ty::Edit(_)));
+                if matches!(res_ty, Ty::View(_) | Ty::Edit(_)) {
+                    if stored_view {
+                        base
+                    } else {
+                        format!("(&{})", base)
+                    }
                 } else {
                     self.maybe_clone_value(&res_ty, base)
                 }
@@ -2937,9 +3021,15 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let mut code = self.build_expr(a);
                 if let Some(exp) = expected_fields.get(i) {
                     let exp = self.real(exp);
-                    if !self.type_is_copy(&exp) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
-                        let h = self.ensure_helper("clone", &exp);
-                        code = format!("{}({})", h, code);
+                    if self.is_ptr_like(&exp) {
+                        code = self.build_ret_expr(a);
+                    } else if matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                        let mut val = self.build_val(a);
+                        if !self.type_is_copy(&exp) {
+                            let h = self.ensure_helper("clone", &exp);
+                            val = format!("{}({})", h, val);
+                        }
+                        code = val;
                     }
                 }
                 vals.push(code);
@@ -4242,11 +4332,12 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         }
                     }
                 }
+                let elem_is_view = matches!(elem, Ty::View(_) | Ty::Edit(_));
                 let mut body = format!("{} __l = crips_new_{}(); ", lname, lname);
                 for a in args {
-                    let mut c = self.build_val(a);
+                    let mut c = if elem_is_view { self.build_expr(a) } else { self.build_val(a) };
                     let at = self.real(&self.prog.expr_type(a.id));
-                    if !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                    if !elem_is_view && !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
                         let h = self.ensure_helper("clone", &elem);
                         c = format!("{}({})", h, c);
                     }
@@ -4275,10 +4366,11 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     "{} __a = ({} )crips_xmalloc(sizeof(*__a)); __a->len = {}; __a->data = ({}*)crips_xmalloc((__a->len ? __a->len : 1) * sizeof({})); ",
                     bp, bp, len, ect, ect
                 );
+                let elem_is_view = matches!(elem, Ty::View(_) | Ty::Edit(_));
                 for (i, a) in args.iter().enumerate() {
-                    let mut c = self.build_val(a);
+                    let mut c = if elem_is_view { self.build_expr(a) } else { self.build_val(a) };
                     let at = self.real(&self.prog.expr_type(a.id));
-                    if !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                    if !elem_is_view && !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
                         let h = self.ensure_helper("clone", &elem);
                         c = format!("{}({})", h, c);
                     }
@@ -4304,7 +4396,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 } else {
                     String::new()
                 };
-                let fill_val = self.build_val(fill_arg);
+                let elem_is_view = matches!(elem, Ty::View(_) | Ty::Edit(_));
+                let fill_val = if elem_is_view { self.build_expr(fill_arg) } else { self.build_val(fill_arg) };
                 let fill_code = self.stored_value(fill_arg, &elem, fill_val);
                 let drop_elem = self.ensure_drop_helper(&self.real(&elem));
                 let init = format!(
@@ -4536,7 +4629,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let at0 = self.real(&self.prog.expr_type(args[0].id));
                 let borrowed0 = matches!(at0, Ty::View(_) | Ty::Edit(_));
                 let pre = if !self.type_is_copy(&elem) && !borrowed0 { self.moved_mark_stmt(&args[0]) } else { String::new() };
-                let v = self.build_expr(&args[0]);
+                let v = self.build_val(&args[0]);
                 let v = self.stored_value(&args[0], &elem, v);
                 format!("({{ {}{}* __b = ({}*)crips_xmalloc(sizeof({})); *__b = {}; __b; }})", pre, ect, ect, ect, v)
             }
@@ -5786,14 +5879,35 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
     }
 
     fn emit_ty_deps(&mut self, ty: &Ty, done: &mut HashSet<String>, out: &mut String) {
-        match ty {
+        let real = self.real(ty);
+        match real {
             Ty::Named(canon, args) => {
                 if canon == "Prelude.List" || canon == "Prelude.Box" || canon == "Prelude.Array" {
                     return;
                 }
-                let key = self.type_key(canon, args);
+                let key = self.type_key(&canon, &args);
                 if self.named.contains_key(&key) {
                     self.emit_named_def(&key, done, out);
+                }
+            }
+            Ty::Cane(ps, ret) => {
+                let cname = self.ensure_cane_type(&ps, &ret);
+                let key = self
+                    .cane_types
+                    .iter()
+                    .find(|(_, inst)| inst.c_name == cname)
+                    .map(|(k, _)| k.clone());
+                for (_, t) in &ps {
+                    self.emit_ty_deps(t, done, out);
+                }
+                self.emit_ty_deps(&ret, done, out);
+                if let Some(k) = key {
+                    self.emit_cane_typedef(&k, out);
+                }
+            }
+            Ty::View(inner) | Ty::Edit(inner) => {
+                if matches!(self.prog.resolve_ty(&inner), Ty::Cane(_, _)) {
+                    self.emit_ty_deps(&inner, done, out);
                 }
             }
             _ => {}
@@ -5907,6 +6021,24 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             let ect = self.ctype(&elem);
             c.push_str(&format!("struct {} {{ {}* data; size_t len; size_t cap; }};\n", lname, ect));
         }
+        // Closure typedefs whose signatures only reference pointers/scalars or
+        // already-defined container/list structs must be visible before named
+        // structs that store closure fields (e.g. a record holding a
+        // view-returning closure).
+        for key in self.cane_type_order.clone() {
+            let inst = match self.cane_types.get(&key) {
+                Some(i) => i.clone(),
+                None => continue,
+            };
+            let ready = inst.params.iter().all(|(_, t)| self.cane_sig_ready_before_named_defs(t))
+                && self.cane_sig_ready_before_named_defs(&inst.ret);
+            if !ready {
+                continue;
+            }
+            let mut tc = String::new();
+            self.emit_cane_typedef(&key, &mut tc);
+            c.push_str(&tc);
+        }
         // named struct definitions
         let mut done = HashSet::new();
         let mut defs = String::new();
@@ -5976,18 +6108,12 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         }
         // closure typedefs
         for key in self.cane_type_order.clone() {
-            let inst = self.cane_types[&key].clone();
-            let params: Vec<String> = inst
-                .params
-                .iter()
-                .map(|(m, t)| self.ctype(&self.param_eff(t, *m)))
-                .collect();
-            let ret = self.ctype(&inst.ret);
-            let mut sig = vec!["void* env".to_string()];
-            for (i, p) in params.iter().enumerate() {
-                sig.push(format!("{} p{}", p, i));
+            if self.emitted_cane_types.contains(&key) {
+                continue;
             }
-            c.push_str(&format!("typedef struct {{ {} (*fn)({}); void* env; }} {};\n", ret, sig.join(", "), inst.c_name));
+            let mut tc = String::new();
+            self.emit_cane_typedef(&key, &mut tc);
+            c.push_str(&tc);
         }
         for e in &self.env_defs {
             c.push_str(e);

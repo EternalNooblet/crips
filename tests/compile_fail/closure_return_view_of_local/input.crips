@@ -1,0 +1,9 @@
+(set CfClosureReturnViewLocal
+  (export main)
+
+  (cane main () -> ()
+    (let f (cane () -> (view Text)
+      (do
+        (let t (text-concat "he" "llo"))
+        t)))
+    (println (f))))

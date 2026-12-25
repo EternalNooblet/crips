@@ -23,6 +23,7 @@ struct BVar {
     moved_into: String,
     depth: usize,
     live_until: Option<usize>,
+    holds_views: bool,
 }
 
 #[derive(Clone)]
@@ -31,11 +32,12 @@ struct Val {
     is_ref: bool,
     edit_ref: bool,
     roots: HashSet<u32>,
+    holds_views: bool,
 }
 
 impl Default for Val {
     fn default() -> Self {
-        Val { ty: Ty::Unit, is_ref: false, edit_ref: false, roots: HashSet::new() }
+        Val { ty: Ty::Unit, is_ref: false, edit_ref: false, roots: HashSet::new(), holds_views: false }
     }
 }
 
@@ -100,11 +102,64 @@ struct Bc<'a> {
     param_modes: Vec<Mode>,
     param_names: Vec<String>,
     param_indices: HashMap<u32, usize>,
+    root_names: HashMap<u32, String>,
     cur_cane: Option<String>,
     regions: HashMap<String, Vec<usize>>,
     unsafe_depth: u32,
+    lambda_depth: usize,
     collect_errors: bool,
     loop_ctx: Vec<LoopCtx>,
+}
+
+fn ty_contains_view(prog: &ProgramInfo, ty: &Ty) -> bool {
+    fn rec(prog: &ProgramInfo, ty: &Ty, seen: &mut HashSet<String>) -> bool {
+        let r = prog.resolve_ty(ty);
+        match &r {
+            Ty::View(_) | Ty::Edit(_) => true,
+            Ty::Named(c, args) => {
+                if matches!(
+                    c.as_str(),
+                    "Prelude.List"
+                        | "Prelude.Box"
+                        | "Prelude.Array"
+                        | "Prelude.Map"
+                        | "Prelude.Set"
+                        | "Prelude.Deque"
+                        | "Prelude.Rc"
+                        | "Prelude.Arc"
+                        | "Prelude.Weak"
+                        | "Prelude.Cell"
+                        | "Prelude.RefCell"
+                        | "Prelude.Arena"
+                ) {
+                    return args.iter().any(|a| rec(prog, a, seen));
+                }
+                if !seen.insert(c.clone()) {
+                    return false;
+                }
+                if let Some(bp) = prog.blueprints.get(c) {
+                    let mut map = HashMap::new();
+                    for (i, tp) in bp.type_params.iter().enumerate() {
+                        map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                    }
+                    match &bp.kind {
+                        BlueprintKindInfo::Record(fs) => {
+                            fs.iter().any(|f| rec(prog, &subst_ty(&f.ty, &map), seen))
+                        }
+                        BlueprintKindInfo::Choice(cs) => cs
+                            .iter()
+                            .any(|case| case.fields.iter().any(|f| rec(prog, &subst_ty(&f.ty, &map), seen))),
+                    }
+                } else {
+                    false
+                }
+            }
+            Ty::Cane(_, _) => true,
+            Ty::Task(t) => rec(prog, t, seen),
+            _ => false,
+        }
+    }
+    rec(prog, ty, &mut HashSet::new())
 }
 
 fn ty_is_copy(prog: &ProgramInfo, ty: &Ty) -> bool {
@@ -143,9 +198,11 @@ fn borrow_pass(prog: &ProgramInfo, collect_errors: bool) -> (HashMap<String, Vec
             param_modes: Vec::new(),
             param_names: Vec::new(),
             param_indices: HashMap::new(),
+            root_names: HashMap::new(),
             cur_cane: Some(c.canon.clone()),
             regions: HashMap::new(),
             unsafe_depth: 0,
+            lambda_depth: 0,
             collect_errors,
             loop_ctx: Vec::new(),
         };
@@ -181,9 +238,11 @@ fn borrow_pass(prog: &ProgramInfo, collect_errors: bool) -> (HashMap<String, Vec
                 param_modes: Vec::new(),
                 param_names: Vec::new(),
                 param_indices: HashMap::new(),
+                root_names: HashMap::new(),
                 cur_cane: Some(key.clone()),
                 regions: HashMap::new(),
                 unsafe_depth: 0,
+                lambda_depth: 0,
                 collect_errors,
                 loop_ctx: Vec::new(),
             };
@@ -212,9 +271,11 @@ fn borrow_pass(prog: &ProgramInfo, collect_errors: bool) -> (HashMap<String, Vec
             param_modes: Vec::new(),
             param_names: Vec::new(),
             param_indices: HashMap::new(),
+            root_names: HashMap::new(),
             cur_cane: None,
             regions: HashMap::new(),
             unsafe_depth: 0,
+            lambda_depth: 0,
             collect_errors,
             loop_ctx: Vec::new(),
         };
@@ -302,6 +363,7 @@ impl<'a> Bc<'a> {
         None
     }
     fn declare(&mut self, mut b: BVar) {
+        self.root_names.insert(b.id, b.name.clone());
         if let Some(f) = self.scopes.last_mut() {
             f.vars.insert(b.name.clone(), b);
         }
@@ -504,21 +566,27 @@ impl<'a> Bc<'a> {
                 moved_into: String::new(),
                 depth: 1,
                 live_until: None,
+                holds_views: false,
             });
         }
         if is_unsafe {
             self.unsafe_depth += 1;
         }
         let body_val = self.check_body(body);
-        if matches!(sig.ret, Ty::View(_) | Ty::Edit(_)) {
+        let ret_ty = self.prog.resolve_ty(&sig.ret);
+        let direct_view = matches!(ret_ty, Ty::View(_) | Ty::Edit(_));
+        let contains_view = ty_contains_view(self.prog, &ret_ty);
+        if direct_view || contains_view || body_val.holds_views {
             let mut roots = body_val.roots.clone();
-            if roots.is_empty() {
+            if roots.is_empty() && (direct_view || contains_view || body_val.holds_views) {
                 if let Some(last) = body.last() {
-                    roots = self.roots_of_expr(last, &Val::default());
+                    roots = self.roots_of_expr(last, &body_val);
                 }
             }
-            self.check_view_escape(last_span(body), &roots);
-            self.ret_origins.extend(roots);
+            if (!roots.is_empty() || direct_view) && !(body_val.ty.is_never() && roots.is_empty()) {
+                self.check_view_escape(last_span(body), &roots);
+                self.ret_origins.extend(roots);
+            }
         }
         if is_unsafe {
             self.unsafe_depth -= 1;
@@ -540,6 +608,9 @@ impl<'a> Bc<'a> {
                     let ty = self.prog.resolve_ty(&self.prog.expr_type(value.id));
                     let is_ref = if declared_any { false } else { v.is_ref || matches!(ty, Ty::View(_) | Ty::Edit(_)) };
                     let edit_ref = if declared_any { false } else { v.edit_ref || matches!(ty, Ty::Edit(_)) };
+                    let holds_views = !is_ref
+                        && !declared_any
+                        && (v.holds_views || (!v.roots.is_empty() && ty_contains_view(self.prog, &ty)));
                     let id = self.fresh_id();
                     let mut binding_ty = ty.clone();
                     if let Some(TypeExpr::Any(c, _args)) = declared_ty {
@@ -552,7 +623,7 @@ impl<'a> Bc<'a> {
                         }
                     }
                     let depth = self.depth();
-                    if is_ref {
+                    if is_ref || holds_views {
                         for dep in &v.roots {
                             if let Some(owner) = self.lookup_id(*dep) {
                                 if owner.depth > depth {
@@ -577,11 +648,12 @@ impl<'a> Bc<'a> {
                         param_index: None,
                         is_ref,
                         edit_ref,
-                        deps: if is_ref { v.roots.clone() } else { HashSet::new() },
+                        deps: if is_ref || holds_views { v.roots.clone() } else { HashSet::new() },
                         moved: false,
                         moved_into: String::new(),
                         depth,
                         live_until,
+                        holds_views,
                     });
                     if is_last {
                         last_val = Val { ty: Ty::Unit, ..Default::default() };
@@ -603,7 +675,7 @@ impl<'a> Bc<'a> {
         // A stored view binding is live while later forms still mention it.
         for f in self.scopes.iter_mut() {
             for v in f.vars.values_mut() {
-                if v.is_ref && !v.is_param {
+                if (v.is_ref || v.holds_views) && !v.is_param {
                     if let Some(u) = v.live_until {
                         if u < i {
                             v.live_until = Some(0); // mark dead
@@ -615,7 +687,7 @@ impl<'a> Bc<'a> {
     }
 
     fn ref_is_live(&self, v: &BVar) -> bool {
-        if !v.is_ref {
+        if !(v.is_ref || v.holds_views) {
             return false;
         }
         if v.is_param {
@@ -689,14 +761,16 @@ impl<'a> Bc<'a> {
     }
 
     fn roots_of_expr(&self, e: &Expr, val: &Val) -> HashSet<u32> {
-        if val.is_ref {
+        if val.is_ref || val.holds_views {
             return val.roots.clone();
         }
         match &e.kind {
             ExprKind::Var(name) => {
                 if let Some(b) = self.lookup(name) {
-                    if b.is_ref {
-                        return b.deps.clone();
+                    if b.is_ref || b.holds_views {
+                        if !b.deps.is_empty() {
+                            return b.deps.clone();
+                        }
                     }
                     let mut s = HashSet::new();
                     s.insert(b.id);
@@ -704,7 +778,28 @@ impl<'a> Bc<'a> {
                 }
                 HashSet::new()
             }
-            ExprKind::Get { object, .. } => self.roots_of_expr(object, &Val { ty: Ty::Unit, ..Default::default() }),
+            ExprKind::Get { object, .. } => {
+                self.roots_of_expr(object, &Val { ty: Ty::Unit, ..Default::default() })
+            }
+            ExprKind::Do(body) | ExprKind::Unsafe(body) | ExprKind::Loop { body } => body
+                .last()
+                .map(|last| self.roots_of_expr(last, &Val { ty: Ty::Unit, ..Default::default() }))
+                .unwrap_or_default(),
+            ExprKind::If { then_branch, else_branch, .. } => {
+                let mut roots = self.roots_of_expr(then_branch, &Val { ty: Ty::Unit, ..Default::default() });
+                roots.extend(self.roots_of_expr(else_branch, &Val { ty: Ty::Unit, ..Default::default() }));
+                roots
+            }
+            ExprKind::Match { arms, .. } => {
+                let mut roots = HashSet::new();
+                for arm in arms {
+                    if let Some(last) = arm.body.last() {
+                        roots.extend(self.roots_of_expr(last, &Val { ty: Ty::Unit, ..Default::default() }));
+                    }
+                }
+                roots
+            }
+            ExprKind::Try(inner) => self.roots_of_expr(inner, &Val { ty: Ty::Unit, ..Default::default() }),
             _ => val.roots.clone(),
         }
     }
@@ -749,8 +844,8 @@ impl<'a> Bc<'a> {
                     }
                     return Val { ty, ..Default::default() };
                 }
-                if b.is_ref {
-                    // reading through a view: no exclusive edit may be live on the same owner
+                if b.is_ref || b.holds_views {
+                    // reading through a view or view-holding value: no exclusive edit may be live on the same owner
                     for dep in &b.deps {
                         if let Some(other) = self.active_edit_refs_on(*dep, Some(b.id)) {
                             self.err(
@@ -760,7 +855,13 @@ impl<'a> Bc<'a> {
                             );
                         }
                     }
-                    return Val { ty, is_ref: true, edit_ref: b.edit_ref, roots: b.deps.clone() };
+                    return Val {
+                        ty,
+                        is_ref: b.is_ref,
+                        edit_ref: b.edit_ref,
+                        roots: b.deps.clone(),
+                        holds_views: b.holds_views,
+                    };
                 }
                 if let Some(other) = self.active_edit_refs_on(b.id, None) {
                     self.err(
@@ -783,6 +884,9 @@ impl<'a> Bc<'a> {
                 let v = self.check_expr(value, &[], if declared_any { Mode::View } else { Mode::Take });
                 let vty = self.prog.resolve_ty(&self.prog.expr_type(value.id));
                 let is_ref = if declared_any { false } else { v.is_ref || matches!(vty, Ty::View(_) | Ty::Edit(_)) };
+                let holds_views = !is_ref
+                    && !declared_any
+                    && (v.holds_views || (!v.roots.is_empty() && ty_contains_view(self.prog, &vty)));
                 let id = self.fresh_id();
                 let depth = self.depth();
                 let binding_ty = match ty {
@@ -799,11 +903,12 @@ impl<'a> Bc<'a> {
                     param_index: None,
                     is_ref,
                     edit_ref: if declared_any { false } else { matches!(vty, Ty::Edit(_)) || v.edit_ref },
-                    deps: if is_ref { v.roots } else { HashSet::new() },
+                    deps: if is_ref || holds_views { v.roots } else { HashSet::new() },
                     moved: false,
                     moved_into: String::new(),
                     depth,
                     live_until: None,
+                    holds_views,
                 });
                 Val { ty: Ty::Unit, ..Default::default() }
             }
@@ -820,9 +925,27 @@ impl<'a> Bc<'a> {
                 }
                 let root_id = if b.is_ref { b.deps.iter().next().copied().unwrap_or(b.id) } else { b.id };
                 self.conflict_check(e.span, root_id, object, "edited", true);
-                let v = self.check_expr(value, &[], Mode::Take);
-                if field.is_some() && v.is_ref && matches!(v.ty, Ty::View(_)) {
-                    // storing a view into a field is allowed if owner outlives
+                let field_ty = field
+                    .as_deref()
+                    .and_then(|f| self.field_type_of(&b.ty, f));
+                let view_field = field_ty
+                    .as_ref()
+                    .map(|ft| ty_contains_view(self.prog, ft))
+                    .unwrap_or(false);
+                let v = self.check_expr(value, &[], if view_field { Mode::View } else { Mode::Take });
+                if let Some(fname) = field.as_deref() {
+                    if view_field || v.is_ref || v.holds_views {
+                        let direct_view_field = field_ty
+                            .as_ref()
+                            .map(|ft| matches!(self.prog.resolve_ty(ft), Ty::View(_) | Ty::Edit(_)))
+                            .unwrap_or(false);
+                        let roots = self.view_roots_for(value, &v, view_field || v.is_ref || v.holds_views);
+                        if direct_view_field {
+                            self.validate_stored_view_roots(value.span, fname, &roots);
+                        } else if !roots.is_empty() {
+                            self.validate_stored_view_roots(value.span, fname, &roots);
+                        }
+                    }
                 }
                 if field.is_none() {
                     if let Some(vb) = self.lookup_mut(object) {
@@ -833,16 +956,26 @@ impl<'a> Bc<'a> {
             }
             ExprKind::Get { object, field: _ } => {
                 let v = self.check_expr(object, &[], Mode::View);
-                let dep_roots: HashSet<u32> = if v.is_ref {
+                let result_has_view = ty_contains_view(self.prog, &ty);
+                if !result_has_view {
+                    return Val { ty, ..Default::default() };
+                }
+                let dep_roots: HashSet<u32> = if v.is_ref || v.holds_views {
                     v.roots.clone()
                 } else {
                     self.roots_of_expr(object, &Val { ty: Ty::Unit, ..Default::default() })
                 };
-                let is_view_result = matches!(ty, Ty::View(_));
-                if is_view_result {
-                    Val { ty, is_ref: true, edit_ref: false, roots: dep_roots }
+                if matches!(ty, Ty::View(_) | Ty::Edit(_)) {
+                    let edit_ref = matches!(ty, Ty::Edit(_));
+                    Val {
+                        ty,
+                        is_ref: true,
+                        edit_ref,
+                        roots: dep_roots,
+                        holds_views: false,
+                    }
                 } else {
-                    Val { ty, is_ref: false, edit_ref: false, roots: dep_roots }
+                    Val { ty, is_ref: false, edit_ref: false, roots: dep_roots, holds_views: true }
                 }
             }
             ExprKind::Call(callee, args) => self.check_call(e, callee, args),
@@ -865,18 +998,44 @@ impl<'a> Bc<'a> {
                 }
                 let mut roots = t.roots.clone();
                 roots.extend(f.roots.iter().copied());
-                Val { ty, is_ref: t.is_ref || f.is_ref, edit_ref: t.edit_ref || f.edit_ref, roots }
+                Val {
+                    ty,
+                    is_ref: t.is_ref || f.is_ref,
+                    edit_ref: t.edit_ref || f.edit_ref,
+                    roots,
+                    holds_views: t.holds_views || f.holds_views,
+                }
             }
             ExprKind::Do(body) => {
                 self.push_scope();
-                let v = self.check_body(body);
+                let mut v = self.check_body(body);
+                let cur_ret = self.prog.resolve_ty(&self.cur_ret);
+                if v.roots.is_empty()
+                    && !v.is_ref
+                    && !v.holds_views
+                    && (matches!(cur_ret, Ty::View(_) | Ty::Edit(_)) || ty_contains_view(self.prog, &cur_ret))
+                {
+                    if let Some(last) = body.last() {
+                        v.roots = self.roots_of_expr(last, &v);
+                    }
+                }
                 self.pop_scope();
                 v
             }
             ExprKind::Unsafe(body) => {
                 self.unsafe_depth += 1;
                 self.push_scope();
-                let v = self.check_body(body);
+                let mut v = self.check_body(body);
+                let cur_ret = self.prog.resolve_ty(&self.cur_ret);
+                if v.roots.is_empty()
+                    && !v.is_ref
+                    && !v.holds_views
+                    && (matches!(cur_ret, Ty::View(_) | Ty::Edit(_)) || ty_contains_view(self.prog, &cur_ret))
+                {
+                    if let Some(last) = body.last() {
+                        v.roots = self.roots_of_expr(last, &v);
+                    }
+                }
                 self.pop_scope();
                 self.unsafe_depth -= 1;
                 v
@@ -887,6 +1046,7 @@ impl<'a> Bc<'a> {
                 let mut result_roots = HashSet::new();
                 let mut any_ref = false;
                 let mut any_edit = false;
+                let mut any_holds = false;
                 let mut merged = scopes0.clone();
                 let mut first = true;
                 for arm in arms {
@@ -913,6 +1073,7 @@ impl<'a> Bc<'a> {
                             moved_into: String::new(),
                             depth,
                             live_until: None,
+                            holds_views: false,
                         });
                     }
                     if let Some(g) = &arm.guard {
@@ -923,6 +1084,7 @@ impl<'a> Bc<'a> {
                     result_roots.extend(v.roots);
                     any_ref |= v.is_ref;
                     any_edit |= v.edit_ref;
+                    any_holds |= v.holds_views;
                     self.pop_scope();
                     if falls_through {
                         if first {
@@ -947,7 +1109,13 @@ impl<'a> Bc<'a> {
                     }
                 }
                 self.scopes = merged;
-                Val { ty, is_ref: any_ref, edit_ref: any_edit, roots: result_roots }
+                Val {
+                    ty,
+                    is_ref: any_ref,
+                    edit_ref: any_edit,
+                    roots: result_roots,
+                    holds_views: any_holds,
+                }
             }
             ExprKind::While { cond, body } => {
                 self.check_loop(LoopKind::While(cond), body);
@@ -974,32 +1142,56 @@ impl<'a> Bc<'a> {
                 Val { ty: Ty::Never, ..Default::default() }
             }
             ExprKind::Return(v) => {
-                let ret = self.cur_ret.clone();
-                match &ret {
-                    Ty::View(inner) | Ty::Edit(inner) => {
-                        let val = if let Some(v) = v {
-                            self.check_expr(v, &[], Mode::View)
+                let ret = self.prog.resolve_ty(&self.cur_ret);
+                let direct_view = matches!(ret, Ty::View(_) | Ty::Edit(_));
+                let contains_view = ty_contains_view(self.prog, &ret);
+                let in_lambda = self.lambda_depth > 0;
+                if direct_view {
+                    let val = if let Some(v) = v {
+                        self.check_expr(v, &[], Mode::View)
+                    } else {
+                        Val { ty: Ty::Unit, ..Default::default() }
+                    };
+                    let roots = if val.roots.is_empty() {
+                        if let Some(v) = v {
+                            self.roots_of_expr(v, &val)
                         } else {
-                            Val { ty: Ty::Unit, ..Default::default() }
-                        };
-                        let _ = inner;
+                            HashSet::new()
+                        }
+                    } else {
+                        val.roots
+                    };
+                    if in_lambda {
+                        self.check_lambda_view_escape(e.span, &ret, &roots);
+                    } else {
+                        self.check_view_escape(e.span, &roots);
+                        self.ret_origins.extend(roots);
+                    }
+                } else if let Some(v) = v {
+                    let val = self.check_expr(v, &[], Mode::Take);
+                    if !in_lambda
+                        && val.is_ref
+                        && !ty_is_copy(self.prog, &ret)
+                        && matches!(self.prog.resolve_ty(&self.prog.expr_type(v.id)), Ty::View(_))
+                    {
+                        self.err(e.span, "escape", "cannot return a view as an owned value");
+                    }
+                    if contains_view || val.holds_views {
                         let roots = if val.roots.is_empty() {
-                            if let Some(v) = v {
+                            if val.is_ref || val.holds_views || contains_view {
                                 self.roots_of_expr(v, &val)
                             } else {
                                 HashSet::new()
                             }
                         } else {
-                            val.roots
+                            val.roots.clone()
                         };
-                        self.check_view_escape(e.span, &roots);
-                        self.ret_origins.extend(roots);
-                    }
-                    _ => {
-                        if let Some(v) = v {
-                            let val = self.check_expr(v, &[], Mode::Take);
-                            if val.is_ref && !ty_is_copy(self.prog, &ret) && matches!(self.prog.resolve_ty(&self.prog.expr_type(v.id)), Ty::View(_)) {
-                                self.err(e.span, "escape", "cannot return a view as an owned value");
+                        if !roots.is_empty() {
+                            if in_lambda {
+                                self.check_lambda_view_escape(e.span, &ret, &roots);
+                            } else {
+                                self.check_view_escape(e.span, &roots);
+                                self.ret_origins.extend(roots);
                             }
                         }
                     }
@@ -1011,34 +1203,89 @@ impl<'a> Bc<'a> {
                 // loop contexts are per-function: a break/continue inside a closure
                 // must not be recorded on an enclosing loop's exits.
                 let saved_loops = std::mem::take(&mut self.loop_ctx);
+                let mut free = Vec::new();
+                collect_vars(e, &mut HashSet::new(), &mut free);
+                let mut captured_roots = HashSet::new();
+                for name in free {
+                    if let Some(b) = self.lookup(&name).cloned() {
+                        if b.is_ref || b.holds_views {
+                            captured_roots.extend(b.deps.iter().copied());
+                        }
+                    }
+                }
+                let lty = self.prog.expr_type(e.id);
+                let (param_specs, lret) = match lty {
+                    Ty::Cane(ps, r) => (ps, (*r).clone()),
+                    _ => (Vec::new(), Ty::Error),
+                };
                 self.push_scope();
-                for p in params {
+                for (i, p) in params.iter().enumerate() {
+                    let (mode, inner) = param_specs
+                        .get(i)
+                        .cloned()
+                        .unwrap_or((p.mode, Ty::Error));
+                    let eff_ty = match mode {
+                        Mode::View => {
+                            if ty_is_copy(self.prog, &inner) {
+                                inner.clone()
+                            } else {
+                                Ty::View(Box::new(inner.clone()))
+                            }
+                        }
+                        Mode::Edit => Ty::Edit(Box::new(inner.clone())),
+                        Mode::Take => inner.clone(),
+                    };
+                    let is_ref = (mode == Mode::View && !ty_is_copy(self.prog, &inner)) || mode == Mode::Edit;
                     let id = self.fresh_id();
-                    let is_ref = matches!(p.mode, Mode::Edit) || (matches!(p.mode, Mode::View) && !self.prog.expr_type(e.id).is_copy());
                     let mut deps = HashSet::new();
                     deps.insert(id);
                     let depth = self.depth();
                     self.declare(BVar {
                         id,
                         name: p.name.clone(),
-                        ty: Ty::Error,
-                        mutable: p.mode == Mode::Edit,
-                        mode: p.mode,
+                        ty: eff_ty,
+                        mutable: mode == Mode::Edit,
+                        mode,
                         is_param: true,
                         param_index: None,
                         is_ref,
-                        edit_ref: p.mode == Mode::Edit,
+                        edit_ref: mode == Mode::Edit,
                         deps,
                         moved: false,
                         moved_into: String::new(),
                         depth,
                         live_until: None,
+                        holds_views: false,
                     });
                 }
-                self.check_body(body);
+                let saved_ret = std::mem::replace(&mut self.cur_ret, lret.clone());
+                self.lambda_depth += 1;
+                let body_val = self.check_body(body);
+                let resolved_lret = self.prog.resolve_ty(&lret);
+                let direct_view = matches!(resolved_lret, Ty::View(_) | Ty::Edit(_));
+                let contains_view = ty_contains_view(self.prog, &resolved_lret);
+                let mut roots = body_val.roots.clone();
+                if roots.is_empty() && (direct_view || contains_view || body_val.holds_views) {
+                    if let Some(last) = body.last() {
+                        roots = self.roots_of_expr(last, &body_val);
+                    }
+                }
+                if direct_view || contains_view || body_val.holds_views {
+                    if (!roots.is_empty() || direct_view) && !(body_val.ty.is_never() && roots.is_empty()) {
+                        self.check_lambda_view_escape(last_span(body), &resolved_lret, &roots);
+                    }
+                }
+                self.lambda_depth -= 1;
+                self.cur_ret = saved_ret;
                 self.pop_scope();
                 self.loop_ctx = saved_loops;
-                Val { ty: ty.clone(), ..Default::default() }
+                Val {
+                    ty: ty.clone(),
+                    is_ref: false,
+                    edit_ref: false,
+                    roots: captured_roots.clone(),
+                    holds_views: !captured_roots.is_empty(),
+                }
             }
             ExprKind::Try(inner) => {
                 let v = self.check_expr(inner, &[], Mode::View);
@@ -1051,6 +1298,145 @@ impl<'a> Bc<'a> {
             ExprKind::Await(inner) => {
                 self.check_expr(inner, &[], Mode::View);
                 Val { ty, ..Default::default() }
+            }
+        }
+    }
+
+    fn view_roots_for(&self, e: &Expr, val: &Val, fallback: bool) -> HashSet<u32> {
+        let mut roots = val.roots.clone();
+        if roots.is_empty() && fallback {
+            roots = self.roots_of_expr(e, val);
+        }
+        roots
+    }
+
+    fn field_type_of(&self, ty: &Ty, field: &str) -> Option<Ty> {
+        let resolved = self.prog.resolve_ty(ty);
+        let inner = resolved.deref();
+        if let Ty::Named(canon, args) = inner {
+            let bp = self.prog.blueprints.get(canon)?;
+            let fields = match &bp.kind {
+                BlueprintKindInfo::Record(fs) => fs,
+                BlueprintKindInfo::Choice(_) => return None,
+            };
+            let f = fields.iter().find(|f| f.name == field)?;
+            let mut map = HashMap::new();
+            for (i, tp) in bp.type_params.iter().enumerate() {
+                map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+            }
+            Some(subst_ty(&f.ty, &map))
+        } else {
+            None
+        }
+    }
+
+    fn validate_stored_view_roots(&mut self, span: Span, field: &str, roots: &HashSet<u32>) {
+        if roots.is_empty() {
+            self.err(
+                span,
+                "escape",
+                format!("stored view in field `{}` must point into a view or edit parameter", field),
+            );
+            return;
+        }
+        let mut ordered: Vec<u32> = roots.iter().copied().collect();
+        ordered.sort_unstable();
+        for r in ordered {
+            if let Some(b) = self.lookup_id(r) {
+                if b.is_param && matches!(b.mode, Mode::View | Mode::Edit) {
+                    continue;
+                }
+                if b.is_param && b.mode == Mode::Take {
+                    self.err(
+                        span,
+                        "escape",
+                        format!(
+                            "stored view in field `{}` cannot point into take parameter `{}`, which is destroyed when this cane returns",
+                            field, b.name
+                        ),
+                    );
+                } else {
+                    self.err(
+                        span,
+                        "escape",
+                        format!(
+                            "cannot store a view of local `{}` in field `{}`; the stored view could outlive its owner",
+                            b.name, field
+                        ),
+                    );
+                }
+            } else if let Some(name) = self.root_names.get(&r).cloned() {
+                self.err(
+                    span,
+                    "escape",
+                    format!(
+                        "cannot store a view of local `{}` in field `{}`; the stored view could outlive its owner",
+                        name, field
+                    ),
+                );
+            } else {
+                self.err(
+                    span,
+                    "escape",
+                    format!("stored view in field `{}` does not point into a surviving value", field),
+                );
+            }
+        }
+    }
+
+    fn check_lambda_view_escape(&mut self, span: Span, ret: &Ty, roots: &HashSet<u32>) {
+        let direct_view = matches!(self.prog.resolve_ty(ret), Ty::View(_) | Ty::Edit(_));
+        if roots.is_empty() {
+            if direct_view {
+                self.err(
+                    span,
+                    "escape",
+                    "this closure returns a view but does not point into a view/edit parameter",
+                );
+            }
+            return;
+        }
+        let mut ordered: Vec<u32> = roots.iter().copied().collect();
+        ordered.sort_unstable();
+        for r in ordered {
+            if let Some(b) = self.lookup_id(r) {
+                if b.is_param && matches!(b.mode, Mode::View | Mode::Edit) {
+                    continue;
+                }
+                if b.is_param && b.mode == Mode::Take {
+                    self.err(
+                        span,
+                        "escape",
+                        format!(
+                            "closure cannot return a view of take parameter `{}`; it is destroyed when this cane or closure returns",
+                            b.name
+                        ),
+                    );
+                } else {
+                    self.err(
+                        span,
+                        "escape",
+                        format!(
+                            "cannot return a view of local `{}` from a closure; the view could outlive its owner",
+                            b.name
+                        ),
+                    );
+                }
+            } else if let Some(name) = self.root_names.get(&r).cloned() {
+                self.err(
+                    span,
+                    "escape",
+                    format!(
+                        "cannot return a view of local `{}` from a closure; the view could outlive its owner",
+                        name
+                    ),
+                );
+            } else {
+                self.err(
+                    span,
+                    "escape",
+                    "this closure returns a view that does not survive the call",
+                );
             }
         }
     }
@@ -1085,6 +1471,12 @@ impl<'a> Bc<'a> {
                         self.regions.entry(self.cur_cane.clone().unwrap_or_default()).or_default().push(*idx);
                     }
                 }
+            } else if let Some(name) = self.root_names.get(r).cloned() {
+                self.err(
+                    span,
+                    "escape",
+                    format!("this result points into `{}`, which is destroyed when this cane returns", name),
+                );
             } else {
                 self.err(span, "escape", "this result points into a value that does not survive the call");
             }
@@ -1188,13 +1580,96 @@ impl<'a> Bc<'a> {
             return self.check_builtin(e, bn, args, &ty);
         }
         if is_ctor {
-            for a in args {
-                let aty = self.prog.resolve_ty(&self.prog.expr_type(a.id));
-                let _ = self.check_expr(a, &[], if ty_is_copy(self.prog, &aty) { Mode::View } else { Mode::Take });
+            let ctor_info = match &callee_res {
+                Some(Resolve::Constructor { blueprint, case, .. }) => Some((blueprint.clone(), case.clone())),
+                _ => match &call_res {
+                    Some(Resolve::Constructor { blueprint, case, .. }) => Some((blueprint.clone(), case.clone())),
+                    _ => None,
+                },
+            };
+            let mut field_defs: Vec<(String, Ty)> = Vec::new();
+            if let Some((blueprint, case)) = ctor_info {
+                if let Some(bp) = self.prog.blueprints.get(&blueprint).cloned() {
+                    let mut map = HashMap::new();
+                    if let Ty::Named(_, targs) = &ty {
+                        for (i, tp) in bp.type_params.iter().enumerate() {
+                            map.insert(tp.clone(), targs.get(i).cloned().unwrap_or(Ty::Error));
+                        }
+                    }
+                    match (&bp.kind, &case) {
+                        (BlueprintKindInfo::Record(fs), None) => {
+                            for f in fs {
+                                field_defs.push((f.name.clone(), subst_ty(&f.ty, &map)));
+                            }
+                        }
+                        (BlueprintKindInfo::Choice(cs), Some(cn)) => {
+                            if let Some(c) = cs.iter().find(|c| &c.name == cn) {
+                                for f in &c.fields {
+                                    field_defs.push((f.name.clone(), subst_ty(&f.ty, &map)));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
-            return Val { ty, ..Default::default() };
+            let mut ctor_roots = HashSet::new();
+            for (i, a) in args.iter().enumerate() {
+                let aty = self.prog.resolve_ty(&self.prog.expr_type(a.id));
+                let field = field_defs.get(i).cloned();
+                let direct_view_field = field
+                    .as_ref()
+                    .map(|(_, ft)| matches!(self.prog.resolve_ty(ft), Ty::View(_) | Ty::Edit(_)))
+                    .unwrap_or(false);
+                let mode = if direct_view_field || ty_is_copy(self.prog, &aty) {
+                    Mode::View
+                } else {
+                    Mode::Take
+                };
+                let v = self.check_expr(a, &[], mode);
+                if let Some((fname, fty)) = field {
+                    let field_has_view = ty_contains_view(self.prog, &fty);
+                    if field_has_view {
+                        let roots = self.view_roots_for(a, &v, direct_view_field || v.is_ref || v.holds_views);
+                        if direct_view_field {
+                            self.validate_stored_view_roots(a.span, &fname, &roots);
+                        } else if !roots.is_empty() {
+                            self.validate_stored_view_roots(a.span, &fname, &roots);
+                        }
+                        ctor_roots.extend(roots);
+                    } else if v.holds_views {
+                        let roots = self.view_roots_for(a, &v, true);
+                        if !roots.is_empty() {
+                            self.validate_stored_view_roots(a.span, &fname, &roots);
+                            ctor_roots.extend(roots);
+                        }
+                    }
+                }
+            }
+            return Val {
+                ty,
+                is_ref: false,
+                edit_ref: false,
+                roots: ctor_roots.clone(),
+                holds_views: !ctor_roots.is_empty(),
+            };
         }
         // user cane / contract method / closure
+        let mut callee_roots: HashSet<u32> = HashSet::new();
+        if builtin.is_none() && !is_contract && canonical.is_none() {
+            if let ExprKind::Var(name) = &callee.kind {
+                if let Some(b) = self.lookup(name).cloned() {
+                    if b.is_ref || b.holds_views {
+                        callee_roots = b.deps.clone();
+                    }
+                }
+            } else {
+                let cv = self.check_expr(callee, &[], Mode::View);
+                if cv.is_ref || cv.holds_views {
+                    callee_roots = cv.roots;
+                }
+            }
+        }
         let mut prelude_loans: Vec<(u32, bool)> = Vec::new();
         let mut result_roots: HashSet<u32> = HashSet::new();
         let mut arg_roots: Vec<HashSet<u32>> = vec![HashSet::new(); args.len()];
@@ -1288,7 +1763,7 @@ impl<'a> Bc<'a> {
                         }
                     }
                     let v = self.check_expr(a, &[], Mode::View);
-                    if v.is_ref {
+                    if v.is_ref || v.holds_views {
                         arg_roots[i].extend(v.roots.iter().copied());
                         result_roots.extend(v.roots);
                     } else if let Some(p) = place {
@@ -1298,40 +1773,63 @@ impl<'a> Bc<'a> {
                 }
             }
         }
-        // If the result type is a view/edit, refine dependencies using the
-        // callee's inferred hidden region scheme when available.
+        // Refine dependencies using the callee's inferred hidden region scheme when available.
         let ret_real = ty.clone();
-        if matches!(ret_real, Ty::View(_) | Ty::Edit(_)) {
-            let scheme_key: Option<String> = match &callee_res {
-                Some(Resolve::Cane { canon }) => {
-                    if self.prog.canes.get(canon).map(|c| !c.is_extern).unwrap_or(false) {
-                        Some(canon.clone())
-                    } else {
-                        None
-                    }
-                }
-                _ => match &call_res {
-                    Some(Resolve::ContractMethod { method, .. }) => {
-                        self.prog.call_impls.get(&e.id).map(|idx| format!("impl#{}#{}", idx, method))
-                    }
-                    _ => None,
-                },
-            };
-            let mut roots = result_roots;
-            if let Some(key) = scheme_key {
-                if let Some(deps) = self.prog.regions.get(&key) {
-                    if !deps.is_empty() {
-                        let mut refined = HashSet::new();
-                        for idx in deps {
-                            if let Some(rs) = arg_roots.get(*idx) {
-                                refined.extend(rs.iter().copied());
-                            }
-                        }
-                        roots = refined;
-                    }
+        let ret_is_view = matches!(ret_real, Ty::View(_) | Ty::Edit(_));
+        let ret_has_views = ty_contains_view(self.prog, &ret_real);
+        let scheme_key: Option<String> = match &callee_res {
+            Some(Resolve::Cane { canon }) => {
+                if self.prog.canes.get(canon).map(|c| !c.is_extern).unwrap_or(false) {
+                    Some(canon.clone())
+                } else {
+                    None
                 }
             }
-            return Val { ty: ret_real, is_ref: true, edit_ref: matches!(ty, Ty::Edit(_)), roots };
+            _ => match &call_res {
+                Some(Resolve::ContractMethod { method, .. }) => {
+                    self.prog.call_impls.get(&e.id).map(|idx| format!("impl#{}#{}", idx, method))
+                }
+                _ => None,
+            },
+        };
+        let mut roots = HashSet::new();
+        let mut used_scheme = false;
+        if let Some(key) = scheme_key {
+            if let Some(deps) = self.prog.regions.get(&key) {
+                if !deps.is_empty() {
+                    for idx in deps {
+                        if let Some(rs) = arg_roots.get(*idx) {
+                            roots.extend(rs.iter().copied());
+                        }
+                    }
+                    used_scheme = true;
+                }
+            }
+        }
+        if !used_scheme {
+            roots.extend(result_roots);
+        }
+        if ret_is_view || ret_has_views || used_scheme {
+            roots.extend(callee_roots.iter().copied());
+        }
+        if ret_is_view {
+            let edit_ref = matches!(ret_real, Ty::Edit(_));
+            return Val {
+                ty: ret_real,
+                is_ref: true,
+                edit_ref,
+                roots,
+                holds_views: false,
+            };
+        }
+        if ret_has_views && !roots.is_empty() {
+            return Val {
+                ty: ret_real,
+                is_ref: false,
+                edit_ref: false,
+                roots,
+                holds_views: true,
+            };
         }
         Val { ty, ..Default::default() }
     }
@@ -1407,14 +1905,64 @@ impl<'a> Bc<'a> {
                 Val { ty: ty.clone(), ..Default::default() }
             }
             "list" | "array" | "Array" => {
+                let elem = match ty {
+                    Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Array" => {
+                        a.first().cloned()
+                    }
+                    _ => None,
+                };
+                let elem_label = if name == "list" { "list element" } else { "array element" };
+                let direct_view_elem = elem
+                    .as_ref()
+                    .map(|e| matches!(self.prog.resolve_ty(e), Ty::View(_) | Ty::Edit(_)))
+                    .unwrap_or(false);
+                let elem_has_view = elem
+                    .as_ref()
+                    .map(|e| ty_contains_view(self.prog, e))
+                    .unwrap_or(false);
+                let mut result_roots = HashSet::new();
                 for a in args {
                     let aty = self.prog.resolve_ty(&self.prog.expr_type(a.id));
-                    self.check_expr(a, &[], if ty_is_copy(self.prog, &aty) { Mode::View } else { Mode::Take });
+                    let v = self.check_expr(a, &[], if ty_is_copy(self.prog, &aty) { Mode::View } else { Mode::Take });
+                    if elem_has_view {
+                        let roots = self.view_roots_for(a, &v, direct_view_elem || v.is_ref || v.holds_views);
+                        if direct_view_elem {
+                            self.validate_stored_view_roots(a.span, elem_label, &roots);
+                        } else if !roots.is_empty() {
+                            self.validate_stored_view_roots(a.span, elem_label, &roots);
+                        }
+                        result_roots.extend(roots);
+                    } else if v.holds_views {
+                        let roots = self.view_roots_for(a, &v, true);
+                        if !roots.is_empty() {
+                            self.validate_stored_view_roots(a.span, elem_label, &roots);
+                            result_roots.extend(roots);
+                        }
+                    }
                 }
-                Val { ty: ty.clone(), ..Default::default() }
+                Val {
+                    ty: ty.clone(),
+                    is_ref: false,
+                    edit_ref: false,
+                    roots: result_roots.clone(),
+                    holds_views: !result_roots.is_empty(),
+                }
             }
             "array-filled" | "array-new" => {
+                let elem = match ty {
+                    Ty::Named(c, a) if c == "Prelude.Array" => a.first().cloned(),
+                    _ => None,
+                };
+                let direct_view_elem = elem
+                    .as_ref()
+                    .map(|e| matches!(self.prog.resolve_ty(e), Ty::View(_) | Ty::Edit(_)))
+                    .unwrap_or(false);
+                let elem_has_view = elem
+                    .as_ref()
+                    .map(|e| ty_contains_view(self.prog, e))
+                    .unwrap_or(false);
                 let val_idx = if args.len() == 2 { 1 } else { 0 };
+                let mut result_roots = HashSet::new();
                 for (i, a) in args.iter().enumerate() {
                     let aty = self.prog.resolve_ty(&self.prog.expr_type(a.id));
                     let mode = if i == val_idx && !ty_is_copy(self.prog, &aty) {
@@ -1422,9 +1970,24 @@ impl<'a> Bc<'a> {
                     } else {
                         Mode::View
                     };
-                    self.check_expr(a, &[], mode);
+                    let v = self.check_expr(a, &[], mode);
+                    if i == val_idx && elem_has_view {
+                        let roots = self.view_roots_for(a, &v, direct_view_elem || v.is_ref || v.holds_views);
+                        if direct_view_elem {
+                            self.validate_stored_view_roots(a.span, "array element", &roots);
+                        } else if !roots.is_empty() {
+                            self.validate_stored_view_roots(a.span, "array element", &roots);
+                        }
+                        result_roots.extend(roots);
+                    }
                 }
-                Val { ty: ty.clone(), ..Default::default() }
+                Val {
+                    ty: ty.clone(),
+                    is_ref: false,
+                    edit_ref: false,
+                    roots: result_roots.clone(),
+                    holds_views: !result_roots.is_empty(),
+                }
             }
             "copy" | "clone" | "box" => {
                 for a in args {
@@ -1444,7 +2007,13 @@ impl<'a> Bc<'a> {
                 if let Some(a1) = args.get(1) {
                     self.check_expr(a1, &[], Mode::View);
                 }
-                Val { ty: ty.clone(), is_ref: matches!(ty, Ty::View(_)), edit_ref: matches!(ty, Ty::Edit(_)), roots: result_roots }
+                Val {
+                    ty: ty.clone(),
+                    is_ref: matches!(ty, Ty::View(_)),
+                    edit_ref: matches!(ty, Ty::Edit(_)),
+                    roots: result_roots,
+                    holds_views: false,
+                }
             }
             "get" => Val { ty: ty.clone(), ..Default::default() },
             _ => {

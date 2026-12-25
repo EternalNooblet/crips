@@ -1,0 +1,66 @@
+(set NativeViewClosureFields
+  (export main)
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (blueprint TextHolder
+    (val (view Text)))
+
+  (blueprint ClosureHolder
+    (f (Cane () -> (view Point))))
+
+  (cane view-of-text ((p (view Text))) -> (view Text)
+    p)
+
+  (cane wrap-text ((p (view Text))) -> TextHolder
+    (TextHolder p))
+
+  (cane wrap-via-call ((p (view Text))) -> TextHolder
+    (TextHolder (view-of-text p)))
+
+  (cane copy-field ((h (view TextHolder))) -> (view Text)
+    (get h val))
+
+  (cane set-field ((h (edit TextHolder)) (p (view Text))) -> ()
+    (put! h val p))
+
+  (cane id-view ((p (view Point))) -> (view Point)
+    p)
+
+  (cane closure-param ((p (view Point))) -> (view Point)
+    (let f (cane ((x (view Point))) -> (view Point) x))
+    (f p))
+
+  (cane closure-capture ((p (view Point))) -> (view Point)
+    (let f (cane () -> (view Point) p))
+    (f))
+
+  (cane closure-field ((p (view Point))) -> Int
+    (let h (ClosureHolder (cane () -> (view Point) p)))
+    (let f (get h f))
+    (get (f) x))
+
+  (cane list-views ((p (view Point))) -> Int
+    (let xs (list (id-view p)))
+    (let q (at xs 0))
+    (get q x))
+
+  (cane main () -> ()
+    (var t "hello")
+    (let h (wrap-text t))
+    (let h2 (wrap-via-call t))
+    (let v1 (copy-field h))
+    (var h3 (wrap-text t))
+    (let s "world")
+    (set-field h3 s)
+    (let p (Point 7 8))
+    (println (format "~a ~a ~a ~a ~a ~a ~a"
+                     (text-slice v1 0 5)
+                     (text-slice (get h2 val) 0 5)
+                     (text-slice (get h3 val) 0 5)
+                     (get (closure-param p) x)
+                     (get (closure-capture p) x)
+                     (closure-field p)
+                     (list-views p)))))
