@@ -49,6 +49,30 @@ pub struct ConstructorInfo {
     pub tag: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsmOperandKind {
+    Out,
+    In,
+    InOut,
+}
+
+#[derive(Clone, Debug)]
+pub struct AsmOperand {
+    pub kind: AsmOperandKind,
+    pub constraint: String,
+    pub expr: Expr,
+    pub span: Span,
+    pub operand_index: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct AsmInfo {
+    pub template: String,
+    pub operands: Vec<AsmOperand>,
+    pub clobbers: Vec<String>,
+    pub num_operands: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct FileCtx {
     pub file_idx: usize,
@@ -74,6 +98,7 @@ pub struct ProgramInfo {
     pub statics: HashMap<String, ConstInfo>,
     pub tests: Vec<TestInfo>,
     pub constructors: HashMap<String, ConstructorInfo>,
+    pub asm_calls: HashMap<u32, AsmInfo>,
     pub expr_ty: HashMap<u32, Ty>,
     pub resolved: HashMap<u32, Resolve>,
     pub call_modes: HashMap<u32, Vec<Mode>>,
@@ -329,6 +354,162 @@ fn canonical_container_name(n: &str) -> &'static str {
     }
 }
 
+fn asm_scalar_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Bool
+        | Ty::Char
+        | Ty::Int(_)
+        | Ty::Float(_)
+        | Ty::Error
+        | Ty::Never
+        | Ty::Var(_)
+        | Ty::Gen(_) => true,
+        Ty::Named(c, _) => c == "Prelude.RawPtr",
+        _ => false,
+    }
+}
+
+fn asm_place_key(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Var(name) => Some(name.clone()),
+        ExprKind::Get { object, field } => {
+            let mut key = asm_place_key(object)?;
+            key.push('.');
+            key.push_str(field);
+            Some(key)
+        }
+        _ => None,
+    }
+}
+
+pub fn asm_constraint_is_pure_memory(s: &str) -> bool {
+    let base = s.trim_start_matches(|c| c == '=' || c == '+' || c == '&');
+    !base.is_empty() && base.chars().all(|c| c == 'm' || c == 'o')
+}
+
+fn asm_matching_constraint(s: &str) -> Option<usize> {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+        s.parse::<usize>().ok()
+    } else {
+        None
+    }
+}
+
+fn validate_asm_constraint(kind: AsmOperandKind, s: &str) -> Result<(), String> {
+    let label = match kind {
+        AsmOperandKind::Out => "out",
+        AsmOperandKind::In => "input",
+        AsmOperandKind::InOut => "in-out",
+    };
+    if s.is_empty() {
+        return Err(format!("asm {} constraint must not be empty", label));
+    }
+    let bytes = s.as_bytes();
+    if bytes.iter().any(|b| !(33..=126).contains(b) || *b == b'"' || *b == b'\\') {
+        return Err(format!("asm {} constraint '{}' contains invalid whitespace or characters", label, s));
+    }
+    match kind {
+        AsmOperandKind::Out => {
+            if !s.starts_with('=') {
+                if s.starts_with('+') {
+                    return Err("asm out constraint must start with '=' (use in-out for '+')".into());
+                }
+                return Err(format!("asm out constraint '{}' must start with '='", s));
+            }
+            let rest = &s[1..];
+            if rest.is_empty() {
+                return Err("asm out constraint must name a register, memory, or immediate constraint after '='".into());
+            }
+            if rest.starts_with('=') || rest.starts_with('+') {
+                return Err(format!("asm out constraint '{}' has a duplicate output prefix", s));
+            }
+            let base = rest.strip_prefix('&').unwrap_or(rest);
+            if base.is_empty() {
+                return Err(format!("asm out constraint '{}' needs a constraint after '&'", s));
+            }
+        }
+        AsmOperandKind::InOut => {
+            if !s.starts_with('+') {
+                if s.starts_with('=') {
+                    return Err("asm in-out constraint must start with '+' (use out for '=')".into());
+                }
+                return Err(format!("asm in-out constraint '{}' must start with '+'", s));
+            }
+            let rest = &s[1..];
+            if rest.is_empty() {
+                return Err("asm in-out constraint must name a register or memory constraint after '+'".into());
+            }
+            if rest.starts_with('=') || rest.starts_with('+') {
+                return Err(format!("asm in-out constraint '{}' has a duplicate output prefix", s));
+            }
+            let base = rest.strip_prefix('&').unwrap_or(rest);
+            if base.is_empty() {
+                return Err(format!("asm in-out constraint '{}' needs a constraint after '&'", s));
+            }
+        }
+        AsmOperandKind::In => {
+            if s.starts_with('=') {
+                return Err("asm input constraint must not start with '='; use an out operand".into());
+            }
+            if s.starts_with('+') {
+                return Err("asm input constraint must not start with '+'; use an in-out operand".into());
+            }
+            if s.starts_with('&') {
+                return Err("asm early-clobber '&' is not valid on an input constraint".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_asm_clobber(s: &str) -> Result<(), String> {
+    if s.is_empty() {
+        return Err("asm clobber name must not be empty".into());
+    }
+    if s.bytes().any(|b| !(33..=126).contains(&b) || b == b'"' || b == b'\\') {
+        return Err(format!("asm clobber '{}' contains invalid whitespace or characters", s));
+    }
+    Ok(())
+}
+
+fn validate_asm_template(template: &str, num_operands: usize) -> Result<(), String> {
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            return Err("asm template ends with '%'; use '%%' for a literal '%'".into());
+        }
+        if bytes[i] == b'%' {
+            i += 1;
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+            return Err("asm template has an invalid '%' escape; use %0, %1, ... for operands or '%%' for a literal '%'".into());
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let digits = std::str::from_utf8(&bytes[start..i]).unwrap_or("");
+        let idx = digits.parse::<usize>().unwrap_or(usize::MAX);
+        if idx >= num_operands {
+            return Err(format!(
+                "asm template references operand %{} but only {} operand(s) are declared",
+                digits, num_operands
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Checker {
     pub fn new(files: Vec<FileAst>) -> Self {
         let prog = ProgramInfo {
@@ -346,6 +527,7 @@ impl Checker {
             statics: HashMap::new(),
             tests: Vec::new(),
             constructors: HashMap::new(),
+            asm_calls: HashMap::new(),
             expr_ty: HashMap::new(),
             resolved: HashMap::new(),
             call_modes: HashMap::new(),
@@ -2956,7 +3138,215 @@ impl Checker {
     // Builtins
     // ------------------------------------------------------------------
 
+    fn check_asm_output_place(&mut self, expr: &Expr) -> Result<(), String> {
+        let mut cur = expr;
+        loop {
+            match &cur.kind {
+                ExprKind::Var(name) => {
+                    if let Some(b) = self.lookup_local(name) {
+                        if !b.mutable {
+                            return Err(format!(
+                                "asm output operand '{}' is not mutable; declare it with var or pass it as edit",
+                                name
+                            ));
+                        }
+                        if matches!(b.ty, Ty::View(_)) {
+                            return Err(format!("cannot write asm output through read-only view '{}'", name));
+                        }
+                    } else {
+                        return Err("asm output operand must be a mutable variable or edit parameter".into());
+                    }
+                    return Ok(());
+                }
+                ExprKind::Get { object, .. } => cur = object,
+                _ => return Err("asm output operand must be a mutable variable or field place".into()),
+            }
+        }
+    }
+
+    fn check_asm_call(&mut self, call: &Expr, args: &[Expr]) -> Ty {
+        if args.is_empty() {
+            self.err(call.span, "asm expects a template text and optional operand clauses");
+            return Ty::Unit;
+        }
+        let template = match &args[0].kind {
+            ExprKind::Text(t) => t.clone(),
+            _ => {
+                self.err(args[0].span, "asm expects a literal text template");
+                return Ty::Unit;
+            }
+        };
+        struct Pending {
+            kind: AsmOperandKind,
+            constraint: String,
+            expr: Expr,
+            span: Span,
+        }
+        let mut raw_ops: Vec<Pending> = Vec::new();
+        let mut clobbers: Vec<String> = Vec::new();
+        for clause in &args[1..] {
+            let (tag, parts, tag_span) = match &clause.kind {
+                ExprKind::Call(callee, parts) => match &callee.kind {
+                    ExprKind::Var(tag) => (tag.clone(), parts.as_slice(), callee.span),
+                    _ => {
+                        self.err(clause.span, "asm clause must start with a symbol");
+                        continue;
+                    }
+                },
+                _ => {
+                    self.err(clause.span, "asm operands must be clauses like (in \"r\" value)");
+                    continue;
+                }
+            };
+            match tag.as_str() {
+                "out" | "in" | "in-out" => {
+                    if parts.len() != 2 {
+                        self.err(
+                            clause.span,
+                            format!("asm ({}) expects a constraint text and an operand", tag),
+                        );
+                        continue;
+                    }
+                    let constraint = match &parts[0].kind {
+                        ExprKind::Text(s) => s.clone(),
+                        _ => {
+                            self.err(parts[0].span, format!("asm {} constraint must be a literal text", tag));
+                            continue;
+                        }
+                    };
+                    let kind = match tag.as_str() {
+                        "out" => AsmOperandKind::Out,
+                        "in" => AsmOperandKind::In,
+                        _ => AsmOperandKind::InOut,
+                    };
+                    if let Err(msg) = validate_asm_constraint(kind, &constraint) {
+                        self.err(parts[0].span, msg);
+                    }
+                    let expr = parts[1].clone();
+                    let t = self.check_expr(&expr);
+                    let rt = self.resolve(&t);
+                    let scalar = rt.deref().clone();
+                    if !asm_scalar_ty(&scalar) {
+                        self.err(
+                            expr.span,
+                            format!("asm operands must have a scalar type, found {}", ty_display(&scalar)),
+                        );
+                    }
+                    if matches!(kind, AsmOperandKind::Out | AsmOperandKind::InOut) {
+                        if let Err(msg) = self.check_asm_output_place(&expr) {
+                            self.err(expr.span, msg);
+                        }
+                    } else if asm_constraint_is_pure_memory(&constraint) && asm_place_key(&expr).is_none() {
+                        self.err(
+                            expr.span,
+                            format!(
+                                "asm input constraint '{}' requires an addressable variable or field place",
+                                constraint
+                            ),
+                        );
+                    }
+                    raw_ops.push(Pending { kind, constraint, expr, span: tag_span });
+                }
+                "clobber" => {
+                    if parts.is_empty() {
+                        self.err(clause.span, "asm (clobber ...) expects at least one clobber name");
+                    }
+                    for p in parts {
+                        match &p.kind {
+                            ExprKind::Text(s) => {
+                                if let Err(msg) = validate_asm_clobber(s) {
+                                    self.err(p.span, msg);
+                                } else {
+                                    clobbers.push(s.clone());
+                                }
+                            }
+                            _ => self.err(p.span, "asm clobber names must be literal texts"),
+                        }
+                    }
+                }
+                _ => {
+                    self.err(
+                        clause.span,
+                        format!("unknown asm clause '{}'; expected in, out, in-out, or clobber", tag),
+                    );
+                }
+            }
+        }
+        let out_count = raw_ops
+            .iter()
+            .filter(|op| matches!(op.kind, AsmOperandKind::Out | AsmOperandKind::InOut))
+            .count();
+        let in_count = raw_ops.iter().filter(|op| op.kind == AsmOperandKind::In).count();
+        let num_operands = out_count + in_count;
+        let mut seen_outputs: HashMap<String, Span> = HashMap::new();
+        for op in &raw_ops {
+            if op.kind == AsmOperandKind::In {
+                if let Some(m) = asm_matching_constraint(&op.constraint) {
+                    if m >= out_count {
+                        self.err(
+                            op.expr.span,
+                            format!(
+                                "asm input matching constraint '{}' must refer to an output operand",
+                                op.constraint
+                            ),
+                        );
+                    }
+                }
+            } else if let Some(key) = asm_place_key(&op.expr) {
+                if seen_outputs.contains_key(&key) {
+                    self.err(
+                        op.expr.span,
+                        format!(
+                            "asm output place '{}' appears more than once; use one in-out operand instead",
+                            key
+                        ),
+                    );
+                } else {
+                    seen_outputs.insert(key, op.expr.span);
+                }
+            }
+        }
+        if let Err(msg) = validate_asm_template(&template, num_operands) {
+            self.err(args[0].span, msg);
+        }
+        let mut operands: Vec<AsmOperand> = Vec::with_capacity(raw_ops.len());
+        let mut next_out = 0usize;
+        let mut next_in = out_count;
+        for p in raw_ops {
+            let operand_index = match p.kind {
+                AsmOperandKind::Out | AsmOperandKind::InOut => {
+                    let idx = next_out;
+                    next_out += 1;
+                    idx
+                }
+                AsmOperandKind::In => {
+                    let idx = next_in;
+                    next_in += 1;
+                    idx
+                }
+            };
+            operands.push(AsmOperand {
+                kind: p.kind,
+                constraint: p.constraint,
+                expr: p.expr,
+                span: p.span,
+                operand_index,
+            });
+        }
+        self.prog.asm_calls.insert(
+            call.id,
+            AsmInfo { template, operands, clobbers, num_operands },
+        );
+        Ty::Unit
+    }
+
     fn check_builtin_call(&mut self, call: &Expr, name: &str, args: &[Expr]) -> Ty {
+        if name == "asm" {
+            if self.unsafe_depth == 0 {
+                self.err(call.span, "calling unsafe builtin 'asm' requires an unsafe block");
+            }
+            return self.check_asm_call(call, args);
+        }
         let arg_tys: Vec<Ty> = args.iter().map(|a| self.check_expr(a)).collect();
         let resolved: Vec<Ty> = arg_tys.iter().map(|t| self.resolve(t)).collect();
         if unsafe_builtin(name) && self.unsafe_depth == 0 {
@@ -3639,15 +4029,6 @@ impl Checker {
                     "unchecked-char" => Ty::Char,
                     _ => Ty::Bool,
                 }
-            }
-            "asm" => {
-                self.expect_arity(call, name, args, 1);
-                if let Some(a) = args.first() {
-                    if !matches!(a.kind, ExprKind::Text(_)) {
-                        self.err(a.span, "asm expects a literal text template");
-                    }
-                }
-                Ty::Unit
             }
             "popcount" | "clz" | "ctz" | "byte-swap" => {
                 self.expect_arity(call, name, args, 1);

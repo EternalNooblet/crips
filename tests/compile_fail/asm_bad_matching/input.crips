@@ -1,0 +1,4 @@
+(set CfAsmBadMatching
+  (cane main () -> ()
+    (let x 1)
+    (unsafe (asm "nop" (in "0" x)))))

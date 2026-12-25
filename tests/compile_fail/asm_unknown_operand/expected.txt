@@ -1,0 +1,1 @@
+asm template references operand %2 but only 2 operand(s) are declared

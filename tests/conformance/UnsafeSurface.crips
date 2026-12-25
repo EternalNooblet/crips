@@ -1,4 +1,8 @@
 (set ConformanceUnsafeSurface
+  (blueprint AsmCell
+    (a Int)
+    (b Int))
+
   (cane main () -> ()
     ())
 
@@ -39,4 +43,25 @@
     (assert (== (unsafe (popcount 255)) 8))
     (assert (== (unsafe (clz 1)) 63))
     (assert (== (unsafe (ctz 8)) 3))
-    (unsafe (fence))))
+    (unsafe (fence)))
+
+  (test "asm operand constraints"
+    (var dst 0)
+    (let src 7)
+    (unsafe (asm "movq %1, %0" (out "=r" dst) (in "r" src)))
+    (assert (== dst 7))
+    (var acc 10)
+    (unsafe (asm "addq %1, %0\naddq %2, %0"
+                 (in-out "+r" acc)
+                 (in "r" 5)
+                 (in "r" dst)
+                 (clobber "cc")))
+    (assert (== acc 22))
+    (var out2 0)
+    (unsafe (asm "movq %1, %0" (out "=r" out2) (in "r" (+ src 1))))
+    (assert (== out2 8))
+    (var cell (AsmCell 31 0))
+    (unsafe (asm "movq %1, %0" (out "=r" (get cell b)) (in "r" (get cell a))))
+    (assert (== (get cell b) 31))
+    (unsafe (asm "addq %1, %0" (in-out "+r" (get cell b)) (in "r" 1) (clobber "cc")))
+    (assert (== (get cell b) 32))))

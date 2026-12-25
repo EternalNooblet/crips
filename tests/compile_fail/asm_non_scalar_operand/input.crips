@@ -1,0 +1,4 @@
+(set CfAsmNonScalarOperand
+  (cane main () -> ()
+    (let s "hi")
+    (unsafe (asm "nop" (in "r" s)))))

@@ -1,0 +1,4 @@
+(set CfAsmOutputImmutable
+  (cane main () -> ()
+    (let x 0)
+    (unsafe (asm "movq %1, %0" (out "=r" x) (in "r" 1)))))

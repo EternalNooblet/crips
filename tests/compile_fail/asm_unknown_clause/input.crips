@@ -1,0 +1,4 @@
+(set CfAsmUnknownClause
+  (cane main () -> ()
+    (let x 1)
+    (unsafe (asm "nop" (read "r" x)))))

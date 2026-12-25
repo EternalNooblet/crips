@@ -1,0 +1,21 @@
+(set NativeAsmOperands
+  (export main)
+
+  (blueprint AsmCell
+    (a Int)
+    (b Int))
+
+  (cane main () -> ()
+    (let src 41)
+    (var dst 0)
+    (unsafe (asm "movq %1, %0" (out "=r" dst) (in "r" src)))
+    (var acc 10)
+    (unsafe (asm "addq %1, %0\naddq %2, %0"
+                 (in-out "+r" acc)
+                 (in "r" 5)
+                 (in "r" dst)
+                 (clobber "cc")))
+    (var cell (AsmCell 31 0))
+    (unsafe (asm "movq %1, %0" (out "=r" (get cell b)) (in "r" (get cell a))))
+    (unsafe (asm "addq %1, %0" (in-out "+r" (get cell b)) (in "r" 1) (clobber "cc")))
+    (println (format "asm=~a:~a:~a:~a" dst acc (get cell a) (get cell b)))))

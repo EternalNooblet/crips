@@ -211,8 +211,29 @@ exposes raw pointers `(RawPtr T)` / `(Ptr T)`, pointer operations (`ptr-null`, `
 `ptr-to-int`, `ptr-add`, `ptr-sub`, `ptr-offset`, `ptr-diff`, `ptr-eq?`, `ptr-read`,
 `ptr-write!`, `ptr-copy!`, `ptr-addr`, `ptr-cast`), manual memory (`alloc`, `realloc`,
 `dealloc`), unchecked arithmetic/casts/indexing (`unchecked-add/sub/mul/div/rem/neg`,
-`unchecked-at`, `unchecked-set-at!`, `unchecked-u8`/`i8`/... casts), literal `asm` templates,
-and target intrinsics (`popcount`, `clz`, `ctz`, `byte-swap`, `fence`).
+`unchecked-at`, `unchecked-set-at!`, `unchecked-u8`/`i8`/... casts), inline `asm`
+templates with structured operand constraints, and target intrinsics (`popcount`, `clz`, `ctz`,
+`byte-swap`, `fence`).
+
+Inline `asm` keeps the literal statement form `(asm "nop")` and adds structured operand clauses:
+
+```scheme
+(var total 10)
+(unsafe
+  (asm "addq %1, %0"
+    (in-out "+r" total)
+    (in "r" 5)
+    (clobber "cc")))
+```
+
+- `(out "=r" place)` is a write-only output into a mutable variable or record field.
+- `(in "r" expr)` is a read-only scalar input; pure memory constraints (`"m"`) require an addressable place.
+- `(in-out "+r" place)` is a read-write mutable place.
+- `(clobber "cc" "memory")` declares clobbers.
+- Constraint strings use GCC/Clang syntax (`=` for outputs, `+` for read-write, optional `&` early-clobber);
+  template placeholders are `%0`, `%1`, ... with outputs numbered before inputs (`%%` is a literal `%`).
+  Misuse such as outputs to immutable bindings, malformed constraints, duplicate output places,
+  non-scalar operands, or out-of-range placeholders is rejected in the unsafe/type checker.
 
 ### Iterator contract
 
@@ -303,6 +324,7 @@ Additional checks: `bash tests/run_native_tests.sh`, `bash selfhost/build.sh`,
 - Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
 - Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink.
-- `Map`/`Set` are bucketed hash tables with structural hashing/equality matching `==` and deterministic insertion-order key/value/at indexing; `Array<T, N>` remains minimal. SIMD covers the listed 128-bit and 256-bit families and literal `asm` templates do not take operand constraints.
+- `Map`/`Set` are bucketed hash tables with structural hashing/equality matching `==` and deterministic insertion-order key/value/at indexing; `Array<T, N>` remains minimal. SIMD covers the listed 128-bit and 256-bit families.
+- Inline `asm` emits GCC/Clang extended asm with escaped templates, constraints, and clobbers. The interpreter emulates a small integer instruction subset (`nop`, `mov`, `add`, `sub`, `imul`, `xor`, `and`, `or`, shifts, `inc`, `dec`, `neg` with `%N` operands and `$imm`) for conformance tests; other templates execute natively only.
 - Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness).
 - Native backend emits C11 compiled by clang/LLVM. Self-hosting is complete: the crips-written compiler compiles crips and its own source to a fixed point.

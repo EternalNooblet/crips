@@ -591,6 +591,121 @@ fn deep_clone(v: &Value) -> Value {
     }
 }
 
+fn asm_place_path(e: &Expr) -> Option<(String, Vec<String>)> {
+    let mut fields = Vec::new();
+    let mut cur = e;
+    loop {
+        match &cur.kind {
+            ExprKind::Var(name) => {
+                fields.reverse();
+                return Some((name.clone(), fields));
+            }
+            ExprKind::Get { object, field } => {
+                fields.push(field.clone());
+                cur = object;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn asm_arg_slot_index(tok: &str) -> Option<usize> {
+    let rest = tok.strip_prefix('%')?;
+    if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+        rest.parse::<usize>().ok()
+    } else {
+        None
+    }
+}
+
+fn asm_parse_imm(s: &str) -> Option<i64> {
+    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let v = if let Some(h) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        i64::from_str_radix(h, 16).ok()?
+    } else if let Some(b) = rest.strip_prefix("0b").or_else(|| rest.strip_prefix("0B")) {
+        i64::from_str_radix(b, 2).ok()?
+    } else if let Some(o) = rest.strip_prefix("0o").or_else(|| rest.strip_prefix("0O")) {
+        i64::from_str_radix(o, 8).ok()?
+    } else {
+        rest.parse::<i64>().ok()?
+    };
+    Some(if neg { v.wrapping_neg() } else { v })
+}
+
+fn asm_arg_value(tok: &str, slots: &[Value]) -> R<Value> {
+    if let Some(idx) = asm_arg_slot_index(tok) {
+        if idx >= slots.len() {
+            return Err(Trap::Panic(format!(
+                "asm template references operand %{} but only {} operand(s) are declared",
+                idx,
+                slots.len()
+            )));
+        }
+        return Ok(slots[idx].clone());
+    }
+    if let Some(imm) = tok.strip_prefix('$') {
+        if let Some(v) = asm_parse_imm(imm) {
+            return Ok(Value::Int(v));
+        }
+        return Err(Trap::Panic(format!(
+            "unsupported asm immediate '{}' in the interpreter",
+            tok
+        )));
+    }
+    Err(Trap::Panic(format!(
+        "unsupported asm operand '{}' in the interpreter (native-only)",
+        tok
+    )))
+}
+
+fn asm_set_arg(tok: &str, val: Value, slots: &mut [Value], info: &AsmInfo) -> R<()> {
+    let idx = asm_arg_slot_index(tok).ok_or_else(|| {
+        Trap::Panic(format!(
+            "asm destination operand '{}' must be a %N operand in the interpreter",
+            tok
+        ))
+    })?;
+    if idx >= slots.len() {
+        return Err(Trap::Panic(format!(
+            "asm template references operand %{} but only {} operand(s) are declared",
+            idx,
+            slots.len()
+        )));
+    }
+    let kind = info
+        .operands
+        .iter()
+        .find(|op| op.operand_index == idx)
+        .map(|op| op.kind);
+    if matches!(kind, Some(AsmOperandKind::In)) {
+        return Err(Trap::Panic(format!(
+            "asm input operand %{} is read-only in the interpreter",
+            idx
+        )));
+    }
+    slots[idx] = val;
+    Ok(())
+}
+
+fn asm_int_value(v: &Value, tok: &str) -> R<i64> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        Value::Bool(b) => Ok(if *b { 1 } else { 0 }),
+        Value::Char(c) => Ok(*c as u32 as i64),
+        other => Err(Trap::Panic(format!(
+            "asm instruction expects an integer operand at '{}', found {}",
+            tok,
+            display_value(other)
+        ))),
+    }
+}
+
 pub fn val_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Unit, Value::Unit) | (Value::Void, Value::Void) => true,
@@ -2349,6 +2464,9 @@ impl<'a> Interp<'a> {
             },
         };
         if let Some(n) = early_builtin.as_deref() {
+            if n == "asm" {
+                return self.eval_asm_call(call, args, env);
+            }
             if let Some(v) = self.eval_count_var(n, args, env) {
                 return Ok(v);
             }
@@ -2796,6 +2914,212 @@ impl<'a> Interp<'a> {
             }) as i64)),
             Ty::Unit => Ok(Value::Unit),
             other => Err(Trap::Panic(format!("pointer read of type {} is not supported in the interpreter", ty_display(other)))),
+        }
+    }
+
+    fn eval_asm_call(&mut self, call: &Expr, args: &[Expr], env: &Env) -> R<Value> {
+        let info = match self.prog.asm_calls.get(&call.id).cloned() {
+            Some(info) => info,
+            None => {
+                let t = match args.first().map(|a| &a.kind) {
+                    Some(ExprKind::Text(s)) => s.clone(),
+                    _ => String::new(),
+                };
+                return self.eval_asm_legacy(&t);
+            }
+        };
+        let mut slots: Vec<Value> = vec![Value::Int(0); info.num_operands];
+        for op in &info.operands {
+            match op.kind {
+                AsmOperandKind::In => {
+                    let v = self.eval_expr(&op.expr, env)?;
+                    slots[op.operand_index] = v;
+                }
+                AsmOperandKind::Out | AsmOperandKind::InOut => {
+                    let v = self.read_asm_place(&op.expr, env)?;
+                    slots[op.operand_index] = v;
+                }
+            }
+        }
+        let statements: Vec<String> = info
+            .template
+            .split(|c: char| c == ';' || c == '\n')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for stmt in &statements {
+            self.exec_asm_statement(stmt, &mut slots, &info)?;
+        }
+        for op in &info.operands {
+            if matches!(op.kind, AsmOperandKind::Out | AsmOperandKind::InOut) {
+                let v = slots[op.operand_index].clone();
+                self.write_asm_place(&op.expr, v, env)?;
+            }
+        }
+        Ok(Value::Unit)
+    }
+
+    fn eval_asm_legacy(&self, template: &str) -> R<Value> {
+        let t = template.trim();
+        if t.is_empty()
+            || t == "nop"
+            || t.split(|c: char| c == ';' || c.is_whitespace())
+                .all(|x| x.is_empty() || x == "nop")
+        {
+            Ok(Value::Unit)
+        } else {
+            Err(Trap::Panic("inline assembly is native-only".into()))
+        }
+    }
+
+    fn read_asm_place(&mut self, expr: &Expr, env: &Env) -> R<Value> {
+        let (name, path) = asm_place_path(expr)
+            .ok_or_else(|| Trap::Panic("asm output operand must be a place".into()))?;
+        let cell = env
+            .lookup(&name)
+            .ok_or_else(|| Trap::Panic(format!("unbound variable '{}'", name)))?;
+        let mut cur = cell.borrow().clone();
+        for field in &path {
+            cur = match &cur {
+                Value::Record { fields, .. } => {
+                    let fs = fields.borrow();
+                    fs.iter()
+                        .find(|(n, _)| n == field)
+                        .map(|(_, v)| v.clone())
+                        .ok_or_else(|| Trap::Panic(format!("no field '{}' on '{}'", field, name)))?
+                }
+                Value::Any { value, .. } => match &**value {
+                    Value::Record { fields, .. } => {
+                        let fs = fields.borrow();
+                        fs.iter()
+                            .find(|(n, _)| n == field)
+                            .map(|(_, v)| v.clone())
+                            .ok_or_else(|| Trap::Panic(format!("no field '{}' on '{}'", field, name)))?
+                    }
+                    _ => return Err(Trap::Panic(format!("'{}' has no field '{}'", name, field))),
+                },
+                _ => return Err(Trap::Panic(format!("'{}' has no field '{}'", name, field))),
+            };
+        }
+        Ok(cur)
+    }
+
+    fn write_asm_place(&mut self, expr: &Expr, value: Value, env: &Env) -> R<()> {
+        let (name, path) = asm_place_path(expr)
+            .ok_or_else(|| Trap::Panic("asm output operand must be a place".into()))?;
+        let cell = env
+            .lookup(&name)
+            .ok_or_else(|| Trap::Panic(format!("unbound variable '{}'", name)))?;
+        if path.is_empty() {
+            *cell.borrow_mut() = value;
+            return Ok(());
+        }
+        let root = cell.borrow().clone();
+        fn set_path(v: &Value, path: &[String], value: Value, root: &str) -> Result<(), String> {
+            match v {
+                Value::Record { fields, .. } => {
+                    let mut fs = fields.borrow_mut();
+                    let slot = fs
+                        .iter_mut()
+                        .find(|(n, _)| n == &path[0])
+                        .ok_or_else(|| format!("no field '{}' on '{}'", path[0], root))?;
+                    if path.len() == 1 {
+                        slot.1 = value;
+                        Ok(())
+                    } else {
+                        set_path(&slot.1, &path[1..], value, root)
+                    }
+                }
+                Value::Any { value: inner, .. } => set_path(inner, path, value, root),
+                _ => Err(format!("'{}' has no field '{}'", root, path[0])),
+            }
+        }
+        set_path(&root, &path, value, &name).map_err(Trap::Panic)
+    }
+
+    fn exec_asm_statement(&mut self, stmt: &str, slots: &mut [Value], info: &AsmInfo) -> R<()> {
+        let tokens: Vec<&str> = stmt
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        let mn = tokens[0].to_ascii_lowercase();
+        let base = match mn.as_str() {
+            "mov" | "movq" | "movl" | "movw" | "movb" => "mov",
+            "add" | "addq" | "addl" | "addw" | "addb" => "add",
+            "sub" | "subq" | "subl" | "subw" | "subb" => "sub",
+            "imul" | "imulq" | "imull" | "imulw" => "imul",
+            "xor" | "xorq" | "xorl" | "xorw" | "xorb" => "xor",
+            "and" | "andq" | "andl" | "andw" | "andb" => "and",
+            "or" | "orq" | "orl" | "orw" | "orb" => "or",
+            "shl" | "shlq" | "shll" | "sal" | "salq" | "sall" => "shl",
+            "shr" | "shrq" | "shrl" => "shr",
+            "inc" | "incq" | "incl" | "incw" | "incb" => "inc",
+            "dec" | "decq" | "decl" | "decw" | "decb" => "dec",
+            "neg" | "negq" | "negl" | "negw" | "negb" => "neg",
+            "nop" => "nop",
+            _ => {
+                return Err(Trap::Panic(format!(
+                    "inline assembly instruction '{}' is not supported by the interpreter (native-only)",
+                    tokens[0]
+                )))
+            }
+        };
+        let ops = &tokens[1..];
+        let need = |n: usize, ops: &[&str]| -> R<()> {
+            if ops.len() != n {
+                Err(Trap::Panic(format!(
+                    "inline assembly '{}' expects {} operand(s) in the interpreter",
+                    tokens[0], n
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        match base {
+            "nop" => {
+                need(0, ops)?;
+                Ok(())
+            }
+            "mov" => {
+                need(2, ops)?;
+                let src = asm_arg_value(ops[0], slots)?;
+                asm_set_arg(ops[1], src, slots, info)
+            }
+            "add" | "sub" | "imul" | "xor" | "and" | "or" | "shl" | "shr" => {
+                need(2, ops)?;
+                let src = asm_arg_value(ops[0], slots)?;
+                let dst = asm_arg_value(ops[1], slots)?;
+                let a = asm_int_value(&dst, ops[1])?;
+                let b = asm_int_value(&src, ops[0])?;
+                let r = match base {
+                    "add" => a.wrapping_add(b),
+                    "sub" => a.wrapping_sub(b),
+                    "imul" => a.wrapping_mul(b),
+                    "xor" => a ^ b,
+                    "and" => a & b,
+                    "or" => a | b,
+                    "shl" => a.wrapping_shl(b as u32),
+                    "shr" => ((a as u64).wrapping_shr(b as u32)) as i64,
+                    _ => unreachable!(),
+                };
+                asm_set_arg(ops[1], Value::Int(r), slots, info)
+            }
+            "inc" | "dec" | "neg" => {
+                need(1, ops)?;
+                let dst = asm_arg_value(ops[0], slots)?;
+                let a = asm_int_value(&dst, ops[0])?;
+                let r = match base {
+                    "inc" => a.wrapping_add(1),
+                    "dec" => a.wrapping_sub(1),
+                    "neg" => a.wrapping_neg(),
+                    _ => unreachable!(),
+                };
+                asm_set_arg(ops[0], Value::Int(r), slots, info)
+            }
+            _ => unreachable!(),
         }
     }
 

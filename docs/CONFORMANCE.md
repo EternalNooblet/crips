@@ -27,12 +27,12 @@ compile-fail expectation is not met.
 Current result:
 
 ```
-conformance: 45/45 files ok, 147 tests passed, 0 failed
-compile-fail: 21/21 cases passed
-TOTAL: 168 passed, 0 failed
+conformance: 45/45 files ok, 148 tests passed, 0 failed
+compile-fail: 31/31 cases passed
+TOTAL: 179 passed, 0 failed
 ```
 
-Additional checks: `./tests/run_native_tests.sh` (20 native checks including `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `HashCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
+Additional checks: `./tests/run_native_tests.sh` (21 native checks including `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `HashCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`, `AsmOperands.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
 
 New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips` (cross-set `RegionHelper`), `GenericCollections.crips`, `HashCollections.crips`, `ConcurrencyExtended.crips`, `Iterators.crips`, `StringsAllocator.crips`, `ParallelTests.crips`, and `SimdTests.crips` (128-bit and 256-bit SIMD constructors, arithmetic, lanes, reductions, and float-only ops).
 
@@ -75,8 +75,8 @@ New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips`
 | `tests/conformance/AsyncIOTests.crips` | 6 | `Async` file job starts/results, polling/await/error accessors, invalid handles, cancellation/timeouts, job release/stale-handle and slot reuse |
 | `tests/conformance/HashCollections.crips` | 6 | Bucketed `Map`/`Set` insertion order, updates/removals/clear, structural key hashing/equality, and large keyspaces with collisions/growth |
 
-Total: 45 conformance files (147 tests) plus 14 compile-fail cases (161 checks).
-Negative cases now also cover `release_copy_conflict` and `copy_noncopy_field`.
+Total: 45 conformance files (148 tests) plus 31 compile-fail cases.
+Negative cases cover `release_copy_conflict`, `copy_noncopy_field`, SIMD family/lane/type misuse, and inline `asm` constraint/operand misuse (unsafe gating, malformed constraints, immutable/non-place outputs, non-scalar operands, duplicate outputs, bad matching constraints, out-of-range placeholders, unknown clauses).
 Examples are verified natively (and via interpreter where useful):
 
 ```sh
@@ -106,13 +106,18 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `release_copy_conflict` | `implements Release and cannot also be Copy` |
 | `copy_noncopy_field` | `has a non-Copy field` |
 | `unsafe_builtin_requires_block` | `requires an unsafe block` |
-| `simd_wrong_lane_count` | `F32x8 expects 8 argument(s)` |
-| `simd_constructor_lane_type` | `F32x8 lane 8 expects F32, found Int` |
-| `simd_family_mismatch` | `simd-add arguments must have the same SIMD vector type` |
-| `simd_lane_type` | `simd-set-lane value for F32x8 expects F32, found Int` |
-| `simd_lane_out_of_bounds` | `simd-lane index 8 out of bounds for F32x8 (8 lanes)` |
 | `simd_sqrt_int` | `simd-sqrt requires a floating-point SIMD vector` |
 | `simd_fma_int` | `simd-fma requires a floating-point SIMD vector` |
+| `asm_requires_block` | `requires an unsafe block` |
+| `asm_bad_constraint` | `asm out constraint 'r' must start with '='` |
+| `asm_input_prefix` | `asm input constraint must not start with '+'` |
+| `asm_output_immutable` | `asm output operand 'x' is not mutable` |
+| `asm_output_not_place` | `asm output operand must be a mutable variable or field place` |
+| `asm_unknown_operand` | `asm template references operand %2 but only 2 operand(s) are declared` |
+| `asm_non_scalar_operand` | `asm operands must have a scalar type, found Text` |
+| `asm_duplicate_output` | `asm output place 'x' appears more than once` |
+| `asm_bad_matching` | `asm input matching constraint '0' must refer to an output operand` |
+| `asm_unknown_clause` | `unknown asm clause 'read'; expected in, out, in-out, or clobber` |
 
 ## Native semantic fixtures (`tests/run_native_tests.sh`)
 
@@ -130,6 +135,7 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `tests/native/AllocatorNative.crips` | `Allocator` contract and `BumpArena` arena primitives in native builds |
 | `tests/native/WorkStealing.crips` | Nested stackful work-stealing spawn/await/join with worker help (checked with `CRIPS_WORKERS=1/2`) |
 | `tests/native/AsyncIOCompletes.crips` | Async text file read/write jobs, missing-file errors, concurrent file tasks, loopback async TCP echo, UDP loopback send/recv, DNS localhost/timeout, start/await timeout, cancellation, 1000-cycle job release/slot-reuse stress, 6 concurrent file/TCP jobs with dynamic I/O pool growth, and `CRIPS_WORKERS=1` helping (checked workers=1/2 and `CRIPS_IO_WORKERS=1/2/6/8`) |
+| `tests/native/AsmOperands.crips` | Inline `asm` input/output/read-write payload constraints, multi-instruction templates, record-field operands, and clobbers |
 
 ## Known gaps / native caveats
 

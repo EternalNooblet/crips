@@ -2,7 +2,7 @@
 //! checks while keeping full checked semantics for unproven arithmetic.
 
 use crate::ast::*;
-use crate::check::ProgramInfo;
+use crate::check::{AsmOperandKind, ProgramInfo};
 use crate::ty::*;
 use std::collections::{HashMap, HashSet};
 
@@ -43,6 +43,14 @@ struct Analyzer<'a> {
     record: bool,
     const_cache: HashMap<String, Iv>,
     const_stack: HashSet<String>,
+}
+
+fn range_place_root(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Var(name) => Some(name.clone()),
+        ExprKind::Get { object, .. } => range_place_root(object),
+        _ => None,
+    }
 }
 
 fn type_iv(ty: &Ty) -> Option<Iv> {
@@ -594,6 +602,29 @@ impl<'a> Analyzer<'a> {
     }
 
     fn analyze_call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) -> Option<Iv> {
+        let is_asm = matches!(self.prog.resolved.get(&callee.id), Some(Resolve::Builtin(n)) if n == "asm")
+            || matches!(self.prog.resolved.get(&e.id), Some(Resolve::Builtin(n)) if n == "asm");
+        if is_asm {
+            if let Some(info) = self.prog.asm_calls.get(&e.id) {
+                for op in &info.operands {
+                    match op.kind {
+                        AsmOperandKind::In => {
+                            let _ = self.analyze_expr(&op.expr);
+                        }
+                        AsmOperandKind::Out | AsmOperandKind::InOut => {
+                            if let Some(name) = range_place_root(&op.expr) {
+                                if let Some(b) = self.lookup(&name) {
+                                    let full = type_iv(&b.ty)
+                                        .unwrap_or(Iv { lo: i128::MIN / 4, hi: i128::MAX / 4 });
+                                    self.set_var(&name, full);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         // Evaluate arguments first.
         let arg_ivs: Vec<Option<Iv>> = args.iter().map(|a| self.analyze_expr(a)).collect();
         let name = match &callee.kind {

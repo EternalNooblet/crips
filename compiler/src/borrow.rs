@@ -1178,6 +1178,49 @@ impl<'a> Bc<'a> {
     fn check_builtin(&mut self, e: &Expr, name: &str, args: &[Expr], ty: &Ty) -> Val {
         let mut result_roots = HashSet::new();
         match name {
+            "asm" => {
+                if let Some(info) = self.prog.asm_calls.get(&e.id).cloned() {
+                    for op in &info.operands {
+                        match op.kind {
+                            AsmOperandKind::In => {
+                                self.check_expr(&op.expr, &[], Mode::View);
+                            }
+                            AsmOperandKind::Out | AsmOperandKind::InOut => {
+                                if let Some((rid, rname)) = self.place_root(&op.expr) {
+                                    if let Some(name) = var_name_of(&op.expr) {
+                                        if let Some(vb) = self.lookup(&name).cloned() {
+                                            if !vb.mutable {
+                                                self.err(
+                                                    op.expr.span,
+                                                    "borrow",
+                                                    format!("`{}` is not mutable", name),
+                                                );
+                                            }
+                                            if vb.is_ref && !vb.edit_ref {
+                                                self.err(
+                                                    op.expr.span,
+                                                    "borrow",
+                                                    format!(
+                                                        "cannot write through read-only view `{}`",
+                                                        name
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    self.conflict_check(op.expr.span, rid, &rname, "edited", true);
+                                }
+                                self.check_expr(&op.expr, &[], Mode::View);
+                            }
+                        }
+                    }
+                } else {
+                    for a in args {
+                        self.check_expr(a, &[], Mode::View);
+                    }
+                }
+                Val { ty: ty.clone(), ..Default::default() }
+            }
             "push!" | "pop!" | "clear!" | "set-at!" => {
                 if let Some(a0) = args.first() {
                     if let Some((rid, rname)) = self.place_root(a0) {

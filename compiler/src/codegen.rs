@@ -3786,6 +3786,87 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         )
     }
 
+    fn asm_lvalue(&mut self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Var(name) => {
+                let vi = self.lookup_var(name)?;
+                let t = self.real(&vi.ty);
+                if self.is_ptr_like(&t) {
+                    Some(format!("(*({}))", vi.c_name))
+                } else {
+                    Some(vi.c_name)
+                }
+            }
+            ExprKind::Get { object, field } => {
+                let ot = self.real(&self.prog.expr_type(object.id));
+                let cfield = format!("f_{}", sanitize(field));
+                if self.is_ptr_like(&ot) {
+                    let oc = self.build_expr(object);
+                    Some(format!("({}->{})", oc, cfield))
+                } else if let Some(lv) = self.asm_lvalue(object) {
+                    Some(format!("({}.{})", lv, cfield))
+                } else {
+                    let oc = self.build_expr(object);
+                    Some(format!("(({}).{})", oc, cfield))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn build_asm(&mut self, call: &Expr) -> String {
+        let info = match self.prog.asm_calls.get(&call.id).cloned() {
+            Some(i) => i,
+            None => {
+                self.error("asm call is missing checked operand metadata");
+                return "0".into();
+            }
+        };
+        let mut outputs = Vec::new();
+        let mut inputs = Vec::new();
+        for op in &info.operands {
+            match op.kind {
+                AsmOperandKind::Out | AsmOperandKind::InOut => {
+                    let lv = match self.asm_lvalue(&op.expr) {
+                        Some(v) => v,
+                        None => {
+                            self.error("asm output operand is not an addressable place in native codegen");
+                            "0".into()
+                        }
+                    };
+                    outputs.push(format!("\"{}\"({})", c_escape(&op.constraint), lv));
+                }
+                AsmOperandKind::In => {
+                    let code = if asm_constraint_is_pure_memory(&op.constraint) {
+                        match self.asm_lvalue(&op.expr) {
+                            Some(lv) => lv,
+                            None => self.build_val(&op.expr),
+                        }
+                    } else {
+                        self.build_val(&op.expr)
+                    };
+                    inputs.push(format!("\"{}\"({})", c_escape(&op.constraint), code));
+                }
+            }
+        }
+        let mut asm_stmt = format!("__asm__ volatile(\"{}\"", c_escape(&info.template));
+        if !outputs.is_empty() || !inputs.is_empty() || !info.clobbers.is_empty() {
+            asm_stmt.push_str(&format!(" : {}", outputs.join(", ")));
+            asm_stmt.push_str(&format!(" : {}", inputs.join(", ")));
+        }
+        if !info.clobbers.is_empty() {
+            let clobbers = info
+                .clobbers
+                .iter()
+                .map(|c| format!("\"{}\"", c_escape(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            asm_stmt.push_str(&format!(" : {}", clobbers));
+        }
+        asm_stmt.push(')');
+        format!("({{ {}; (int64_t)0; }})", asm_stmt)
+    }
+
     fn build_builtin(&mut self, call: &Expr, name: &str, args: &[Expr]) -> String {
         let arg_ty = |cg: &mut Self, i: usize| -> Ty {
             let e = &args[i];
@@ -4431,15 +4512,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let a = self.build_expr(&args[0]);
                 format!("(({})({}))", ct, a)
             }
-            "asm" => {
-                let mut asm = String::new();
-                if let ExprKind::Text(t) = &args[0].kind {
-                    asm = t.clone();
-                } else {
-                    self.error("asm expects a literal text template");
-                }
-                format!("({{ __asm__ volatile(\"{}\"); (int64_t)0; }})", c_escape(&asm))
-            }
+            "asm" => self.build_asm(call),
             "popcount" | "clz" | "ctz" | "byte-swap" => {
                 let a = self.build_expr(&args[0]);
                 let expr = match name {
