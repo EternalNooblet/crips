@@ -267,6 +267,7 @@ pub struct Checker {
     break_types: Vec<Vec<Ty>>,
     in_generic_body: bool,
     pending_defaults: Vec<(u32, Ty)>,
+    pending_array_lens: Vec<(u32, Span)>,
 }
 
 fn is_builtin_name(name: &str) -> bool {
@@ -278,6 +279,7 @@ fn is_builtin_name(name: &str) -> bool {
             | "char-code" | "text-from-char" | "int->text" | "float->text" | "parse-int"
             | "parse-float" | "print" | "println" | "eprintln" | "read-file" | "write-file"
             | "args" | "len" | "empty?" | "list" | "at" | "set-at!" | "push!" | "pop!" | "clear!"
+            | "array" | "Array" | "array-new" | "array-filled" | "array-len" | "array-at" | "array-set-at!" | "array-is-empty?"
             | "box" | "clone" | "range" | "panic" | "assert" | "problem" | "with-context"
             | "debug" | "concat" | "slice" | "bytes-zero" | "bytes-filled" | "to-i64" | "to-u64" | "to-usize"
             | "to-u8" | "to-f64" | "to-f32" | "to-i32" | "to-u32" | "&" | "|" | "^" | "<<"
@@ -331,6 +333,15 @@ fn unsafe_builtin(name: &str) -> bool {
             | "unchecked-char" | "unchecked-bool"
             | "asm" | "popcount" | "clz" | "ctz" | "byte-swap" | "fence"
     )
+}
+
+fn array_type_len(te: &TypeExpr) -> Option<usize> {
+    if let TypeExpr::Named(s, args) = te {
+        if args.is_empty() && !s.starts_with('-') {
+            return s.parse::<usize>().ok();
+        }
+    }
+    None
 }
 
 fn canonical_container_name(n: &str) -> &'static str {
@@ -555,6 +566,7 @@ impl Checker {
             break_types: Vec::new(),
             in_generic_body: false,
             pending_defaults: Vec::new(),
+            pending_array_lens: Vec::new(),
         }
     }
 
@@ -687,6 +699,17 @@ impl Checker {
                     // keep default that still mentions other inference variables if any
                 }
                 self.unify(&cur, &d);
+            }
+        }
+        let pending_lens = std::mem::take(&mut self.pending_array_lens);
+        for (id, span) in pending_lens {
+            let ty = self.prog.expr_ty.get(&id).cloned().unwrap_or(Ty::Error);
+            let resolved = self.resolve(&ty);
+            if matches!(resolved, Ty::Named(_, _)) && array_len_of(&resolved).is_none() {
+                self.err(
+                    span,
+                    "cannot infer array length; annotate the binding with (Array T N) or use (array-filled N value)",
+                );
             }
         }
         self.prog.final_subs = self.subs.clone();
@@ -997,6 +1020,31 @@ impl Checker {
                         "U8x32" => return Ty::Named("Prelude.U8x32".into(), vec![]),
                         _ => {}
                     }
+                }
+                if n == "Array" {
+                    let span = Span::new(1, 1);
+                    if args.len() != 2 {
+                        self.err(span, format!("Array expects 2 type argument(s), got {}", args.len()));
+                        for a in args {
+                            let _ = self.resolve_type(a, tparams);
+                        }
+                        return Ty::Error;
+                    }
+                    let elem = self.resolve_type(&args[0], tparams);
+                    let len = match array_type_len(&args[1]) {
+                        Some(len) => len,
+                        None => {
+                            self.err(
+                                span,
+                                format!(
+                                    "Array length must be a non-negative integer literal, found {}",
+                                    args[1].name()
+                                ),
+                            );
+                            0
+                        }
+                    };
+                    return Ty::Named("Prelude.Array".into(), vec![elem, array_len_ty(len)]);
                 }
                 if let Some(arity) = builtin_container(n) {
                     let canon = format!("Prelude.{}", canonical_container_name(n));
@@ -2366,7 +2414,7 @@ impl Checker {
                         self.prog.call_substs.insert(e.id, m);
                         elem_ty = elem;
                     } else {
-                        self.err(iter.span, format!("for expects a range, list, or Iterator implementation, found {}", ty_display(&ir)));
+                        self.err(iter.span, format!("for expects a range, list, array, or Iterator implementation, found {}", ty_display(&ir)));
                     }
                 }
                 self.push_scope();
@@ -3544,7 +3592,7 @@ impl Checker {
                             let _ = a;
                         }
                         Ty::Error => {}
-                        other => self.err(args[0].span, format!("len expects a List or Text, found {}", ty_display(other))),
+                        other => self.err(args[0].span, format!("len expects a List, Array, Bytes or Text, found {}", ty_display(other))),
                     }
                 }
                 Ty::Int(IntWidth::I64)
@@ -3555,9 +3603,9 @@ impl Checker {
                     let inner = t.deref().clone();
                     match &inner {
                         Ty::Text | Ty::Bytes => {}
-                        Ty::Named(c, _) if c == "Prelude.List" => {}
+                        Ty::Named(c, _) if c == "Prelude.List" || c == "Prelude.Array" => {}
                         Ty::Error => {}
-                        other => self.err(args[0].span, format!("empty? expects a List or Text, found {}", ty_display(other))),
+                        other => self.err(args[0].span, format!("empty? expects a List, Array, Bytes or Text, found {}", ty_display(other))),
                     }
                 }
                 Ty::Bool
@@ -3579,6 +3627,114 @@ impl Checker {
                 }
                 Ty::Named("Prelude.List".into(), vec![self.resolve(&elem)])
             }
+            "array" | "Array" => {
+                let elem = self.fresh_var();
+                let elem = self.resolve(&elem);
+                for (i, t) in resolved.iter().enumerate() {
+                    if !self.coerce(&args[i], t.clone(), elem.clone()) {
+                        let er = self.resolve(&elem);
+                        if er.is_var() {
+                            self.unify(&elem, t.deref());
+                        } else {
+                            let tr = self.resolve(t);
+                            self.err(
+                                args[i].span,
+                                format!("array elements must have the same type: expected {}, found {}", ty_display(&er), ty_display(&tr)),
+                            );
+                        }
+                    }
+                }
+                Ty::Named("Prelude.Array".into(), vec![self.resolve(&elem), array_len_ty(args.len())])
+            }
+            "array-filled" | "array-new" => {
+                if name == "array-filled" {
+                    self.expect_arity(call, name, args, 2);
+                } else if args.is_empty() || args.len() > 2 {
+                    self.err(call.span, "array-new expects 1 or 2 argument(s)");
+                }
+                if args.is_empty() || args.len() > 2 {
+                    return Ty::Error;
+                }
+                let (len, val_idx) = if args.len() == 2 {
+                    let len = match &args[0].kind {
+                        ExprKind::Int(v, _) if *v >= 0 && *v <= usize::MAX as i128 => *v as usize,
+                        _ => {
+                            self.err(args[0].span, format!("{} length must be a non-negative integer literal", name));
+                            0
+                        }
+                    };
+                    (Some(len), 1)
+                } else {
+                    (None, 0)
+                };
+                let elem = resolved.get(val_idx).map(|t| t.deref().clone()).unwrap_or(Ty::Error);
+                let len_ty = match len {
+                    Some(n) => array_len_ty(n),
+                    None => {
+                        self.pending_array_lens.push((call.id, call.span));
+                        self.fresh_var()
+                    }
+                };
+                Ty::Named("Prelude.Array".into(), vec![elem, len_ty])
+            }
+            "array-len" | "array-is-empty?" => {
+                self.expect_arity(call, name, args, 1);
+                match resolved.first().and_then(|t| container_inner(t, "Array")) {
+                    Some(_) => {
+                        if name == "array-len" {
+                            Ty::i64()
+                        } else {
+                            Ty::Bool
+                        }
+                    }
+                    None => {
+                        if !matches!(resolved.first(), Some(Ty::Error)) {
+                            let found = resolved.first().map(ty_display).unwrap_or_else(|| "<none>".into());
+                            self.err(call.span, format!("{} expects an Array, found {}", name, found));
+                        }
+                        Ty::Error
+                    }
+                }
+            }
+            "array-at" => {
+                self.expect_arity(call, name, args, 2);
+                if args.len() != 2 {
+                    return Ty::Error;
+                }
+                self.expect_int(args, &resolved, 1, name);
+                match resolved.first().and_then(|t| container_inner(t, "Array")) {
+                    Some(elem) => elem,
+                    None => {
+                        if !matches!(resolved.first(), Some(Ty::Error)) {
+                            let found = resolved.first().map(ty_display).unwrap_or_else(|| "<none>".into());
+                            self.err(call.span, format!("array-at expects an Array, found {}", found));
+                        }
+                        Ty::Error
+                    }
+                }
+            }
+            "array-set-at!" => {
+                self.expect_arity(call, name, args, 3);
+                if args.len() != 3 {
+                    return Ty::Unit;
+                }
+                self.expect_mutable_place(&args[0], name);
+                self.expect_int(args, &resolved, 1, name);
+                match resolved.first().and_then(|t| container_inner(t, "Array")) {
+                    Some(elem) => {
+                        if !self.coerce(&args[2], resolved[2].clone(), elem.clone()) {
+                            self.err(args[2].span, "array-set-at! value does not match array element type");
+                        }
+                    }
+                    None => {
+                        if !matches!(resolved.first(), Some(Ty::Error)) {
+                            let found = resolved.first().map(ty_display).unwrap_or_else(|| "<none>".into());
+                            self.err(call.span, format!("array-set-at! expects an Array, found {}", found));
+                        }
+                    }
+                }
+                Ty::Unit
+            }
             "at" => {
                 self.expect_arity(call, name, args, 2);
                 if args.len() != 2 {
@@ -3592,7 +3748,7 @@ impl Checker {
                     Ty::Bytes => Ty::Int(IntWidth::U8),
                     Ty::Error => Ty::Error,
                     other => {
-                        self.err(args[0].span, format!("at expects a List, found {}", ty_display(&other)));
+                        self.err(args[0].span, format!("at expects a List, Array, Bytes or Text, found {}", ty_display(&other)));
                         Ty::Error
                     }
                 }
@@ -3606,11 +3762,14 @@ impl Checker {
                 self.expect_int(args, &resolved, 1, name);
                 let inner = resolved[0].deref().clone();
                 match inner {
-                    Ty::Named(c, a) if c == "Prelude.List" => {
-                        let _ = &a;
+                    Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Array" => {
                         let elem = a.first().cloned().unwrap_or(Ty::Error);
                         if !self.coerce(&args[2], resolved[2].clone(), elem.clone()) {
-                            self.err(args[2].span, "set-at! value does not match list element type");
+                            if c == "Prelude.Array" {
+                                self.err(args[2].span, "set-at! value does not match array element type");
+                            } else {
+                                self.err(args[2].span, "set-at! value does not match list element type");
+                            }
                         }
                     }
                     Ty::Bytes => {
@@ -3619,7 +3778,7 @@ impl Checker {
                         }
                     }
                     Ty::Error => {}
-                    other => self.err(args[0].span, format!("set-at! expects a List or Bytes, found {}", ty_display(&other))),
+                    other => self.err(args[0].span, format!("set-at! expects a List, Array or Bytes, found {}", ty_display(&other))),
                 }
                 Ty::Unit
             }
@@ -3986,10 +4145,14 @@ impl Checker {
                 self.expect_int(args, &resolved, 1, name);
                 if args.len() == 3 {
                     match resolved.first().map(|t| t.deref().clone()) {
-                        Some(Ty::Named(c, a)) if c == "Prelude.List" => {
+                        Some(Ty::Named(c, a)) if c == "Prelude.List" || c == "Prelude.Array" => {
                             let elem = a.first().cloned().unwrap_or(Ty::Error);
                             if !self.coerce(&args[2], resolved[2].clone(), elem) {
-                                self.err(args[2].span, "unchecked-set-at! value does not match list element type");
+                                if c == "Prelude.Array" {
+                                    self.err(args[2].span, "unchecked-set-at! value does not match array element type");
+                                } else {
+                                    self.err(args[2].span, "unchecked-set-at! value does not match list element type");
+                                }
                             }
                         }
                         Some(Ty::Bytes) => {
@@ -3998,7 +4161,7 @@ impl Checker {
                             }
                         }
                         Some(Ty::Error) | None => {}
-                        Some(other) => self.err(args[0].span, format!("unchecked-set-at! expects a List or Bytes, found {}", ty_display(&other))),
+                        Some(other) => self.err(args[0].span, format!("unchecked-set-at! expects a List, Array or Bytes, found {}", ty_display(&other))),
                     }
                 }
                 Ty::Unit

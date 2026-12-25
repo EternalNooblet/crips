@@ -1,0 +1,5 @@
+(set CfArraySetType
+  (cane main () -> ()
+    (var a (Array Int 3) (array-filled 3 0))
+    (set-at! a 0 "x")
+    ()))

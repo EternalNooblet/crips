@@ -1,0 +1,6 @@
+(set NativeArrayBoundsRead
+  (export main)
+
+  (cane main () -> ()
+    (let a (Array Int 3) (array-filled 3 0))
+    (println (format "~a" (at a 3)))))

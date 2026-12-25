@@ -1,0 +1,4 @@
+(set CfArrayInferLength
+  (cane main () -> ()
+    (let a (array-new 0))
+    ()))

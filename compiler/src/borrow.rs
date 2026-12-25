@@ -1221,7 +1221,7 @@ impl<'a> Bc<'a> {
                 }
                 Val { ty: ty.clone(), ..Default::default() }
             }
-            "push!" | "pop!" | "clear!" | "set-at!" => {
+            "push!" | "pop!" | "clear!" | "set-at!" | "array-set-at!" => {
                 if let Some(a0) = args.first() {
                     if let Some((rid, rname)) = self.place_root(a0) {
                         self.conflict_check(a0.span, rid, &rname, "edited", true);
@@ -1245,10 +1245,23 @@ impl<'a> Bc<'a> {
                 }
                 Val { ty: ty.clone(), ..Default::default() }
             }
-            "list" => {
+            "list" | "array" | "Array" => {
                 for a in args {
                     let aty = self.prog.resolve_ty(&self.prog.expr_type(a.id));
                     self.check_expr(a, &[], if ty_is_copy(self.prog, &aty) { Mode::View } else { Mode::Take });
+                }
+                Val { ty: ty.clone(), ..Default::default() }
+            }
+            "array-filled" | "array-new" => {
+                let val_idx = if args.len() == 2 { 1 } else { 0 };
+                for (i, a) in args.iter().enumerate() {
+                    let aty = self.prog.resolve_ty(&self.prog.expr_type(a.id));
+                    let mode = if i == val_idx && !ty_is_copy(self.prog, &aty) {
+                        Mode::Take
+                    } else {
+                        Mode::View
+                    };
+                    self.check_expr(a, &[], mode);
                 }
                 Val { ty: ty.clone(), ..Default::default() }
             }
@@ -1260,7 +1273,7 @@ impl<'a> Bc<'a> {
                 }
                 Val { ty: ty.clone(), ..Default::default() }
             }
-            "at" => {
+            "at" | "array-at" => {
                 if let Some(a0) = args.first() {
                     let v = self.check_expr(a0, &[], Mode::View);
                     if v.is_ref {

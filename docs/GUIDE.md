@@ -64,7 +64,7 @@ exported names directly.
 Integers (`42`, `-7`, `0xff`, suffixes `u8`/`u32`/`u64`/`i32`...), floats (`1.5`, `f32`), booleans,
 text (`"hi"`, escapes `\n`, `\"`, `\u{...}`), chars (`#\a`, `#\newline`), bytes (`#b"raw"`), unit `()`.
 Types: `Int` (i64), `Float` (f64), `Bool`, `Char`, `Text`, `Bytes`, `Unit`, `U8..U64`, `I8..I64`,
-`F32`, `F64`, `USize`, `(List T)`, `(Box T)`, `(Outcome T E)` (default `E = Problem`), `(Maybe T)`,
+`F32`, `F64`, `USize`, `(List T)`, `(Array T N)`, `(Box T)`, `(Outcome T E)` (default `E = Problem`), `(Maybe T)`,
 `(Range T)`, `(view T)`, `(edit T)`, `(take T)`, `(Cane (T) -> R)`, `(any Contract)`.
 SIMD types: 128-bit `F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` (aliases `Vec4f`/`Vec2d`/`Vec4i`) and 256-bit `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32`.
 
@@ -180,7 +180,7 @@ alpha-renamed, so a macro `let` cannot capture a user variable of the same name.
 - Replacement with `put!` evaluates the new value, releases the old value, then stores the new one.
 - `take` parameters transfer ownership to the callee; returning or moving a local disables the source binding's cleanup.
 - `Release` canes must have signature `((self (edit Self))) -> ()` and are infallible; `Copy` blueprints cannot contain non-Copy fields or implement `Release`.
-- Native lowering frees deterministic `List` backing arrays (recursively), `Bytes` buffers, and `Box` allocations; interpreter release calls mirror these observable cleanup orders. A runtime allocation registry tracks Text/temporary allocations and closure environments (with generated capture destructors) and reclaims them at runtime cleanup; captured owning values are cloned to avoid double drops.
+- Native lowering frees deterministic `List` and fixed-size `Array` backing storage and elements (recursively), `Bytes` buffers, and `Box` allocations; interpreter release calls mirror these observable cleanup orders. A runtime allocation registry tracks Text/temporary allocations and closure environments (with generated capture destructors) and reclaims them at runtime cleanup; captured owning values are cloned to avoid double drops.
 
 ### Tasks
 
@@ -256,6 +256,14 @@ implementing `Iterator` can be consumed with `for`:
   `weak-strong-count`, `weak-weak-count`; `cell-new`/`cell-get`/`cell-set!`;
   `refcell-new`/`refcell-get`/`refcell-set!` plus borrow/release canes; `arena-new`,
   `arena-push!`, `arena-get`, `arena-set!`, `arena-len`, `arena-clear!`.
+- Fixed-size generic `(Array T N)` where `N` is a compile-time non-negative integer literal:
+  creation with `(array v1 v2 ...)`/`(Array v1 v2 ...)`, `(array-filled N value)` (or
+  `(array-new N value)`) and `(array-new value)` when `N` is inferred from an annotated
+  `(Array T N)` context. Length is available through `len`, `array-len`, `empty?` and
+  `array-is-empty?`; indexing is `at`/`array-at` and mutable `set-at!`/`array-set-at!`
+  (bounds-checked with an `array index out of bounds` panic; `unchecked-at`/`unchecked-set-at!`
+  are the unsafe unchecked forms). Arrays iterate with `for`, support `clone` and `==`, and
+  release non-Copy elements (including `Release` canes) in element order when dropped.
 - Insertion-order bucketed hash `Map`/`HashMap`/`OrderedMap` (`map-new`/`Map`, `map-put!`, `map-get`,
   `map-get-or`, `map-contains?`, `map-remove!`, `map-len`, `map-clear!`, `map-key-at`,
   `map-value-at`), `Set`/`HashSet`/`OrderedSet` (`set-new`/`Set`, `set-insert!`, `set-contains?`,
@@ -321,10 +329,10 @@ Additional checks: `bash tests/run_native_tests.sh`, `bash selfhost/build.sh`,
 
 ## Current limitations
 
-- Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
+- Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, fixed-size `Array`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
 - Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink.
-- `Map`/`Set` are bucketed hash tables with structural hashing/equality matching `==` and deterministic insertion-order key/value/at indexing; `Array<T, N>` remains minimal. SIMD covers the listed 128-bit and 256-bit families.
+- `Map`/`Set` are bucketed hash tables with structural hashing/equality matching `==` and deterministic insertion-order key/value/at indexing. SIMD covers the listed 128-bit and 256-bit families.
 - Inline `asm` emits GCC/Clang extended asm with escaped templates, constraints, and clobbers. The interpreter emulates a small integer instruction subset (`nop`, `mov`, `add`, `sub`, `imul`, `xor`, `and`, `or`, shifts, `inc`, `dec`, `neg` with `%N` operands and `$imm`) for conformance tests; other templates execute natively only.
 - Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness).
 - Native backend emits C11 compiled by clang/LLVM. Self-hosting is complete: the crips-written compiler compiles crips and its own source to a fixed point.

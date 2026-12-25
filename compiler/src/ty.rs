@@ -141,6 +141,8 @@ pub enum Ty {
     Any(String, Vec<Ty>),
     Task(Box<Ty>),
     Range(Box<Ty>),
+    /// Compile-time length argument for fixed-size `(Array T N)`.
+    ArrayLen(usize),
 }
 
 impl Ty {
@@ -184,7 +186,8 @@ impl Ty {
             | Ty::View(_)
             | Ty::Edit(_)
             | Ty::Any(_, _)
-            | Ty::Range(_) => true,
+            | Ty::Range(_)
+            | Ty::ArrayLen(_) => true,
             Ty::Named(c, _) if c == "Prelude.RawPtr" || is_simd_canon(c) => true,
             _ => false,
         }
@@ -311,7 +314,35 @@ pub fn ty_display(ty: &Ty) -> String {
         }
         Ty::Task(t) => format!("(Task {})", ty_display(t)),
         Ty::Range(t) => format!("(Range {})", ty_display(t)),
+        Ty::ArrayLen(n) => n.to_string(),
     }
+}
+
+/// Compile-time length argument stored in `(Array T N)` type arguments.
+pub fn array_len_ty(n: usize) -> Ty {
+    Ty::ArrayLen(n)
+}
+
+/// Extract the fixed length from a resolved `(Array T N)` type.
+pub fn array_len_of(ty: &Ty) -> Option<usize> {
+    if let Ty::Named(c, args) = ty.deref() {
+        if c == "Prelude.Array" {
+            if let Some(Ty::ArrayLen(n)) = args.get(1) {
+                return Some(*n);
+            }
+        }
+    }
+    None
+}
+
+/// Extract the element type from a resolved `(Array T N)` type.
+pub fn array_elem_ty(ty: &Ty) -> Option<Ty> {
+    if let Ty::Named(c, args) = ty.deref() {
+        if c == "Prelude.Array" {
+            return args.first().cloned();
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug)]
@@ -500,10 +531,12 @@ pub fn is_transfer(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: 
         Ty::View(t) => is_share(t, blueprints, impls),
         Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Error | Ty::Var(_) | Ty::Gen(_) => false,
         Ty::Task(t) => is_transfer(t, blueprints, impls),
+        Ty::ArrayLen(_) => true,
         Ty::Named(canon, args) => {
             let short = canon.rsplit('.').next().unwrap_or(canon);
             match short {
                 "Rc" | "Weak" | "RefCell" | "Cell" | "RawPtr" => false,
+                "Array" => args.first().map(|a| is_transfer(a, blueprints, impls)).unwrap_or(false),
                 "Arc" => args.iter().all(|a| is_transfer(a, blueprints, impls) && is_share(a, blueprints, impls)),
                 "Mutex" | "RwLock" => args.iter().all(|a| is_transfer(a, blueprints, impls)),
                 "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => true,
@@ -543,13 +576,13 @@ pub fn is_share(ty: &Ty, blueprints: &HashMap<String, BlueprintInfo>, impls: &[I
         | Ty::Range(_) => true,
         Ty::View(t) => is_share(t, blueprints, impls),
         Ty::Edit(_) | Ty::Cane(_, _) | Ty::Any(_, _) | Ty::Error | Ty::Var(_) | Ty::Gen(_) => false,
-        Ty::Task(_) => false,
+        Ty::Task(_) | Ty::ArrayLen(_) => false,
         Ty::Named(canon, args) => {
             let short = canon.rsplit('.').next().unwrap_or(canon);
             match short {
                 "Arc" => args.iter().all(|a| is_transfer(a, blueprints, impls) && is_share(a, blueprints, impls)),
                 "F32x4" | "F64x2" | "I32x4" | "I64x2" | "U8x16" | "F32x8" | "F64x4" | "I32x8" | "I64x4" | "U8x32" => true,
-                "Rc" | "List" | "Box" | "Map" | "Set" | "Mutex" | "RwLock" | "Cell" | "RefCell" | "RawPtr" => false,
+                "Rc" | "List" | "Box" | "Map" | "Set" | "Array" | "Deque" | "Mutex" | "RwLock" | "Cell" | "RefCell" | "RawPtr" => false,
                 _ => {
                     if impls.iter().any(|i| i.contract == "Share" && i.ty == *ty) {
                         return true;

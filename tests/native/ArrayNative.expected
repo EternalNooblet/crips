@@ -1,0 +1,20 @@
+array=4:2:4:10
+mut=20:40:4
+new=3:7:12
+zero=0:true
+text=hi:yo
+nested=3:true:true
+fmt=[8 9]
+release 2
+before-drop
+release 1
+release 3
+after-drop
+filled=(Res 9)
+release 9
+release 9
+release 9
+after-filled
+release 7
+zero-res
+after-zero

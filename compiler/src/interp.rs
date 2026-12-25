@@ -37,6 +37,7 @@ pub enum Value {
     MapRef(Rc<RefCell<MapData>>),
     SetRef(Rc<RefCell<SetData>>),
     DequeRef(Rc<RefCell<VecDeque<Value>>>),
+    ArrayRef(Rc<RefCell<Vec<Value>>>),
     Simd(String, Vec<Value>),
     Void,
 }
@@ -553,6 +554,10 @@ pub fn display_value(v: &Value) -> String {
         Value::MapRef(_) => "<map>".into(),
         Value::SetRef(_) => "<set>".into(),
         Value::DequeRef(_) => "<deque>".into(),
+        Value::ArrayRef(items) => {
+            let xs = items.borrow();
+            format!("[{}]", xs.iter().map(display_value).collect::<Vec<_>>().join(" "))
+        }
         Value::Simd(_, _) => "<simd>".into(),
     }
 }
@@ -565,6 +570,7 @@ fn value_identity(v: &Value) -> Option<usize> {
         Value::Boxed(inner) => Some(Rc::as_ptr(inner) as usize),
         Value::MapRef(m) => Some(Rc::as_ptr(m) as usize),
         Value::SetRef(s) => Some(Rc::as_ptr(s) as usize),
+        Value::ArrayRef(items) => Some(Rc::as_ptr(items) as usize),
         _ => None,
     }
 }
@@ -586,6 +592,7 @@ fn deep_clone(v: &Value) -> Value {
         Value::Boxed(v) => Value::Boxed(Rc::new(RefCell::new(deep_clone(&v.borrow())))),
         Value::MapRef(m) => Value::MapRef(Rc::new(RefCell::new(m.borrow().clone_deep()))),
         Value::SetRef(s) => Value::SetRef(Rc::new(RefCell::new(s.borrow().clone_deep()))),
+        Value::ArrayRef(items) => Value::ArrayRef(Rc::new(RefCell::new(items.borrow().iter().map(deep_clone).collect()))),
         Value::Any { contract, value } => Value::Any { contract: contract.clone(), value: Box::new(deep_clone(value)) },
         other => other.clone(),
     }
@@ -734,6 +741,11 @@ pub fn val_eq(a: &Value, b: &Value) -> bool {
             let b = y.borrow();
             a.len() == b.len() && a.iter().zip(b.iter()).all(|(p, q)| val_eq(p, q))
         }
+        (Value::ArrayRef(x), Value::ArrayRef(y)) => {
+            let a = x.borrow();
+            let b = y.borrow();
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(p, q)| val_eq(p, q))
+        }
         (Value::Boxed(x), Value::Boxed(y)) => val_eq(&x.borrow(), &y.borrow()),
         (Value::Any { value: x, .. }, y) => val_eq(x, y),
         (x, Value::Any { value: y, .. }) => val_eq(x, y),
@@ -776,6 +788,7 @@ fn value_type_name(v: &Value) -> &'static str {
         Value::Bytes(_) => "Bytes",
         Value::List(_) => "List",
         Value::Boxed(_) => "Box",
+        Value::ArrayRef(_) => "Array",
         _ => "value",
     }
 }
@@ -848,7 +861,7 @@ impl<'a> Interp<'a> {
         }
         match &real {
             Ty::Bytes => false,
-            Ty::Named(canon, args) if canon == "Prelude.Box" || canon == "Prelude.List" => {
+            Ty::Named(canon, args) if canon == "Prelude.Box" || canon == "Prelude.List" || canon == "Prelude.Array" => {
                 args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
             }
             Ty::Named(canon, args) if canon == "Prelude.Map" => {
@@ -858,7 +871,6 @@ impl<'a> Interp<'a> {
             Ty::Named(canon, args) if canon == "Prelude.Set" => {
                 args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
             }
-            Ty::Named(canon, _) if canon == "Prelude.Array" => false,
             Ty::Named(canon, args) => {
                 if self.release_impl_exists(&real) {
                     return true;
@@ -1022,6 +1034,18 @@ impl<'a> Interp<'a> {
             }
             return Ok(());
         }
+        if canon == "Prelude.Array" {
+            if let Value::ArrayRef(items) = val {
+                let elem_ty = args.first().cloned().unwrap_or(Ty::Error);
+                if self.ty_needs_release(&elem_ty) {
+                    let vs = items.borrow().clone();
+                    for v in vs {
+                        self.release_value(&v, &elem_ty, None, seen)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         let bp = match self.prog.blueprints.get(&canon).cloned() {
             Some(b) => b,
             None => return Ok(()),
@@ -1096,6 +1120,7 @@ impl<'a> Interp<'a> {
             }
             Value::List(_) => Some(Ty::Named("Prelude.List".into(), vec![Ty::Unit])),
             Value::Boxed(_) => Some(Ty::Named("Prelude.Box".into(), vec![Ty::Unit])),
+            Value::ArrayRef(_) => Some(Ty::Named("Prelude.Array".into(), vec![Ty::Unit, array_len_ty(0)])),
             _ => None,
         }
     }
@@ -1946,6 +1971,7 @@ impl<'a> Interp<'a> {
                 Value::Choice { canon: c, .. } => c == canon,
                 Value::List(_) => canon == "Prelude.List",
                 Value::Boxed(_) => canon == "Prelude.Box",
+                Value::ArrayRef(_) => canon == "Prelude.Array",
                 _ => {
                     let short = canon.rsplit('.').next().unwrap_or(canon);
                     short == value_type_name(v)
@@ -2281,9 +2307,10 @@ impl<'a> Interp<'a> {
                 let items: Vec<Value> = match &it {
                     Value::Range(a, b) => (*a..*b).map(Value::Int).collect(),
                     Value::List(l) => l.borrow().clone(),
+                    Value::ArrayRef(a) => a.borrow().clone(),
                     _ => Vec::new(),
                 };
-                let is_builtin_iter = matches!(it, Value::Range(_, _) | Value::List(_));
+                let is_builtin_iter = matches!(it, Value::Range(_, _) | Value::List(_) | Value::ArrayRef(_));
                 if !is_builtin_iter {
                     if self.prog.call_impls.get(&e.id).is_none() {
                         return Err(Trap::Panic(format!("for over non-iterable {}", display_value(&it))));
@@ -2516,8 +2543,13 @@ impl<'a> Interp<'a> {
                 return self.eval_expr(&args[1], env);
             }
             match name.as_str() {
-                "list" => {
+                "list" | "array" | "Array" => {
                     for a in args {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "array-filled" | "array-new" => {
+                    if let Some(a) = args.last() {
                         self.mark_moved_expr(a, env);
                     }
                 }
@@ -2531,7 +2563,7 @@ impl<'a> Interp<'a> {
                         self.mark_moved_expr(a, env);
                     }
                 }
-                "set-at!" => {
+                "set-at!" | "array-set-at!" => {
                     if let Some(a) = args.get(2) {
                         self.mark_moved_expr(a, env);
                     }
@@ -2546,8 +2578,13 @@ impl<'a> Interp<'a> {
         }
         if let Some(Resolve::Builtin(name)) = &call_res {
             match name.as_str() {
-                "list" => {
+                "list" | "array" | "Array" => {
                     for a in args {
+                        self.mark_moved_expr(a, env);
+                    }
+                }
+                "array-filled" | "array-new" => {
+                    if let Some(a) = args.last() {
                         self.mark_moved_expr(a, env);
                     }
                 }
@@ -2561,7 +2598,7 @@ impl<'a> Interp<'a> {
                         self.mark_moved_expr(a, env);
                     }
                 }
-                "set-at!" => {
+                "set-at!" | "array-set-at!" => {
                     if let Some(a) = args.get(2) {
                         self.mark_moved_expr(a, env);
                     }
@@ -3245,6 +3282,13 @@ impl<'a> Interp<'a> {
                         }
                         Ok(deep_clone(&xs[idx as usize]))
                     }
+                    Value::ArrayRef(a) => {
+                        let xs = a.borrow();
+                        if idx < 0 || idx as usize >= xs.len() {
+                            return Ok(Value::Unit);
+                        }
+                        Ok(deep_clone(&xs[idx as usize]))
+                    }
                     Value::Bytes(b) => {
                         let bs = b.borrow();
                         if idx < 0 || idx as usize >= bs.len() { return Ok(Value::Int(0)); }
@@ -3262,6 +3306,21 @@ impl<'a> Interp<'a> {
                 match &vals[0] {
                     Value::List(l) => {
                         let mut xs = l.borrow_mut();
+                        if idx >= 0 && (idx as usize) < xs.len() {
+                            xs[idx as usize] = vals[2].clone();
+                        }
+                        Ok(Value::Unit)
+                    }
+                    Value::ArrayRef(a) => {
+                        let old = if idx >= 0 {
+                            a.borrow().get(idx as usize).cloned()
+                        } else {
+                            None
+                        };
+                        if let Some(o) = old {
+                            self.release_old_value(&o);
+                        }
+                        let mut xs = a.borrow_mut();
                         if idx >= 0 && (idx as usize) < xs.len() {
                             xs[idx as usize] = vals[2].clone();
                         }
@@ -3697,24 +3756,76 @@ impl<'a> Interp<'a> {
             }
             "len" => match vals.first() {
                 Some(Value::List(l)) => Ok(Value::Int(l.borrow().len() as i64)),
+                Some(Value::ArrayRef(a)) => Ok(Value::Int(a.borrow().len() as i64)),
                 Some(Value::Text(s)) => Ok(Value::Int(s.chars().count() as i64)),
                 Some(Value::Bytes(b)) => Ok(Value::Int(b.borrow().len() as i64)),
                 other => Err(Trap::Panic(format!("len on {}", other.map(display_value).unwrap_or_default()))),
             },
             "empty?" => match vals.first() {
                 Some(Value::List(l)) => Ok(Value::Bool(l.borrow().is_empty())),
+                Some(Value::ArrayRef(a)) => Ok(Value::Bool(a.borrow().is_empty())),
                 Some(Value::Text(s)) => Ok(Value::Bool(s.is_empty())),
                 Some(Value::Bytes(b)) => Ok(Value::Bool(b.borrow().is_empty())),
-                _ => Err(Trap::Panic("empty? expects a List or Text".into())),
+                _ => Err(Trap::Panic("empty? expects a List, Array, Bytes or Text".into())),
             },
             "list" => Ok(Value::List(Rc::new(RefCell::new(vals)))),
-            "at" => {
-                let idx = self.as_int(&vals[1], "at")?;
+            "array" | "Array" => Ok(Value::ArrayRef(Rc::new(RefCell::new(vals)))),
+            "array-filled" | "array-new" => {
+                let (n, fill_idx) = if vals.len() == 2 {
+                    let n = self.as_int(&vals[0], name)?;
+                    if n < 0 {
+                        return Err(Trap::Panic(format!("{} length must be non-negative", name)));
+                    }
+                    (n as usize, 1usize)
+                } else {
+                    let ty = self.prog.resolve_ty(&self.prog.expr_type(call_id));
+                    let n = array_len_of(&ty).ok_or_else(|| Trap::Panic("cannot resolve array length".into()))?;
+                    (n, 0usize)
+                };
+                let fill = vals.get(fill_idx).cloned().unwrap_or(Value::Unit);
+                let borrowed = args
+                    .get(fill_idx)
+                    .map(|a| matches!(self.prog.resolve_ty(&self.prog.expr_type(a.id)), Ty::View(_) | Ty::Edit(_)))
+                    .unwrap_or(false);
+                if n == 0 {
+                    if !borrowed {
+                        self.release_old_value(&fill);
+                    }
+                    return Ok(Value::ArrayRef(Rc::new(RefCell::new(Vec::new()))));
+                }
+                let first = if borrowed { deep_clone(&fill) } else { fill };
+                let mut xs = Vec::with_capacity(n);
+                xs.push(first);
+                for _ in 1..n {
+                    let next = deep_clone(&xs[0]);
+                    xs.push(next);
+                }
+                Ok(Value::ArrayRef(Rc::new(RefCell::new(xs))))
+            }
+            "array-len" | "array-is-empty?" => match vals.first() {
+                Some(Value::ArrayRef(a)) => {
+                    if name == "array-len" {
+                        Ok(Value::Int(a.borrow().len() as i64))
+                    } else {
+                        Ok(Value::Bool(a.borrow().is_empty()))
+                    }
+                }
+                other => Err(Trap::Panic(format!("{} expects an Array, got {}", name, other.map(display_value).unwrap_or_default()))),
+            },
+            "at" | "array-at" => {
+                let idx = self.as_int(&vals[1], name)?;
                 match &vals[0] {
                     Value::List(l) => {
                         let xs = l.borrow();
                         if idx < 0 || idx as usize >= xs.len() {
                             return Err(Trap::Panic(format!("list index {} out of bounds (len {})", idx, xs.len())));
+                        }
+                        Ok(deep_clone(&xs[idx as usize]))
+                    }
+                    Value::ArrayRef(a) => {
+                        let xs = a.borrow();
+                        if idx < 0 || idx as usize >= xs.len() {
+                            return Err(Trap::Panic(format!("array index out of bounds: index {} (len {})", idx, xs.len())));
                         }
                         Ok(deep_clone(&xs[idx as usize]))
                     }
@@ -3735,8 +3846,8 @@ impl<'a> Interp<'a> {
                     other => Err(Trap::Panic(format!("at on {}", display_value(other)))),
                 }
             }
-            "set-at!" => {
-                let idx = self.as_int(&vals[1], "set-at!")?;
+            "set-at!" | "array-set-at!" => {
+                let idx = self.as_int(&vals[1], name)?;
                 match &vals[0] {
                     Value::List(l) => {
                         let mut xs = l.borrow_mut();
@@ -3744,6 +3855,18 @@ impl<'a> Interp<'a> {
                             return Err(Trap::Panic("set-at! index out of bounds".into()));
                         }
                         xs[idx as usize] = vals[2].clone();
+                        Ok(Value::Unit)
+                    }
+                    Value::ArrayRef(a) => {
+                        let old = {
+                            let xs = a.borrow();
+                            if idx < 0 || idx as usize >= xs.len() {
+                                return Err(Trap::Panic(format!("array index out of bounds: index {} (len {})", idx, xs.len())));
+                            }
+                            xs[idx as usize].clone()
+                        };
+                        self.release_old_value(&old);
+                        a.borrow_mut()[idx as usize] = vals[2].clone();
                         Ok(Value::Unit)
                     }
                     Value::Bytes(b) => {

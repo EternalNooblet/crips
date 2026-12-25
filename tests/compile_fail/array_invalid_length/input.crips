@@ -1,0 +1,4 @@
+(set CfArrayLength
+  (cane main () -> ()
+    (let a (Array Int -1) (array 1))
+    ()))

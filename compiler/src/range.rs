@@ -737,7 +737,7 @@ impl<'a> Analyzer<'a> {
                 match target.deref() {
                     Ty::Bytes => Some(Iv { lo: 0, hi: 255 }),
                     Ty::Text => Some(Iv { lo: 0, hi: 0x10FFFF }),
-                    Ty::Named(c, a) if c == "Prelude.List" => {
+                    Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Array" => {
                         type_iv(&a.first().cloned().unwrap_or(Ty::Error))
                     }
                     _ => type_iv(&ty),

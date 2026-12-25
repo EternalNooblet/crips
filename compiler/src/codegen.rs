@@ -64,6 +64,7 @@ struct BuiltinTypeInst {
     kind: String,
     elem: Ty,
     elem2: Ty,
+    array_len: usize,
     c_name: String,
 }
 
@@ -238,6 +239,7 @@ impl<'a> Codegen<'a> {
             Ty::Any(c, _) => format!("any_{}", sanitize(c)),
             Ty::Task(t) => format!("task_{}", self.mangle(t)),
             Ty::Range(t) => format!("range_{}", self.mangle(t)),
+            Ty::ArrayLen(n) => format!("len{}", n),
             Ty::Cane(ps, r) => {
                 let mut s = String::from("cane");
                 for (m, t) in ps.clone() {
@@ -270,7 +272,7 @@ impl<'a> Codegen<'a> {
 
     fn ctype(&mut self, ty: &Ty) -> String {
         match ty {
-            Ty::Unit | Ty::Never | Ty::Error | Ty::Var(_) | Ty::Gen(_) => "int64_t".into(),
+            Ty::Unit | Ty::Never | Ty::Error | Ty::Var(_) | Ty::Gen(_) | Ty::ArrayLen(_) => "int64_t".into(),
             Ty::Bool => "bool".into(),
             Ty::Char => "uint32_t".into(),
             Ty::Int(w) => w.c_name().to_string(),
@@ -296,8 +298,12 @@ impl<'a> Codegen<'a> {
                     format!("{}*", inner)
                 } else if canon == "Prelude.Array" {
                     let elem = args.first().cloned().unwrap_or(Ty::Error);
-                    let inner = self.ctype(&elem);
-                    format!("{}*", inner)
+                    let len = match args.get(1) {
+                        Some(Ty::ArrayLen(n)) => *n,
+                        _ => 0,
+                    };
+                    let base = self.ensure_builtin_array_type(&elem, len);
+                    format!("{}*", base)
                 } else if canon == "Prelude.RawPtr" {
                     "uintptr_t".into()
                 } else if let Some((short, _, _)) = simd_info(&Ty::Named(canon.clone(), args.clone())) {
@@ -415,6 +421,7 @@ impl<'a> Codegen<'a> {
                 kind: kind.to_string(),
                 elem: elem.clone(),
                 elem2: elem2.clone(),
+                array_len: 0,
                 c_name: c_name.clone(),
             },
         );
@@ -423,6 +430,29 @@ impl<'a> Codegen<'a> {
         if !matches!(elem2, Ty::Error) {
             let _ = self.ctype(elem2);
         }
+        c_name
+    }
+
+    fn ensure_builtin_array_type(&mut self, elem: &Ty, len: usize) -> String {
+        let m = self.mangle(elem);
+        let key = format!("Array_{}_{}", m, len);
+        if let Some(inst) = self.builtin_types.get(&key) {
+            return inst.c_name.clone();
+        }
+        let c_name = format!("crips_Array_{}_{}", sanitize(&m), len);
+        self.builtin_types.insert(
+            key.clone(),
+            BuiltinTypeInst {
+                key: key.clone(),
+                kind: "Array".to_string(),
+                elem: elem.clone(),
+                elem2: Ty::Error,
+                array_len: len,
+                c_name: c_name.clone(),
+            },
+        );
+        self.builtin_order.push(key);
+        let _ = self.ctype(elem);
         c_name
     }
 
@@ -615,13 +645,10 @@ impl<'a> Codegen<'a> {
                     || canon == "Prelude.Arena"
                     || canon == "Prelude.Map"
                     || canon == "Prelude.Set"
-                    || canon == "Prelude.Deque" =>
+                    || canon == "Prelude.Deque"
+                    || canon == "Prelude.Array" =>
             {
                 true
-            }
-            Ty::Named(canon, args) if canon == "Prelude.Array" => {
-                let _ = args;
-                false
             }
             Ty::Named(canon, args) => {
                 if self.release_impl_for(&real).is_some() {
@@ -661,12 +688,11 @@ impl<'a> Codegen<'a> {
         }
         match &real {
             Ty::Text => true,
-            Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Box" => {
+            Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Box" || c == "Prelude.Array" => {
                 a.first().map(|t| self.ty_has_text_rec(t, seen)).unwrap_or(false)
             }
             Ty::Named(c, _)
                 if c == "Prelude.RawPtr"
-                    || c == "Prelude.Array"
                     || c == "Prelude.Rc"
                     || c == "Prelude.Arc"
                     || c == "Prelude.Weak"
@@ -757,6 +783,17 @@ impl<'a> Codegen<'a> {
                     return String::new();
                 }
                 format!("if (v) *v = {}(*v{}); ", h, call_args)
+            }
+            Ty::Named(c, args) if c == "Prelude.Array" => {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_walk_helper(&elem, escape);
+                if h.is_empty() {
+                    return String::new();
+                }
+                format!(
+                    "if (v) for (size_t __wi = 0; __wi < v->len; __wi++) v->data[__wi] = {}(v->data[__wi]{}); ",
+                    h, call_args
+                )
             }
             Ty::Named(c, args) => {
                 let bp = match self.prog.blueprints.get(c).cloned() {
@@ -954,6 +991,23 @@ impl<'a> Codegen<'a> {
                 if !h.is_empty() {
                     body.push_str(&format!(
                         "for (size_t __di = 0; __di < __p->len; __di++) {{ size_t __dq = (__p->head + __di) % (__p->cap ? __p->cap : 1); {}(&__p->data[__dq]); }} ",
+                        h
+                    ));
+                }
+                body.push_str("crips_xfree(__p->data); crips_xfree(__p); } ");
+            } else if canon == "Prelude.Array" {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let len = match args.get(1) {
+                    Some(Ty::ArrayLen(n)) => *n,
+                    _ => 0,
+                };
+                let base = self.ensure_builtin_array_type(&elem, len);
+                let h = self.ensure_drop_helper(&self.real(&elem));
+                let bp = format!("{}*", base);
+                body.push_str(&format!("if (v && *v) {{ {} __p = *v; *v = NULL; ", bp));
+                if !h.is_empty() {
+                    body.push_str(&format!(
+                        "for (size_t __ai = 0; __ai < __p->len; __ai++) {{ {}(&__p->data[__ai]); }} ",
                         h
                     ));
                 }
@@ -1183,6 +1237,15 @@ impl<'a> Codegen<'a> {
                             cty, cty, e, e, h
                         )
                     }
+                    Ty::Named(canon, args) if canon == "Prelude.Array" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->data = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) r->data[i] = {}(v->data[i]); return r;",
+                            cty, cty, e, e, h
+                        )
+                    }
                     Ty::Named(_, _) => {
                         self.build_named_helper("clone", ty, cty)
                     }
@@ -1204,6 +1267,11 @@ impl<'a> Codegen<'a> {
                         let lname = self.list_name(&elem);
                         format!("if (a.len != b.len) return false; for (size_t i = 0; i < a.len; i++) if (!{}(a.data[i], b.data[i])) return false; return true;", h)
                             .replace("crips_List_", &format!("{}", lname)).replace(&format!("{} ", lname), "")
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Array" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("eq", &elem);
+                        format!("if (a == b) return true; if (!a || !b) return false; if (a->len != b->len) return false; for (size_t i = 0; i < a->len; i++) if (!{}(a->data[i], b->data[i])) return false; return true;", h)
                     }
                     Ty::Named(canon, args) if canon == "Prelude.Box" => {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
@@ -1247,6 +1315,11 @@ impl<'a> Codegen<'a> {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
                         let h = self.ensure_helper("disp", &elem);
                         format!("crips_str out = crips_str_lit(\"[\", 1); for (size_t i = 0; i < v.len; i++) {{ if (i) crips_str_append(&out, crips_str_lit(\" \", 1)); crips_str_append(&out, {}(v.data[i])); }} crips_str_append(&out, crips_str_lit(\"]\", 1)); return out;", h)
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Array" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("disp", &elem);
+                        format!("crips_str out = crips_str_lit(\"[\", 1); if (v) for (size_t i = 0; i < v->len; i++) {{ if (i) crips_str_append(&out, crips_str_lit(\" \", 1)); crips_str_append(&out, {}(v->data[i])); }} crips_str_append(&out, crips_str_lit(\"]\", 1)); return out;", h)
                     }
                     Ty::Named(_, _) => self.build_named_helper("disp", ty, cty),
                     _ => "return crips_str_lit(\"?\", 1);".to_string(),
@@ -3501,17 +3574,17 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         let iplain = self.real(&self.prog.expr_type(iter.id));
         let inner_ty = match &iplain {
             Ty::Range(t) => (**t).clone(),
-            Ty::Named(c, a) if c == "Prelude.List" => a.first().cloned().unwrap_or(Ty::Error),
+            Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Array" => a.first().cloned().unwrap_or(Ty::Error),
             Ty::Range(_) => Ty::i64(),
             other => other.deref().clone(),
         };
         let inner_ty = match &self.real(&inner_ty) {
             Ty::Range(t) => (**t).clone(),
-            Ty::Named(c, a) if c == "Prelude.List" => a.first().cloned().unwrap_or(Ty::Error),
+            Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Array" => a.first().cloned().unwrap_or(Ty::Error),
             t => t.clone(),
         };
         let elem = match &self.real(&inner_ty) {
-            Ty::Named(c, a) if c == "Prelude.List" => a.first().cloned().unwrap_or(Ty::Error),
+            Ty::Named(c, a) if c == "Prelude.List" || c == "Prelude.Array" => a.first().cloned().unwrap_or(Ty::Error),
             t => t.clone(),
         };
         let is_range = matches!(self.real(&iplain), Ty::Range(_));
@@ -3568,10 +3641,39 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 }
             }
         }
+        // Array iteration
+        let iplain_arr = self.real(iplain.deref());
+        if let Ty::Named(c, _) = &iplain_arr {
+            if c == "Prelude.Array" {
+                let act = self.ctype(&iplain_arr);
+                let atmp = self.fresh("arr");
+                let ivar = self.fresh("i");
+                let etmp = self.fresh("el");
+                let ecty = self.ctype(&elem);
+                self.loops.push(LoopCtx { result_var: None, result_ty: Ty::Unit });
+                self.scopes.push(HashMap::new());
+                let mut binds = String::new();
+                let cond = self.pattern_cond(pattern, &etmp, &elem, &mut binds);
+                let b = self.emit_seq_expr(body);
+                self.scopes.pop();
+                self.loops.pop();
+                let elem_needs_drop = self.ty_needs_drop(&elem);
+                let elem_expr = if elem_needs_drop {
+                    let h = self.ensure_helper("clone", &elem);
+                    format!("{}({}->data[{}])", h, atmp, ivar)
+                } else {
+                    format!("{}->data[{}]", atmp, ivar)
+                };
+                return format!(
+                    "({{ {} {} = ({} )({}); for (size_t {} = 0; {} < ({} ? {}->len : 0); {}++) {{ {} {} = {}; {} if (!({})) crips_panic(\"for pattern did not match\"); (void)({}); }} 0; }})",
+                    act, atmp, act, ival, ivar, ivar, atmp, atmp, ivar, ecty, etmp, elem_expr, binds, cond, b
+                );
+            }
+        }
         // List iteration
         let ltmp = self.fresh("list");
         let lsc = match &self.real(&iplain) {
-            Ty::Named(c, _) if c == "Prelude.List" => self.list_name(&elem),
+            Ty::Named(c, _) if c == "Prelude.List" || c == "Prelude.Array" => self.list_name(&elem),
             _ => self.list_name(&elem),
         };
         let lcty = lsc;
@@ -4020,6 +4122,16 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     Ty::Text => format!("crips_utf8_count({})", val),
                     Ty::Bytes => format!("((int64_t)({}).len)", val),
                     Ty::Named(c, _) if c == "Prelude.List" => format!("((int64_t)({}).len)", val),
+                    Ty::Named(c, args2) if c == "Prelude.Array" => {
+                        let elem = args2.first().cloned().unwrap_or(Ty::Error);
+                        let len = match args2.get(1) {
+                            Some(Ty::ArrayLen(n)) => *n,
+                            _ => 0,
+                        };
+                        let base = self.ensure_builtin_array_type(&elem, len);
+                        let bp = format!("{}*", base);
+                        format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, val)
+                    }
                     _ => "0".into(),
                 }
             }
@@ -4032,6 +4144,16 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     Ty::Text => format!("(({}).len == 0)", val),
                     Ty::Bytes => format!("(({}).len == 0)", val),
                     Ty::Named(c, _) if c == "Prelude.List" => format!("(({}).len == 0)", val),
+                    Ty::Named(c, args2) if c == "Prelude.Array" => {
+                        let elem = args2.first().cloned().unwrap_or(Ty::Error);
+                        let len = match args2.get(1) {
+                            Some(Ty::ArrayLen(n)) => *n,
+                            _ => 0,
+                        };
+                        let base = self.ensure_builtin_array_type(&elem, len);
+                        let bp = format!("{}*", base);
+                        format!("({{ {} __p = ({})({}); !__p || __p->len == 0; }})", bp, bp, val)
+                    }
                     _ => "false".into(),
                 }
             }
@@ -4065,7 +4187,102 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 body.push_str("__l;");
                 format!("({{ {}{} }})", pre, body)
             }
-            "at" => {
+            "array" | "Array" => {
+                let t = self.real(&self.prog.expr_type(call.id));
+                let elem = array_elem_ty(&t).unwrap_or(Ty::Error);
+                let len = array_len_of(&t).unwrap_or(args.len());
+                let base = self.ensure_builtin_array_type(&elem, len);
+                let bp = format!("{}*", base);
+                let ect = self.ctype(&elem);
+                let mut pre = String::new();
+                if !self.type_is_copy(&elem) {
+                    for a in args {
+                        let at = self.real(&self.prog.expr_type(a.id));
+                        if !matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                            pre.push_str(&self.moved_mark_stmt(a));
+                        }
+                    }
+                }
+                let mut body = format!(
+                    "{} __a = ({} )crips_xmalloc(sizeof(*__a)); __a->len = {}; __a->data = ({}*)crips_xmalloc((__a->len ? __a->len : 1) * sizeof({})); ",
+                    bp, bp, len, ect, ect
+                );
+                for (i, a) in args.iter().enumerate() {
+                    let mut c = self.build_val(a);
+                    let at = self.real(&self.prog.expr_type(a.id));
+                    if !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
+                        let h = self.ensure_helper("clone", &elem);
+                        c = format!("{}({})", h, c);
+                    }
+                    c = self.stored_value(a, &elem, c);
+                    body.push_str(&format!("__a->data[{}] = {}; ", i, c));
+                }
+                body.push_str("__a;");
+                format!("({{ {}{} }})", pre, body)
+            }
+            "array-filled" | "array-new" => {
+                let t = self.real(&self.prog.expr_type(call.id));
+                let elem = array_elem_ty(&t).unwrap_or(Ty::Error);
+                let len = array_len_of(&t).unwrap_or(0);
+                let fill_idx = if args.len() == 2 { 1 } else { 0 };
+                let base = self.ensure_builtin_array_type(&elem, len);
+                let bp = format!("{}*", base);
+                let ect = self.ctype(&elem);
+                let fill_arg = &args[fill_idx];
+                let fill_ty = self.real(&self.prog.expr_type(fill_arg.id));
+                let borrowed = matches!(fill_ty, Ty::View(_) | Ty::Edit(_));
+                let pre = if !self.type_is_copy(&elem) && !borrowed {
+                    self.moved_mark_stmt(fill_arg)
+                } else {
+                    String::new()
+                };
+                let fill_val = self.build_val(fill_arg);
+                let fill_code = self.stored_value(fill_arg, &elem, fill_val);
+                let drop_elem = self.ensure_drop_helper(&self.real(&elem));
+                let init = format!(
+                    "{} __a = ({} )crips_xmalloc(sizeof(*__a)); __a->len = {}; __a->data = ({}*)crips_xmalloc((__a->len ? __a->len : 1) * sizeof({})); ",
+                    bp, bp, len, ect, ect
+                );
+                if len == 0 {
+                    let eval = if borrowed {
+                        format!("(void)({}); ", fill_code)
+                    } else if !drop_elem.is_empty() {
+                        format!("{} __fill = {}; {}(&__fill); ", ect, fill_code, drop_elem)
+                    } else {
+                        format!("(void)({}); ", fill_code)
+                    };
+                    format!("({{ {}{} {} __a; }})", pre, eval, init)
+                } else {
+                    let mut body = format!("{}{} __fill = {}; __a->data[0] = __fill; ", init, ect, fill_code);
+                    if self.type_is_copy(&elem) {
+                        body.push_str("for (size_t __i = 1; __i < __a->len; __i++) __a->data[__i] = __a->data[0]; ");
+                    } else {
+                        let clone = self.ensure_helper("clone", &elem);
+                        body.push_str(&format!(
+                            "for (size_t __i = 1; __i < __a->len; __i++) __a->data[__i] = {}(__a->data[0]); ",
+                            clone
+                        ));
+                    }
+                    body.push_str("__a;");
+                    format!("({{ {}{} }})", pre, body)
+                }
+            }
+            "array-len" | "array-is-empty?" => {
+                let t = arg_ty(self, 0);
+                let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
+                let elem = array_elem_ty(&inner).unwrap_or(Ty::Error);
+                let len = array_len_of(&inner).unwrap_or(0);
+                let base = self.ensure_builtin_array_type(&elem, len);
+                let bp = format!("{}*", base);
+                let a = self.build_expr(&args[0]);
+                let val = self.load(&a, &t);
+                if name == "array-len" {
+                    format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, val)
+                } else {
+                    format!("({{ {} __p = ({})({}); !__p || __p->len == 0; }})", bp, bp, val)
+                }
+            }
+            "at" | "array-at" => {
                 let t = arg_ty(self, 0);
                 let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
                 let a = self.build_expr(&args[0]);
@@ -4081,16 +4298,32 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         let _ = lname;
                         read
                     }
+                    Ty::Named(c, a2) if c == "Prelude.Array" => {
+                        let elem = a2.first().cloned().unwrap_or(Ty::Error);
+                        let len = match a2.get(1) {
+                            Some(Ty::ArrayLen(n)) => *n,
+                            _ => 0,
+                        };
+                        let base = self.ensure_builtin_array_type(&elem, len);
+                        let bp = format!("{}*", base);
+                        let raw = format!(
+                            "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"array index out of bounds\"); __p->data[__i]; }})",
+                            bp, bp, val, idx
+                        );
+                        self.maybe_clone_value(&elem, raw)
+                    }
                     Ty::Bytes => format!("crips_bytes_at({}, {})", val, idx),
                     Ty::Text => format!("crips_text_at({}, {})", val, idx),
                     _ => "0".into(),
                 }
             }
-            "set-at!" => {
+            "set-at!" | "array-set-at!" => {
                 let t = arg_ty(self, 0);
                 let inner = match &t { Ty::View(i) | Ty::Edit(i) => (**i).clone(), x => x.clone() };
                 let (elem, moved) = match &inner {
-                    Ty::Named(c, a2) if c == "Prelude.List" => (a2.first().cloned().unwrap_or(Ty::Error), true),
+                    Ty::Named(c, a2) if c == "Prelude.List" || c == "Prelude.Array" => {
+                        (a2.first().cloned().unwrap_or(Ty::Error), true)
+                    }
                     _ => (Ty::Error, false),
                 };
                 let at2 = self.real(&self.prog.expr_type(args[2].id));
@@ -4119,6 +4352,23 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                             },
                         };
                         format!("({{ {}(crips_set_{}({}, {}, {}), 0); }})", pre, lname, ptr, idx, v)
+                    }
+                    Ty::Named(c, a2) if c == "Prelude.Array" => {
+                        let elem = a2.first().cloned().unwrap_or(Ty::Error);
+                        let len = match a2.get(1) {
+                            Some(Ty::ArrayLen(n)) => *n,
+                            _ => 0,
+                        };
+                        let base = self.ensure_builtin_array_type(&elem, len);
+                        let bp = format!("{}*", base);
+                        let drop = self.ensure_drop_helper(&self.real(&elem));
+                        let drop_old = if drop.is_empty() { String::new() } else { format!("{}(&__p->data[__i]); ", drop) };
+                        let raw0 = self.build_expr(&args[0]);
+                        let mv = self.load(&raw0, &t);
+                        format!(
+                            "({{ {}{} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"array index out of bounds\"); {}__p->data[__i] = {}; 0; }})",
+                            pre, bp, bp, mv, idx, drop_old, v
+                        )
                     }
                     Ty::Bytes => {
                         let t0 = self.real(&self.prog.expr_type(args[0].id));
@@ -4465,6 +4715,20 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         let raw = format!("({{ {} __ul = {}; __ul.data[(size_t)(int64_t)({})]; }})", lname, val, idx);
                         self.maybe_clone_value(&elem, raw)
                     }
+                    Ty::Named(c, a2) if c == "Prelude.Array" => {
+                        let elem = a2.first().cloned().unwrap_or(Ty::Error);
+                        let len = match a2.get(1) {
+                            Some(Ty::ArrayLen(n)) => *n,
+                            _ => 0,
+                        };
+                        let base = self.ensure_builtin_array_type(&elem, len);
+                        let bp = format!("{}*", base);
+                        let raw = format!(
+                            "({{ {} __p = ({})({}); __p->data[(size_t)(int64_t)({})]; }})",
+                            bp, bp, val, idx
+                        );
+                        self.maybe_clone_value(&elem, raw)
+                    }
                     Ty::Bytes => {
                         format!("({{ crips_bytes __ub = {}; (int64_t)__ub.p[(size_t)(int64_t)({})]; }})", val, idx)
                     }
@@ -4494,6 +4758,25 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         };
                         let v = self.build_val(&args[2]);
                         format!("({{ {}* __ul = {}; __ul->data[(size_t)(int64_t)({})] = {}; (int64_t)0; }})", lname, ptr, idx, v)
+                    }
+                    Ty::Named(c, a2) if c == "Prelude.Array" => {
+                        let elem = a2.first().cloned().unwrap_or(Ty::Error);
+                        let len = match a2.get(1) {
+                            Some(Ty::ArrayLen(n)) => *n,
+                            _ => 0,
+                        };
+                        let base = self.ensure_builtin_array_type(&elem, len);
+                        let bp = format!("{}*", base);
+                        let drop = self.ensure_drop_helper(&self.real(&elem));
+                        let drop_old = if drop.is_empty() { String::new() } else { format!("{}(&__p->data[__i]); ", drop) };
+                        let raw0 = self.build_expr(&args[0]);
+                        let mv = self.load(&raw0, &t);
+                        let raw_v = self.build_val(&args[2]);
+                        let v = self.stored_value(&args[2], &elem, raw_v);
+                        format!(
+                            "({{ {} __p = ({})({}); size_t __i = (size_t)(int64_t)({}); {}__p->data[__i] = {}; (int64_t)0; }})",
+                            bp, bp, mv, idx, drop_old, v
+                        )
                     }
                     Ty::Bytes => {
                         let b0 = self.build_expr(&args[0]);
@@ -5433,7 +5716,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
     fn emit_ty_deps(&mut self, ty: &Ty, done: &mut HashSet<String>, out: &mut String) {
         match ty {
             Ty::Named(canon, args) => {
-                if canon == "Prelude.List" || canon == "Prelude.Box" {
+                if canon == "Prelude.List" || canon == "Prelude.Box" || canon == "Prelude.Array" {
                     return;
                 }
                 let key = self.type_key(canon, args);
@@ -5600,6 +5883,10 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     "struct {} {{ {}* data; size_t len; size_t cap; size_t head; }};\n",
                     inst.c_name, ect
                 ),
+                "Array" => format!(
+                    "struct {} {{ {}* data; size_t len; }};\n",
+                    inst.c_name, ect
+                ),
                 _ => String::new(),
             };
             c.push_str(&def);
@@ -5751,7 +6038,8 @@ fn place_var_name(e: &Expr) -> Option<String> {
 fn collect_program_types(prog: &ProgramInfo) -> Vec<Ty> {
     fn is_concrete(ty: &Ty) -> bool {
         match ty {
-            Ty::Var(_) | Ty::Gen(_) | Ty::Error | Ty::Never => false,
+            Ty::Var(_) | Ty::Gen(_) | Ty::Error | Ty::Never | Ty::ArrayLen(_) => false,
+            Ty::Named(c, args) if c == "Prelude.Array" => args.first().map(is_concrete).unwrap_or(false),
             Ty::Named(_, args) | Ty::Any(_, args) => args.iter().all(is_concrete),
             Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => is_concrete(t),
             Ty::Cane(ps, r) => ps.iter().all(|(_, t)| is_concrete(t)) && is_concrete(r),
@@ -5843,7 +6131,8 @@ fn collect_program_types(prog: &ProgramInfo) -> Vec<Ty> {
 
 fn is_concrete_ty(ty: &Ty) -> bool {
     match ty {
-        Ty::Var(_) | Ty::Gen(_) | Ty::Error | Ty::Never => false,
+        Ty::Var(_) | Ty::Gen(_) | Ty::Error | Ty::Never | Ty::ArrayLen(_) => false,
+        Ty::Named(c, args) if c == "Prelude.Array" => args.first().map(is_concrete_ty).unwrap_or(false),
         Ty::Named(_, args) | Ty::Any(_, args) => args.iter().all(is_concrete_ty),
         Ty::View(t) | Ty::Edit(t) | Ty::Task(t) | Ty::Range(t) => is_concrete_ty(t),
         Ty::Cane(ps, r) => ps.iter().all(|(_, t)| is_concrete_ty(t)) && is_concrete_ty(r),
