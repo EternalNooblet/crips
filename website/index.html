@@ -239,7 +239,7 @@
               </div>
               <div class="metric-graph-row">
                 <span class="metric-graph-name">blood</span>
-                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--muted" style="width: 100%"></span></span>
+                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--blood" style="width: 100%"></span></span>
               </div>
               <span class="metric-graph-caption">relative time · lower is better</span>
             </div>
@@ -249,15 +249,13 @@
             <div class="metric-label">Smaller binaries than Blood</div>
             <p class="metric-desc">Stripped native executables from 6.9 to 9.5 KB — 35.80× smaller than Rust.</p>
             <div class="metric-graph metric-graph--size" aria-hidden="true">
-              <div class="metric-bars">
-                <div class="metric-bars-plot">
-                  <span class="metric-bar metric-bar--crips" style="height: 9.3%"></span>
-                  <span class="metric-bar metric-bar--blood" style="height: 100%"></span>
-                </div>
-                <div class="metric-bars-labels">
-                  <span class="metric-graph-name">crips</span>
-                  <span class="metric-graph-name">blood</span>
-                </div>
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">crips</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 9.3%"></span></span>
+              </div>
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">blood</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--blood" style="width: 100%"></span></span>
               </div>
               <span class="metric-graph-caption">relative binary size · lower is better</span>
             </div>
@@ -273,21 +271,25 @@
               </div>
               <div class="metric-graph-row">
                 <span class="metric-graph-name">blood</span>
-                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--muted" style="width: 100%"></span></span>
+                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--blood" style="width: 100%"></span></span>
               </div>
               <span class="metric-graph-caption">relative time · lower is better</span>
             </div>
           </div>
           <div class="metric">
-            <div class="metric-value">0</div>
-            <div class="metric-label">GC pauses</div>
-            <p class="metric-desc">Deterministic ownership and cleanup. No stop-the-world collector, ever.</p>
-            <div class="metric-graph metric-graph--time" aria-hidden="true">
+            <div class="metric-value">61<span class="metric-unit">×</span></div>
+            <div class="metric-label">Smaller compiler + library than Blood</div>
+            <p class="metric-desc">crips ships a 4.0 MB compiler and library; Blood needs a 52 MB compiler plus a 192 MB std-store.</p>
+            <div class="metric-graph metric-graph--size" aria-hidden="true">
               <div class="metric-graph-row">
                 <span class="metric-graph-name">crips</span>
-                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 100%"></span></span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 1.6%"></span></span>
               </div>
-              <span class="metric-graph-caption">0 pauses · uninterrupted execution</span>
+              <div class="metric-graph-row">
+                <span class="metric-graph-name">blood</span>
+                <span class="metric-graph-track"><span class="metric-graph-fill metric-graph-fill--blood" style="width: 100%"></span></span>
+              </div>
+              <span class="metric-graph-caption">relative footprint · lower is better</span>
             </div>
           </div>
         </div>
@@ -325,7 +327,7 @@
                   </div>
                   <div class="bench-row">
                     <div class="bench-label"><span class="bench-name">blood</span><span class="bench-val">0.73×</span></div>
-                    <div class="bench-track"><span class="bench-fill" style="width: 73.3%"></span></div>
+                    <div class="bench-track"><span class="bench-fill bench-fill--blood" style="width: 73.3%"></span></div>
                   </div>
                 </div>
                 <div class="panel-foot"><span class="panel-badge">1.364× vs Blood</span><span>1.258× vs Rust · matching checksums</span></div>

@@ -48,6 +48,7 @@
   --green: #86d9c8;
   --light-purple: #c4b5fd;
   --amber: #f3c58b;
+  --red-muted: #b8656a;
 
   --font-display: "Space Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-body: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -1006,55 +1007,12 @@ button {
   background: var(--blue);
 }
 
-.metric-graph-fill--muted {
-  background: #46546b;
+.metric-graph-fill--blood {
+  background: var(--red-muted);
 }
 
 .metric-graph-caption {
   color: var(--muted-2);
-}
-
-.metric-bars {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-left: 4px;
-}
-
-.metric-bars-plot {
-  display: grid;
-  grid-template-columns: 36px 36px;
-  column-gap: 12px;
-  align-items: end;
-  width: max-content;
-  height: 42px;
-  border-bottom: 1px solid var(--border-strong);
-}
-
-.metric-bar {
-  display: block;
-  width: 14px;
-  min-height: 4px;
-  margin-inline: auto;
-}
-
-.metric-bar--crips {
-  background: var(--blue);
-}
-
-.metric-bar--blood {
-  background: #46546b;
-}
-
-.metric-bars-labels {
-  display: grid;
-  grid-template-columns: 36px 36px;
-  column-gap: 12px;
-  width: max-content;
-}
-
-.metric-bars-labels .metric-graph-name {
-  text-align: center;
 }
 
 /* ─── Sections ──────────────────────────────────────────────────────── */
@@ -1288,6 +1246,10 @@ button {
 
 .bench-row--top .bench-fill {
   background: var(--blue);
+}
+
+.bench-fill--blood {
+  background: var(--red-muted);
 }
 
 /* Snippet */
