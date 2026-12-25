@@ -965,6 +965,82 @@ button {
   line-height: 1.55;
 }
 
+.metric-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.metric-figure {
+  width: 58px;
+  height: 51px;
+  flex: none;
+  overflow: visible;
+}
+
+.metric-figure--clock {
+  width: 56px;
+  height: 49px;
+}
+
+.clock-face {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+
+.clock-tick {
+  fill: none;
+  stroke: var(--muted-2);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.clock-ring {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 1.8;
+}
+
+.clock-arc {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.clock-hand {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.clock-hand--baseline {
+  stroke: var(--muted-2);
+  stroke-width: 1.4;
+}
+
+.clock-pin {
+  fill: var(--blue);
+}
+
+.size-baseline {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.size-bar--crips {
+  fill: var(--blue);
+}
+
+.size-bar--baseline {
+  fill: #46546b;
+}
+
 .metrics-note {
   margin-top: 18px;
   max-width: 900px;
@@ -1777,6 +1853,30 @@ button {
 
   .quickstart-grid {
     gap: 44px;
+  }
+}
+
+@media (min-width: 881px) and (max-width: 1080px) {
+  .metric-head {
+    gap: 4px;
+  }
+
+  .metric-value {
+    font-size: 34px;
+  }
+
+  .metric-unit {
+    font-size: 19px;
+  }
+
+  .metric-figure {
+    width: 38px;
+    height: 33px;
+  }
+
+  .metric-figure--clock {
+    width: 37px;
+    height: 32px;
   }
 }
 
