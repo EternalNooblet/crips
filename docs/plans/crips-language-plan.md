@@ -148,7 +148,8 @@ retired:
   (which seed features/libraries/CLI/tests must pass before retiring
   `compiler-rust/`).
 
-**2. Language, checker, and coherence.**
+**2. Language, checker, and coherence.** Execution plan:
+`docs/plans/crips-item2-language-checker-coherence-plan.md`.
 - Language-level cooperative task cancellation tokens and propagation at
   `await` (currently library `Async` cancel/timeout and
   `Concurrency.CancellationToken` only).
