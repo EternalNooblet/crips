@@ -26,18 +26,11 @@ directory, `$CRIPS_HOME/lib`, the current project's `lib/`, and the repo `lib/`.
 |---|---|
 | `crips check <file.crips>` | Parse, expand macros, type/contract check, ownership check |
 | `crips test <file.crips>` | Run `(test "name" body...)` forms in the interpreter |
-| `crips run [--interp] [--sanitize[=SPEC]] <file.crips> [args...]` | Run `main` natively or in the interpreter |
-| `crips build <file.crips> [-o output] [--sanitize[=SPEC]]` | Build a native executable |
+| `crips run [--interp] <file.crips> [args...]` | Run `main` natively or in the interpreter |
+| `crips build <file.crips> [-o output]` | Build a native executable |
 | `crips bench <file> [--runs N]` | Native benchmark runner (median/mean/min ms) |
 | `crips profile <file> [--runs N]` | Native timing + binary size/section profile |
 | `crips version` | Print compiler version |
-
-Sanitizer builds can be requested with `--sanitize` (ASan+UBSan),
-`--sanitize=thread` (TSan), `--sanitize=undefined` (UBSan), or
-`--sanitize=none`, or by setting `CRIPS_SANITIZE` (`1`/`asan`/`address,undefined`,
-`ubsan`/`undefined`, `thread`/`tsan`, `none`/`0`). Sanitizer flags go through
-the normal `clang -flto -fuse-ld=lld -pthread` link path; invalid or incompatible
-combinations (for example address+thread) are CLI errors.
 
 ## Quick start
 
@@ -77,7 +70,10 @@ Integers (`42`, `-7`, `0xff`, suffixes `u8`/`u32`/`u64`/`i32`...), floats (`1.5`
 text (`"hi"`, escapes `\n`, `\"`, `\u{...}`), chars (`#\a`, `#\newline`), bytes (`#b"raw"`), unit `()`.
 Types: `Int` (i64), `Float` (f64), `Bool`, `Char`, `Text`, `Bytes`, `Unit`, `U8..U64`, `I8..I64`,
 `F32`, `F64`, `USize`, `(List T)`, `(Box T)`, `(Outcome T E)` (default `E = Problem`), `(Maybe T)`,
-`(Range T)`, `(view T)`, `(edit T)`, `(take T)`, `(Cane (T) -> R)`, `(any Contract)`.
+`(Range T)`, `(view T)`, `(edit T)`, `(take T)`, `(Cane (T) -> R)`, `(any Contract)`,
+compiler-native collections (`(Map K V)`, `(Set T)`, `(Deque T)`), fixed-length `(Array T N)`,
+and SIMD families (`F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` and 256-bit
+`F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32`).
 
 ### Blueprints and patterns
 
@@ -137,7 +133,10 @@ contract default methods when omitted.
 (continue)
 ```
 
-`break`/`continue` only work inside loops. `for` accepts ranges and lists and may destructure.
+`break`/`continue` only work inside loops. `for` accepts ranges, lists, arrays, and `Iterator`
+implementations, and may destructure. Loop move analysis solves a repeated-iteration move-state
+fixed point: moving a non-`Copy` binding in a loop without `put!` reinitialization on every path is
+rejected, while reinitialization on every path and `Copy` values are accepted.
 
 ### Outcome and `?`
 
@@ -199,10 +198,11 @@ are not renamed by all sequence paths (`docs/SPEC.md` §10.2).
 ### Ownership, `Copy`, and deterministic `Release`
 
 - Owned bindings are released in reverse declaration order at scope/function exit; record and chosen-case fields release in declaration order.
-- Replacement with `put!` evaluates the new value, releases the old value, then stores the new one.
+- Replacement with `put!` evaluates the new value, releases the old value (only if still alive), then stores the new one and re-arms its drop guard; this also supports reinitializing a moved binding.
 - `take` parameters transfer ownership to the callee; returning or moving a local disables the source binding's cleanup.
+- Loops use repeated-iteration move-state fixed-point checking over condition/body/break/continue paths; a non-`Copy` move in a loop requires `put!` reinitialization on every path (Copy values remain usable).
 - `Release` canes must have signature `((self (edit Self))) -> ()` and are infallible; `Copy` blueprints cannot contain non-Copy fields or implement `Release`.
-- Native lowering frees deterministic `List` backing arrays (recursively), `Bytes` buffers, and `Box` allocations; interpreter release calls mirror these observable cleanup orders. A runtime allocation registry tracks Text/temporary allocations and closure environments (with generated capture destructors) and reclaims them at runtime cleanup; captured owning values are cloned to avoid double drops.
+- Native lowering frees deterministic `List` backing arrays (recursively), `Array` elements, `Bytes` buffers, and `Box` allocations; interpreter release calls mirror these observable cleanup orders. A runtime allocation registry tracks Text/temporary allocations and closure environments (with generated capture destructors) and reclaims them at runtime cleanup; captured owning values are cloned to avoid double drops.
 
 ### Tasks
 
@@ -220,10 +220,12 @@ share one runtime task core. The interpreter executes eagerly.
 
 Language-level task cancellation propagation is not implemented: cancellation
 is available through `Concurrency`'s `CancellationToken` and `Async` job
-`job-cancel`/timeout APIs, observed explicitly by callers. Async file/DNS/TCP/
-UDP helper cancellation/deadline returns to the caller without waiting for the
-underlying helper blocking call to finish; see `docs/SPEC.md` §12.4 and
-`docs/HANDOFF.md`.
+`job-cancel`/timeout APIs, observed explicitly by callers. Async file/TCP/UDP
+helpers use nonblocking I/O and cooperative cancellation/deadline polls so they
+unwind and release slots; DNS `getaddrinfo` runs in an owned refcounted resolver
+pool where abandoned requests are discarded on completion. Cancellation/deadline
+returns promptly without blocking scheduler workers; see `docs/SPEC.md` §12.4
+and `docs/HANDOFF.md`.
 
 ### Unsafe
 
@@ -240,9 +242,10 @@ exposes raw pointers `(RawPtr T)` / `(Ptr T)`, pointer operations (`ptr-null`, `
 `ptr-to-int`, `ptr-add`, `ptr-sub`, `ptr-offset`, `ptr-diff`, `ptr-eq?`, `ptr-read`,
 `ptr-write!`, `ptr-copy!`, `ptr-addr`, `ptr-cast`), manual memory (`alloc`, `realloc`,
 `dealloc`), unchecked arithmetic/casts/indexing (`unchecked-add/sub/mul/div/rem/neg`,
-`unchecked-at`, `unchecked-set-at!`, `unchecked-u8`/`i8`/... casts), structured `asm` templates
-with `(out ...)`/`(in ...)`/`(in-out ...)`/`(clobber ...)` operands (checker-validated; interpreter
-models a scalar subset), and target intrinsics (`popcount`, `clz`, `ctz`, `byte-swap`, `fence`).
+`unchecked-at`, `unchecked-set-at!`, `unchecked-u8`/`i8`/... casts), inline `asm` with
+validated operand constraints/clobbers (`(asm "movq %1, %0" (out "=r" dst) (in "r" src))`,
+`in-out`, `clobber`; interpreter emulates a supported integer subset), and target intrinsics
+(`popcount`, `clz`, `ctz`, `byte-swap`, `fence`).
 
 ### Iterator contract
 
@@ -259,37 +262,31 @@ implementing `Iterator` can be consumed with `for`:
 
 ### Smart pointers, collections, SIMD and concurrency additions
 
-- Compiler-native generic `Rc<T>`, `Arc<T>`, `Weak<T>`, `Cell<T>`, `RefCell<T>`, `Arena<T>`, and fixed-size `Array<T,N>`:
-  `rc-new`, `arc-new`, `Rc`/`Arc`, `rc-clone`, `arc-clone`, `rc-get`, `arc-get`, `rc-strong-count`,
+- Compiler-native generic `Rc<T>`, `Arc<T>`, `Weak<T>`, `Cell<T>`, `RefCell<T>`, `Arena<T>`:
+  `rc-new`, `arc-new`, `rc-clone`, `arc-clone`, `rc-get`, `arc-get`, `rc-strong-count`,
   `arc-strong-count`, `rc-downgrade`, `arc-downgrade`, `rc-upgrade`, `arc-upgrade`,
   `weak-strong-count`, `weak-weak-count`; `cell-new`/`cell-get`/`cell-set!`;
   `refcell-new`/`refcell-get`/`refcell-set!` plus borrow/release canes; `arena-new`,
-  `arena-push!`, `arena-get`, `arena-set!`, `arena-len`, `arena-clear!`. `clone` of a
-  `Cell`/`RefCell`/`Arena` makes an independent copy (matching native), while cloning
-  `Rc`/`Arc`/`Weak` increments the shared/weak count. Fixed-size arrays use
-  `(array ...)`, `array-new`, `array-filled`, `at`/`array-at`, `set-at!`/`array-set-at!`,
-  `len`/`array-len`, iteration, and `array-is-empty?`.
-- Bucketed insertion-order `Map`/`HashMap`/`OrderedMap` (`map-new`/`Map`, `map-put!`, `map-get`,
+  `arena-push!`, `arena-get`, `arena-set!`, `arena-len`, `arena-clear!`.
+- Bucketed hash `Map`/`HashMap`/`OrderedMap` preserving insertion order (`map-new`/`Map`, `map-put!`, `map-get`,
   `map-get-or`, `map-contains?`, `map-remove!`, `map-len`, `map-clear!`, `map-key-at`,
   `map-value-at`), `Set`/`HashSet`/`OrderedSet` (`set-new`/`Set`, `set-insert!`, `set-contains?`,
   `set-remove!`, `set-len`, `set-clear!`, `set-at`) and `Deque` (`deque-new`/`Deque`,
   `deque-push-front!`, `deque-push-back!`, `deque-pop-front`, `deque-pop-back`,
   `deque-peek-front`, `deque-peek-back`, `deque-len`, `deque-clear!`, `deque-at`,
-  `deque-is-empty?`). Structural keys are hashed/compared; insertion order is preserved
-  across update/removal/clear and aliases share the same bucketed semantics.
+  `deque-is-empty?`).
+- Fixed-length `Array<T, N>` (`(array ...)`, `array-filled`, `array-new`, `array-at`/
+  `array-set-at!`, `array-len`/`array-is-empty?`, `at`/`set-at!`/`len`/`empty?`, `clone`,
+  equality, `for` iteration, element cleanup; bounds-checked).
 - `lib/Concurrency.crips` adds `CondVar` (`cond-new`, `cond-wait`, `cond-wait-timeout`,
   `cond-notify`, `cond-notify-all`), `Barrier` (`barrier-new`, `barrier-wait`), and explicit
   atomic orderings (`AtomicOrdering` cases `Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`;
   `atomic-load-ordered`, `atomic-store-ordered!`, `atomic-add-ordered!`, `atomic-cas-ordered!`,
   `atomic-exchange-ordered!`, `atomic-fence`).
-- SIMD types `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` plus 256-bit
-  `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32` with constructors, `splat-*`,
-  `simd-add/sub/mul/div/neg/sqrt/abs/min/max/fma`, `simd-lane`, `simd-set-lane`,
+- SIMD types `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` (128-bit) and
+  `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32` (256-bit) with constructors,
+  `splat-*`, `simd-add/sub/mul/div/neg/sqrt/abs/min/max/fma`, `simd-lane`, `simd-set-lane`,
   `simd-reduce-add`, `simd-dot`.
-- Inline `asm` supports structured `(out "=r" place)`, `(in "r" value)`,
-  `(in-out "+r" place)`, and `(clobber "cc")` clauses with checker validation; the
-  interpreter models a subset of scalar instructions and rejects unsupported forms as
-  native-only.
 - `lib/Strings.crips` provides text join/split/replace/pad/chars helpers and `StringBuilder`;
   `lib/Parallel.crips` provides task-parallel list reductions/maps; `lib/Allocator.crips` adds
   allocator-aware `BumpList`.
@@ -327,7 +324,7 @@ implementing `Iterator` can be consumed with `for`:
 ## Native backend vs interpreter
 
 - `crips test` uses the interpreter. `crips run <file>` uses native compilation (generate C, compile with `clang`, execute); add `--interp` to use the interpreter.
-- Native supports core canes, records/choices, exhaustive matching, generics, static and dynamic contract dispatch, closures, macros, loops, lists/bytes/text, deterministic `Release`/container cleanup, `unsafe`, and structured `spawn`/`await` tasks with auto-join.
+- Native supports core canes, records/choices, exhaustive matching, generics, static and dynamic contract dispatch, closures, macros, loops, lists/arrays/bytes/text, bucketed ordered `Map`/`Set`, 128/256-bit SIMD, structured `asm` operands, deterministic `Release`/container cleanup, `unsafe`, and structured `spawn`/`await` tasks with auto-join.
 - Native builtins include `text-split`, `parse-int`, `parse-float`, `read-file`, `write-file`.
 - Dynamic dispatch through `(any Contract)` boxes concrete values; edit-through-`any` writes back to the originating mutable place; handles returned from functions or captured by closures clear the writeback origin to stay safe.
 - `crips test`/`--interp` runs tasks eagerly; native uses stackful coroutines on a work-stealing pool and joins all spawned tasks when their scope exits.
@@ -336,47 +333,43 @@ implementing `Iterator` can be consumed with `for`:
   `extern` canes are native-only (the interpreter emulates a runtime
   whitelist); aggregate pointer reads/writes are unsupported in the interpreter;
   mutable closure captures, `static` initialization identity, float division by
-  zero, and integer overflow/`INT_MIN / -1` handling differ or have gaps. Native
-  fixtures default to ASan+UBSan instrumentation (`CRIPS_SANITIZE=none` opts
-  out), and `CRIPS_SANITIZE=thread` runs a TSan mode; ASan warns about
-  `makecontext/swapcontext` and TSan lacks coroutine fiber annotations, so
-  concurrency results remain empirical.
+  zero, and integer overflow/`INT_MIN / -1` handling differ or have gaps;
+  default native tests are not ASan-instrumented.
 
 ## Tests
 
 From the repository root run `./tests/run_tests.sh`. It runs all conformance sets via `crips test`,
 then all compile-fail cases via `crips check`, prints pass/fail counts, and exits non-zero on failure.
-Current verified counts: `47` conformance files, `163` tests, `41` compile-fail
-cases (`204 passed, 0 failed`). See `docs/CONFORMANCE.md` for coverage details
+Current verified counts: `47` conformance files, `170` tests, `42` compile-fail
+cases (`212 passed, 0 failed`). See `docs/CONFORMANCE.md` for coverage details
 and `docs/PARITY.md` for the full matrix and parity-gap audit.
 
-Additional checks: `bash tests/run_native_tests.sh` (`30 passed, 0 failed` for 24
-native fixtures plus 3 `native_fail` files checked in native/interpreter modes;
-6 extra output-checked reruns; ASan+UBSan by default),
-`CRIPS_SANITIZE=thread bash tests/run_native_tests.sh` (same suite under TSan),
-`bash selfhost/build.sh` (fixed point), `bash selfhost/tests/run.sh` (`23`
-valid, `48` rejected), and `node benchmarks/measure_crips.mjs --runs 7`.
-Sanitizer evidence, caveats, and open defects are in `docs/SAFETY.md`.
+Additional checks: `bash tests/run_native_tests.sh` (`30` passed checks: `24`
+native fixture files plus `3` `native_fail` files run in native/interpreter
+modes, with worker/IO/DNS reruns the script checks but does not count in the
+passed total; not ASan-instrumented by default), `bash selfhost/build.sh` (fixed
+point), `bash selfhost/tests/run.sh` (`23` valid, `48` rejected), and
+`node benchmarks/measure_crips.mjs --runs 7`. Manual ASan+UBSan procedure and
+results are in `docs/SAFETY.md`.
 
 ## Current limitations
 
 - Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
 - **Open safety/checker gaps (see `docs/SAFETY.md` §6 and `docs/PARITY.md`):**
-  the seed borrow checker does not run a repeated-iteration loop-move fixed
-  point, so a `take` move in a loop without reinitialization passes `crips
-  check` and can use-after-free/double-drop natively; closure-returned views and
-  aggregate-stored views are only partially checked (native lowering may fail
-  at clang for check-accepted patterns); mutable closure captures differ
-  between seed backends; interpreter binary integer overflow is unchecked and
-  native `/` lacks an `INT_MIN / -1` trap; `const`/`static` native accessors
-  re-evaluate per use while the interpreter memoizes; custom `Error-From` is
-  not implemented.
+  closure-returned views and aggregate-stored views are only partially checked
+  (native lowering may fail at clang for check-accepted patterns); mutable
+  closure captures differ between seed backends; interpreter binary integer
+  overflow is unchecked and native `/` lacks an `INT_MIN / -1` trap;
+  `const`/`static` native accessors re-evaluate per use while the interpreter
+  memoizes; custom `Error-From` is not implemented. Loop-carried moves are now
+  analyzed to a repeated-iteration fixed point (no-reinit loop moves are
+  rejected; reinit/Copy loops are accepted with compile-fail and native
+  regression coverage).
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
-- Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool; file/TCP/UDP use nonblocking cancellation/deadline-aware slices and DNS uses an owned refcounted resolver pool; released async slot tables shrink. Language-level task cancellation propagation is not implemented (library tokens/Async cancel/timeouts only); the interpreter runs tasks eagerly and rejects async UDP/DNS/TCP as native-only.
-- `Map`/`Set` are bucketed hash tables with structural hash/equality and deterministic insertion-order traversal; `HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` are aliases of the same semantics. Fixed-size `Array<T,N>` is implemented (`N` is a literal length); SIMD covers the listed 128-bit and 256-bit families; structured `asm` operands/clobbers are validated (interpreter models a scalar subset and rejects other forms as native-only). `matmul` remains ~2% behind Rust in the committed benchmark report (documented caveat).
-- Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness); hygiene is binder hygiene, not full definition-site resolution. They are covered by interpreter conformance, selfhost `macros_demo`, and the automated native fixture `tests/native/Macros.crips`.
+- Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink. File/TCP/UDP helpers use nonblocking/poll cooperative unwinding on cancellation/deadline and liberate slots; DNS lookups use an owned refcounted resolver pool that discards abandoned results. Language-level task cancellation propagation is not implemented (library tokens/Async cancel/timeouts only); the interpreter runs tasks eagerly and rejects async UDP/DNS/TCP as native-only.
+- `Map`/`Set` are bucketed hash tables preserving insertion order (`HashMap`/`HashSet` aliases share the ordered semantics); `Array<T, N>` is a working fixed-length array with bounds-checked indexing/cleanup; SIMD covers the listed 128-bit and 256-bit families; inline `asm` supports validated `in`/`out`/`in-out`/`clobber` operands with an interpreter-emulated instruction subset. Exotic target-specific SIMD intrinsics, unsupported assembly instruction forms, language-level cancellation propagation, and the `matmul` benchmark caveat (~2% behind Rust in the committed report) remain open.
+- Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness); hygiene is binder hygiene, not full definition-site resolution.
 - Native backend emits C11 compiled by clang/LLVM. Self-hosting fixed point is verified for the documented selfhost subset (`selfhost/README.md`); it does not cover the full seed surface/stdlib/dynamic `any`/unsafe gating/async/concurrency/SIMD.
-- `tests/run_native_tests.sh` now runs ASan+UBSan instrumentation by default
-  (`CRIPS_SANITIZE=thread` for TSan, `CRIPS_SANITIZE=none` to opt out); sanitizer
-  evidence and the open loop-move/arithmetic probes are documented in
-  `docs/SAFETY.md`.
+- `tests/run_native_tests.sh` sets `ASAN_OPTIONS` but does not pass sanitizer flags
+  to clang; manual ASan+UBSan runs (including `LoopMovesNative`) are documented
+  in `docs/SAFETY.md`.

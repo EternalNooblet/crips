@@ -1,0 +1,134 @@
+(set ConformanceLoopMoves
+  (blueprint Token
+    (id Int))
+
+  (blueprint Point
+    (x Int)
+    (y Int))
+
+  (implement Copy Point)
+
+  (cane consume ((t (take Token))) -> Int
+    (get t id))
+
+  (cane consume-bool ((t (take Token))) -> Bool
+    (>= (get t id) 0))
+
+  (cane consume-point ((p (take Point))) -> Int
+    (+ (get p x) (get p y)))
+
+  (cane match-diverging-move ((b Bool)) -> Int
+    (var t (Token 1))
+    (match b
+      (true (do (consume t) (return 7)))
+      (false (put! t (Token 2))))
+    (get t id))
+
+  (test "loop reinitialization after move is accepted"
+    (var t (Token 1))
+    (var i 0)
+    (while (< i 4)
+      (let id (consume t))
+      (put! t (Token (+ id 1)))
+      (put! i (+ i 1)))
+    (assert (== (get t id) 5)))
+
+  (test "loop reinitialization before take is accepted"
+    (var t (Token 0))
+    (var i 0)
+    (while (< i 4)
+      (put! t (Token i))
+      (assert (== (consume t) i))
+      (put! i (+ i 1)))
+    (put! t (Token 9))
+    (assert (== (get t id) 9)))
+
+  (test "branch reinitialization on every path is accepted"
+    (var t (Token 0))
+    (var i 0)
+    (while (< i 4)
+      (if (== (% i 2) 0)
+          (do (consume t) (put! t (Token 1)))
+          (do (consume t) (put! t (Token 2))))
+      (put! i (+ i 1)))
+    (assert (== (get t id) 2)))
+
+  (test "match arm reinitialization is accepted"
+    (var t (Token 0))
+    (var i 0)
+    (while (< i 3)
+      (match (== (% i 2) 0)
+        (true (do (consume t) (put! t (Token 1))))
+        (false (do (consume t) (put! t (Token 2)))))
+      (put! i (+ i 1)))
+    (assert (== (get t id) 1)))
+
+  (test "continue path reinitialization is accepted"
+    (var t (Token 0))
+    (var i 0)
+    (while (< i 4)
+      (put! i (+ i 1))
+      (if (== i 2)
+          (do
+            (consume t)
+            (put! t (Token 5))
+            (continue))
+          (do
+            (consume t)
+            (put! t (Token 6)))))
+    (assert (== (get t id) 6)))
+
+  (test "loop break path reinitialization is accepted"
+    (var t (Token 0))
+    (var i 0)
+    (loop
+      (let id (consume t))
+      (put! t (Token (+ id 1)))
+      (if (>= id 2) (break) ()))
+    (assert (== (get t id) 3)))
+
+  (test "for loop reinitialization is accepted"
+    (var t (Token 0))
+    (for x (list 1 2 3)
+      (put! t (Token x))
+      (assert (== (consume t) x)))
+    (put! t (Token 7))
+    (assert (== (get t id) 7)))
+
+  (test "nested loop reinitialization is accepted"
+    (var t (Token 0))
+    (var i 0)
+    (while (< i 2)
+      (var j 0)
+      (while (< j 2)
+        (put! t (Token (+ (* i 2) j)))
+        (consume t)
+        (put! j (+ j 1)))
+      (put! i (+ i 1)))
+    (put! t (Token 42))
+    (assert (== (get t id) 42)))
+
+  (test "Copy values remain usable in take loops"
+    (var p (Point 3 4))
+    (var sum 0)
+    (var i 0)
+    (while (< i 3)
+      (put! sum (+ sum (consume-point p)))
+      (put! i (+ i 1)))
+    (assert (== sum 21))
+    (assert (== (get p x) 3))
+    (assert (== (get p y) 4)))
+
+  (test "loop condition take with body reinitialization is accepted"
+    (var t (Token 0))
+    (var n 0)
+    (while (consume-bool t)
+      (put! t (Token (+ n 1)))
+      (put! n (+ n 1))
+      (if (>= n 3) (put! t (Token -1)) ()))
+    (put! t (Token 99))
+    (assert (== (get t id) 99)))
+
+  (test "diverging match arm move does not poison state"
+    (assert (== (match-diverging-move false) 2))
+    (assert (== (match-diverging-move true) 7))))

@@ -166,8 +166,9 @@ Notes and parser rules:
   method); implementation methods must have a body.
 - A `Const`/`Static` value is an ordinary expression, not a restricted constant
   expression; see §11.6 and §17 for implementation caveats.
-- `(Array T N)` takes an element type and a non-negative integer literal length
-  `N` (fixed-size array; see §12.5 and `docs/SPEC.md` tests).
+- `(Array T N)` is a fixed-length array type where `N` must be a non-negative
+  integer literal; the surface supports literal creation, `array-filled`/
+  `array-new`, indexing/editing, iteration, equality/clone, and cleanup (§12.5).
 
 ---
 
@@ -237,8 +238,8 @@ Notes and parser rules:
 | `(Cell T)`, `(RefCell T)` | Interior-mutability cells |
 | `(Mutex T)`, `(RwLock T)` | Declared built-in type names; no safe constructors/methods beyond library wrappers currently |
 | `(Arena T)` | Append/get arena handle |
-| `(Map K V)`, `(Set T)`, `(Deque T)` | Compiler-native bucketed insertion-ordered collections (`HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases exist; see §12.5) |
-| `(Array T N)` | Fixed-size array with literal length `N`; see §12.5 |
+| `(Map K V)`, `(Set T)`, `(Deque T)` | Compiler-native collections: bucketed hash `Map`/`Set` preserving insertion order (`HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases have the same ordered semantics), and `Deque`; see §12.5 |
+| `(Array T N)` | Fixed-length array with compile-time length literal `N`; see §12.5 |
 | `(RawPtr T)` (alias `(Ptr T)`) | Unsafe raw pointer (numeric address representation) |
 | `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16` | 128-bit SIMD vector types |
 | `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32` | 256-bit SIMD vector types |
@@ -584,6 +585,12 @@ range.
 - Passing an owned non-`Copy` value to a `take` parameter moves it; the old
   binding cannot be read, moved, or borrowed again until reinitialized with
   `put!`.
+- Loops compute a repeated-iteration move-state fixed point: fallthrough and
+  `continue` states feed the next iteration head until stable, `break` states
+  feed the after-loop state, and `while` conditions are checked under the
+  carried head state. A loop move without reinitialization on every path is
+  rejected; `put!` reinitialization on every path and `Copy` values are
+  accepted.
 - Initializing a binding from a non-`Copy` variable, constructing records/lists,
   pushing/storing non-`Copy` values, `box`, spawning with a non-`Copy`
   transferred capture, and returning/moving a local follow ownership transfer
@@ -607,13 +614,13 @@ range.
 ### 11.3 Known checker precision limits
 
 The seed borrow checker is an engineering implementation, not a complete
-region calculus: loop move analysis merges one body pass rather than solving a
-repeated-iteration fixed point across all paths; closure bodies and stored
-views in aggregates are only partially tracked; last-use propagation through
-closures/helpers is approximate; orphan/coherence checks are incomplete. A
-concrete loop-move counterexample and its recovery plan are documented in
-`docs/SAFETY.md` and `docs/PARITY.md`. The self-hosted compiler implements a
-more complete repeated-iteration move analysis for its supported subset.
+region calculus: loop move analysis uses a monotone union over carried paths
+(up to 64 fixed-point passes) and exits at the cap if needed; closure bodies
+and stored views in aggregates are only partially tracked; last-use propagation
+through closures/helpers is approximate; orphan/coherence checks are
+incomplete. See `docs/SAFETY.md` and `docs/PARITY.md` for current gaps and
+regression coverage. The self-hosted compiler implements a similar
+repeated-iteration move analysis for its supported subset.
 
 ### 11.4 Deterministic cleanup and `Release`
 
@@ -711,12 +718,12 @@ non-`Copy` fields and still be moved; copying requires explicit `clone` or
 - `lib/Async.crips` starts async file/TCP/UDP/DNS jobs on a lazy helper pool
   (`CRIPS_IO_WORKERS` 1–16, default 4) with generation-tagged slots, reference
   counting, release/slot reuse, shrinking slot tables, cancellation, and
-  deadline wrappers. File/TCP/UDP helpers poll/wait in nonblocking
-  cancellation-aware slices; DNS/hostname resolution uses an owned refcounted
-  resolver pool (`CRIPS_DNS_WORKERS` configurable), so a cancelled or timed-out
-  helper can return while an already-started `getaddrinfo` request finishes and
-  is discarded/joined by the resolver pool. Cancellation/deadline returns
-  promptly to the caller and scheduler workers are not blocked.
+  deadline wrappers. File/TCP/UDP helpers use nonblocking I/O and cooperative
+  cancellation/deadline poll slices so cancelled/timed-out helpers unwind,
+  close descriptors, and release pool slots; DNS `getaddrinfo` runs in an owned
+  refcounted resolver pool where an abandoned request is discarded when the
+  resolver returns (and joined at runtime shutdown). Cancellation/deadline
+  returns promptly without blocking scheduler workers.
 - The interpreter emulates async file jobs deterministically (status, cancel,
   timeout, release/stale handle, slot stats) and rejects async UDP/DNS/TCP as
   native-only.
@@ -792,23 +799,24 @@ support (separate from the `lib/SmartPointers.crips` handle wrappers):
   `Set`/`HashSet`/`OrderedSet` (`set-new`/aliases, `set-insert!`,
   `set-contains?`, `set-remove!`, `set-len`, `set-clear!`, `set-at`),
   `Deque<T>` (`deque-new`/`Deque`, push/pop/peek front/back, `deque-len`,
-  `deque-clear!`, `deque-at`, `deque-is-empty?`). Map/Set use structural
-  hashing/equality with bucket chains plus linked insertion-order traversal
-  (`HashMap`/`HashSet`/`OrderedMap`/`OrderedSet` are aliases of the same
-  semantics); Deque is a growable ring buffer.
-- `Array<T,N>`: `(array ...)`, `(Array T N)` with `array-new`, `array-filled`,
-  `len`/`array-len`, `at`/`array-at`, `set-at!`/`array-set-at!`, `empty?`/
-  `array-is-empty?`, `clone`/`==`, iteration, view/edit parameters, and
-  deterministic element cleanup. Bounds are checked unless using unchecked
-  operations.
+  `deque-clear!`, `deque-at`, `deque-is-empty?`). Map/Set use bucketed hash
+  tables with structural hash/equality helpers while preserving insertion
+  order; `HashMap`/`HashSet` are aliases with the same ordered-iteration
+  semantics.
+- `Array<T, N>` fixed-length arrays: `(array ...)` literals infer `N`,
+  `(array-filled N value)`/`(array-new value)` constructors, typed
+  `(Array T N)` annotations enforce length, `len`/`array-len`/`empty?`/
+  `array-is-empty?`, `at`/`array-at`, `set-at!`/`array-set-at!`, `clone`,
+  equality, `for` iteration, and element cleanup/release. Bounds panics are
+  covered by `native_fail/ArrayBoundsRead.crips` and `ArrayBoundsWrite.crips`.
 - `List<T>` operations: `(list ...)`, `len`, `empty?`, `at`, `set-at!`,
   `push!`, `pop!`, `clear!`, `clone`; `Box<T>`: `(box expr)`; `Bytes`:
   `bytes-zero`, `bytes-filled`, `len`, `empty?`, `at`, `set-at!`; `Range`:
   `(range start end)`.
 - SIMD families `F32x4` (`Vec4f`), `F64x2` (`Vec2d`), `I32x4` (`Vec4i`),
-  `I64x2`, `U8x16` and 256-bit `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32`:
-  sugar constructors `(F32x4 a b c d)` etc., `splat-*`,
-  `simd-add/sub/mul/div/min/max`, `simd-neg/sqrt/abs`, `simd-fma`,
+  `I64x2`, `U8x16` (128-bit) plus `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32`
+  (256-bit): sugar constructors `(F32x4 a b c d)` / `(F32x8 ...)` etc.,
+  `splat-*`, `simd-add/sub/mul/div/min/max`, `simd-neg/sqrt/abs`, `simd-fma`,
   `simd-lane`, `simd-set-lane`, `simd-reduce-add`, `simd-dot`. Lane indices are
   bounds-checked; integer lane arithmetic follows the backend's lane semantics
   (wrapping in the runtime/interpreter implementations). Explicit SIMD is the
@@ -894,16 +902,15 @@ Only inside unsafe contexts:
   `unchecked-mul`, `unchecked-div`, `unchecked-rem`, `unchecked-neg`,
   `unchecked-at`, `unchecked-set-at!`, and `unchecked-i8`/`i16`/`i32`/`i64`/
   `u8`/`u16`/`u32`/`u64`/`isize`/`usize`/`f32`/`f64`/`char`/`bool`.
-- **Inline assembly:** `(asm "literal template" (out "=r" place) (in "r" value)
-  (in-out "+r" place) (clobber "cc") ...)` requires a literal template and
-  optional operand/clobber clauses. Templates reference operands as `%N` and
-  `%%` for a literal `%`. The checker validates constraint syntax, scalar
-  operand types, mutable output/edit places, matching constraints, unique output
-  places, template operand references, and clobber names. Native emits
-  `__asm__ volatile(...)`; the interpreter models a scalar subset
-  (`mov`/`add`/`sub`/`imul`/`xor`/`and`/`or`/shifts/`inc`/`dec`/`neg`/`nop`) and
-  rejects unsupported instructions as native-only. Clobber/memory effects are
-  caller obligations.
+- **Inline assembly:** `(asm "template" clause...)` accepts a literal template
+  plus optional `(in "constraint" expr)`, `(out "constraint" place)`,
+  `(in-out "constraint" place)`, and `(clobber "name" ...)` clauses. The checker
+  validates template `%N` references, scalar operand types, mutable/place
+  output operands, duplicate output places, matching constraints, and
+  constraint prefixes/clobber names. Native emits `__asm__ volatile(...)` with
+  clobbers; the interpreter emulates a supported integer instruction/operand
+  subset and rejects unsupported assembly as native-only. Invalid assembly
+  constraints/templates remain a caller obligation under `unsafe`.
 - **Target intrinsics:** `popcount`, `clz`, `ctz`, `byte-swap`, `fence`
   (64-bit integer intrinsics; `clz`/`ctz` return 64 for zero; `fence` is a full
   memory fence).
@@ -968,8 +975,10 @@ See `lib/*.crips` headers for exact exported names, and
 4. **Loader/checker** (`loader.rs`, `check.rs`, `ty.rs`): set loading and imports,
    macro-expanded whole-program registration, type/contract/generics/exhaustiveness/
    unsafe/transfer checks and resolution side tables.
-5. **Ownership checker** (`borrow.rs`): moves, edits, stored-view live conflicts,
-   view escapes, fixed-point cross-set region schemes, transfer/share capture rules.
+5. **Ownership checker** (`borrow.rs`): moves (including repeated-iteration
+   loop move-state fixed point over body/condition/break/continue paths), edits,
+   stored-view live conflicts, view escapes, fixed-point cross-set region
+   schemes, transfer/share capture rules.
 6. **Execution backends:**
    - `interp.rs`: tree-walking interpreter using the same checked AST/resolution
      tables; used by `crips test` and `crips run --interp`.
@@ -1047,12 +1056,11 @@ are not implemented or that have implementation gaps must not be assumed.
 5. **Stored views and closure view returns are incomplete** in the seed checker
    and native lowering; closure mutable captures differ between interpreter and
    native and are unsupported as a portable feature (§9.3, §11.3).
-6. **Borrow-checker holes/approximations.** Loop move analysis is not a
-   repeated-iteration fixed point; a take inside a loop without reinitialization
-   is accepted by the seed checker and can double-free/use-after-free at runtime
-   (reproducible with `crips run --sanitize`; see `docs/SAFETY.md` §6.1).
-   Closure bodies and aggregate-stored views are only partially checked; last-use
-   NLL is approximate.
+6. **Borrow-checker approximations.** Loop move analysis is a conservative
+   monotone union over carried paths (up to 64 fixed-point passes); closure
+   bodies and aggregate-stored views are only partially checked; last-use NLL is
+   approximate. Loop-carried move rejection/reinitialization/Copy regression
+   tests pass, but the checker is not a mechanized soundness proof.
 7. **Arithmetic implementation gaps.** Interpreter binary `+ - * / %` on
    integers does not enforce overflow (casts through `i128`), and native division
    does not trap `INT_MIN / -1` even though the runtime has a checked helper.
@@ -1072,21 +1080,22 @@ are not implemented or that have implementation gaps must not be assumed.
 10. **Async interpreter parity.** The interpreter emulates async file jobs and
     deterministic cancel/timeout/release behavior; async UDP/DNS/TCP are
     native-only (`lib/Async.crips`).
-11. **Native/async runtime cancellation caveat.** Cancellation/deadline returns
-    promptly. File/TCP/UDP helpers use nonblocking cancellation-aware wait
-    slices; an already-started DNS `getaddrinfo` request continues in the owned
-    refcounted resolver pool, is discarded when abandoned, and is joined by
-    runtime shutdown. Scheduler workers are not blocked, and language-level task
-    cancellation propagation is still absent.
-12. **`asm` constraints/clobbers.** Structured `in`/`out`/`in-out`/`clobber`
-    operands are checked and lowered natively; the interpreter models a scalar
-    instruction subset and rejects unsupported forms as native-only. Constraint
-    correctness and clobber effects remain caller obligations.
-13. **SIMD/container breadth.** SIMD exposes the listed explicit 128-bit and
+11. **Native/async runtime cancellation details.** Cancellation/deadline
+    returns promptly and the scheduler worker is not blocked. File/TCP/UDP
+    helpers use nonblocking I/O with cooperative cancellation/deadline polls so
+    they unwind and release pool slots; DNS `getaddrinfo` runs in an owned
+    refcounted resolver pool where an abandoned request is discarded when the
+    resolver finishes and joined at shutdown.
+12. **Inline `asm` validation vs instruction semantics.** Structured operand
+    constraints/clobbers are validated, but only a subset of integer
+    instructions/forms is emulated by the interpreter (unsupported forms are
+    native-only) and exotic instruction coverage is outside the tested surface.
+13. **SIMD/collection breadth.** SIMD covers the listed explicit 128-bit and
     256-bit families/intrinsics; exotic target-specific intrinsics are not
-    exposed. Fixed-size `Array<T,N>` is implemented (literal length; no resize).
-    `Map`/`Set` are bucketed insertion-ordered hash tables; `Hash*`/`Ordered*`
-    aliases share the same semantics.
+    exposed. `Array<T, N>` is a fixed-length array with literal/constructor/
+    indexing/cleanup coverage. `Map`/`Set` are bucketed hash tables preserving
+    insertion order; `HashMap`/`HashSet` aliases share that ordered semantics.
+    `Allocator` remains a contract/arena wrapper, not a general allocator ABI.
 14. **Dynamic dispatch limits.** Coercion boxing/writeback works for direct
     mutable places; escaped containers/returns/closures fall back to copy.
     Generic dynamic dispatch enumerates concrete program types at compile time.
@@ -1094,11 +1103,10 @@ are not implemented or that have implementation gaps must not be assumed.
     `docs/PARITY.md` (including float division, overflow, mutable closure
     captures, static caching, eager tasks, `asm`, extern/async restrictions,
     pointer modeling, and checked arithmetic).
-16. **Sanitizer instrumentation** is available through `--sanitize[=SPEC]` and
-    `CRIPS_SANITIZE`, and `tests/run_native_tests.sh` defaults to ASan+UBSan
-    with `CRIPS_SANITIZE=thread` TSan mode and `CRIPS_SANITIZE=none` opt-out.
-    Sanitizer fiber caveats and open-defect probes are documented in
-    `docs/SAFETY.md`.
+16. **Sanitizer instrumentation is not enabled by the default native test
+    script.** `tests/run_native_tests.sh` sets `ASAN_OPTIONS`, but `crips build`
+    does not pass `-fsanitize=address`; manual ASan+UBSan runs on generated C
+    are documented in `docs/SAFETY.md`.
 17. **Self-hosted compiler subset.** `selfhost/` is a separate implementation
     with its own documented limitations (e.g., export visibility not enforced,
     no gensym/text macro helpers, partial hygiene, no full stdlib surface).

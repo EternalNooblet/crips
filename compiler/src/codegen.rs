@@ -2502,6 +2502,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             }
             ExprKind::Put { object, field, value } => {
                 let vi = self.lookup_var(object);
+                let guard = vi.as_ref().and_then(|v| v.guard.clone());
                 let (cname, ty) = match vi {
                     Some(v) => (v.c_name, v.ty),
                     None => {
@@ -2532,6 +2533,25 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     (cname.clone(), false)
                 };
                 let _ = ptr_like;
+                if field.is_none() {
+                    if let Some(g) = &guard {
+                        let real = self.real(&expected);
+                        let cty = self.ctype(&real);
+                        let drop_fn = self.ensure_drop_helper(&real);
+                        let drop_old = if drop_fn.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "if ({}.alive) {{ {}.alive = 0; {}(&({}.value)); }} ",
+                                g, g, drop_fn, g
+                            )
+                        };
+                        return format!(
+                            "({{ {} {} __nv = {}; {} {} = __nv; {}.alive = 1; 0; }})",
+                            pre, cty, v, drop_old, target, g
+                        );
+                    }
+                }
                 let drop_old = self.drop_value_stmt(&expected, &target);
                 if drop_old.is_empty() && pre.is_empty() {
                     format!("(({} = {}), 0)", target, v)

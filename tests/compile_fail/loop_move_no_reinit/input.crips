@@ -1,0 +1,10 @@
+(set CfLoopMoveNoReinit
+  (export main)
+  (cane consume ((t (take Text))) -> ()
+    ())
+  (cane main () -> ()
+    (var i 0)
+    (let t (text-concat "a" "b"))
+    (while (< i 2)
+      (consume t)
+      (put! i (+ i 1)))))

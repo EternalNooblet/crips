@@ -1,0 +1,11 @@
+(set CfLoopMoveLet
+  (blueprint Token
+    (id Int))
+
+  (cane main () -> Int
+    (var t (Token 1))
+    (var i 0)
+    (while (< i 3)
+      (let moved t)
+      (put! i (+ i 1)))
+    (get t id)))

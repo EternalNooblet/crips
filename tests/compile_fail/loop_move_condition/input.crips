@@ -1,0 +1,12 @@
+(set CfLoopMoveCondition
+  (blueprint Token
+    (id Int))
+
+  (cane consume-bool ((t (take Token))) -> Bool
+    (>= (get t id) 0))
+
+  (cane main () -> ()
+    (var t (Token 1))
+    (var i 0)
+    (while (consume-bool t)
+      (put! i (+ i 1)))))

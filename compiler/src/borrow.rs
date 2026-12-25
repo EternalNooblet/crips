@@ -45,6 +45,49 @@ struct Frame {
     depth: usize,
 }
 
+#[derive(Clone, Default)]
+struct MovedState {
+    // Binding id -> description of where it was moved (for diagnostics).
+    moved: HashMap<u32, String>,
+}
+
+impl MovedState {
+    fn merge(&mut self, other: &MovedState) {
+        for (id, into) in &other.moved {
+            match self.moved.get(id) {
+                Some(existing) if !existing.is_empty() => {}
+                _ => {
+                    self.moved.insert(*id, into.clone());
+                }
+            }
+        }
+    }
+    fn same_ids(&self, other: &MovedState) -> bool {
+        self.moved.len() == other.moved.len()
+            && self.moved.keys().all(|id| other.moved.contains_key(id))
+    }
+}
+
+#[derive(Clone)]
+struct LoopCtx {
+    carried: HashSet<u32>,
+    breaks: Vec<MovedState>,
+    continues: Vec<MovedState>,
+}
+
+struct LoopProbe {
+    cond_after: Option<MovedState>,
+    fallthrough: Option<MovedState>,
+    continues: Vec<MovedState>,
+    breaks: Vec<MovedState>,
+}
+
+enum LoopKind<'a> {
+    While(&'a Expr),
+    Forever,
+    For(&'a Pattern),
+}
+
 struct Bc<'a> {
     prog: &'a ProgramInfo,
     file: String,
@@ -61,6 +104,7 @@ struct Bc<'a> {
     regions: HashMap<String, Vec<usize>>,
     unsafe_depth: u32,
     collect_errors: bool,
+    loop_ctx: Vec<LoopCtx>,
 }
 
 fn ty_is_copy(prog: &ProgramInfo, ty: &Ty) -> bool {
@@ -103,6 +147,7 @@ fn borrow_pass(prog: &ProgramInfo, collect_errors: bool) -> (HashMap<String, Vec
             regions: HashMap::new(),
             unsafe_depth: 0,
             collect_errors,
+            loop_ctx: Vec::new(),
         };
         bc.check_function(&c.sig, &c.def.body, c.def.is_unsafe);
         if let Some(r) = bc.regions.remove(&c.canon) {
@@ -140,6 +185,7 @@ fn borrow_pass(prog: &ProgramInfo, collect_errors: bool) -> (HashMap<String, Vec
                 regions: HashMap::new(),
                 unsafe_depth: 0,
                 collect_errors,
+                loop_ctx: Vec::new(),
             };
             bc.check_function(&sig, &m.def.body, m.def.is_unsafe);
             if let Some(r) = bc.regions.remove(&key) {
@@ -170,6 +216,7 @@ fn borrow_pass(prog: &ProgramInfo, collect_errors: bool) -> (HashMap<String, Vec
             regions: HashMap::new(),
             unsafe_depth: 0,
             collect_errors,
+            loop_ctx: Vec::new(),
         };
         bc.push_scope();
         bc.check_body(&t.body);
@@ -264,6 +311,159 @@ impl<'a> Bc<'a> {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    fn snapshot_moved(&self, ids: &HashSet<u32>) -> MovedState {
+        moved_from_frames(&self.scopes, ids)
+    }
+
+    fn record_loop_exit(&mut self, is_continue: bool) {
+        let carried = match self.loop_ctx.last() {
+            Some(ctx) => ctx.carried.clone(),
+            None => return,
+        };
+        let state = self.snapshot_moved(&carried);
+        if let Some(ctx) = self.loop_ctx.last_mut() {
+            if is_continue {
+                ctx.continues.push(state);
+            } else {
+                ctx.breaks.push(state);
+            }
+        }
+    }
+
+    fn declare_for_bindings(&mut self, pattern: &Pattern) {
+        let mut names = Vec::new();
+        pattern.bound_names(&mut names);
+        for n in names {
+            let id = self.fresh_id();
+            let depth = self.depth();
+            self.declare(BVar {
+                id,
+                name: n,
+                ty: Ty::Error,
+                mutable: false,
+                mode: Mode::Take,
+                is_param: false,
+                param_index: None,
+                is_ref: false,
+                edit_ref: false,
+                deps: HashSet::new(),
+                moved: false,
+                moved_into: String::new(),
+                depth,
+                live_until: None,
+            });
+        }
+    }
+
+    fn run_loop_iteration(
+        &mut self,
+        kind: &LoopKind<'_>,
+        body: &[Expr],
+        base: &[Frame],
+        carried: &HashSet<u32>,
+        head: &MovedState,
+        report: bool,
+    ) -> LoopProbe {
+        let prev_collect = self.collect_errors;
+        let saved_regions = if report { None } else { Some(self.regions.clone()) };
+        let saved_ret_origins = if report { None } else { Some(self.ret_origins.clone()) };
+        let saved_next_id = self.next_id;
+        if !report {
+            self.collect_errors = false;
+        }
+        self.scopes = scopes_with_moved(base, head);
+        self.loop_ctx.push(LoopCtx {
+            carried: carried.clone(),
+            breaks: Vec::new(),
+            continues: Vec::new(),
+        });
+        let mut cond_after = None;
+        if let LoopKind::While(cond) = kind {
+            self.check_expr(cond, &[], Mode::View);
+            cond_after = Some(self.snapshot_moved(carried));
+        }
+        self.push_scope();
+        if let LoopKind::For(pattern) = kind {
+            self.declare_for_bindings(pattern);
+        }
+        self.check_body(body);
+        let falls_through = body_falls_through(self.prog, body);
+        let fallthrough = if falls_through {
+            Some(self.snapshot_moved(carried))
+        } else {
+            None
+        };
+        self.pop_scope();
+        let ctx = self.loop_ctx.pop().expect("loop context");
+        if !report {
+            self.collect_errors = prev_collect;
+            if let Some(r) = saved_regions {
+                self.regions = r;
+            }
+            if let Some(r) = saved_ret_origins {
+                self.ret_origins = r;
+            }
+            self.next_id = saved_next_id;
+        }
+        LoopProbe {
+            cond_after,
+            fallthrough,
+            continues: ctx.continues,
+            breaks: ctx.breaks,
+        }
+    }
+
+    fn check_loop(&mut self, kind: LoopKind<'_>, body: &[Expr]) {
+        // Repeated-iteration move-state fixed point: moves carried around the
+        // backedge (body fallthrough and continue paths) are merged into the
+        // loop-head state until stable. Break paths flow to the after-loop
+        // state; while/for also keep entry and condition-exit states.
+        let base = self.scopes.clone();
+        let carried = frame_ids(&base);
+        let base_moved = moved_from_frames(&base, &carried);
+        let mut head = base_moved.clone();
+        for _ in 0..64 {
+            let probe = self.run_loop_iteration(&kind, body, &base, &carried, &head, false);
+            let mut next = head.clone();
+            if let Some(f) = &probe.fallthrough {
+                next.merge(f);
+            }
+            for k in &probe.continues {
+                next.merge(k);
+            }
+            let stable = next.same_ids(&head);
+            head = next;
+            if stable {
+                break;
+            }
+        }
+        let final_probe = self.run_loop_iteration(&kind, body, &base, &carried, &head, true);
+        let mut exit = MovedState::default();
+        match &kind {
+            LoopKind::Forever => {
+                for b in &final_probe.breaks {
+                    exit.merge(b);
+                }
+            }
+            LoopKind::While(_) | LoopKind::For(_) => {
+                exit.merge(&base_moved);
+                if let Some(c) = &final_probe.cond_after {
+                    exit.merge(c);
+                }
+                if let Some(f) = &final_probe.fallthrough {
+                    exit.merge(f);
+                }
+                for k in &final_probe.continues {
+                    exit.merge(k);
+                }
+                for b in &final_probe.breaks {
+                    exit.merge(b);
+                }
+            }
+        }
+        self.scopes = scopes_with_moved(&base, &exit);
     }
 
     fn check_function(&mut self, sig: &FnSig, body: &[Expr], is_unsafe: bool) {
@@ -718,20 +918,28 @@ impl<'a> Bc<'a> {
                     if let Some(g) = &arm.guard {
                         self.check_expr(g, &[], Mode::View);
                     }
+                    let falls_through = body_falls_through(self.prog, &arm.body);
                     let v = self.check_body(&arm.body);
                     result_roots.extend(v.roots);
                     any_ref |= v.is_ref;
                     any_edit |= v.edit_ref;
                     self.pop_scope();
-                    if first {
-                        merged = self.scopes.clone();
-                        first = false;
-                    } else {
-                        for (i, sc) in self.scopes.iter().enumerate() {
-                            if let Some(ms) = merged.get_mut(i) {
-                                for (k, v) in &sc.vars {
-                                    if let Some(old) = ms.vars.get_mut(k) {
-                                        old.moved |= v.moved;
+                    if falls_through {
+                        if first {
+                            merged = self.scopes.clone();
+                            first = false;
+                        } else {
+                            for (i, sc) in self.scopes.iter().enumerate() {
+                                if let Some(ms) = merged.get_mut(i) {
+                                    for (k, v) in &sc.vars {
+                                        if let Some(old) = ms.vars.get_mut(k) {
+                                            if v.moved {
+                                                old.moved = true;
+                                                if old.moved_into.is_empty() {
+                                                    old.moved_into = v.moved_into.clone();
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -742,63 +950,29 @@ impl<'a> Bc<'a> {
                 Val { ty, is_ref: any_ref, edit_ref: any_edit, roots: result_roots }
             }
             ExprKind::While { cond, body } => {
-                self.check_expr(cond, &[], Mode::View);
-                let before = self.scopes.clone();
-                self.push_scope();
-                self.check_body(body);
-                self.pop_scope();
-                let after = self.scopes.clone();
-                self.merge_loop(&before, &after);
+                self.check_loop(LoopKind::While(cond), body);
                 Val { ty: Ty::Unit, ..Default::default() }
             }
             ExprKind::Loop { body } => {
-                let before = self.scopes.clone();
-                self.push_scope();
-                self.check_body(body);
-                self.pop_scope();
-                let after = self.scopes.clone();
-                self.merge_loop(&before, &after);
+                self.check_loop(LoopKind::Forever, body);
                 Val { ty, ..Default::default() }
             }
             ExprKind::For { pattern, iter, body } => {
                 self.check_expr(iter, &[], Mode::View);
-                let before = self.scopes.clone();
-                self.push_scope();
-                let mut names = Vec::new();
-                pattern.bound_names(&mut names);
-                for n in names {
-                    let id = self.fresh_id();
-                    let depth = self.depth();
-                    self.declare(BVar {
-                        id,
-                        name: n,
-                        ty: Ty::Error,
-                        mutable: false,
-                        mode: Mode::Take,
-                        is_param: false,
-                        param_index: None,
-                        is_ref: false,
-                        edit_ref: false,
-                        deps: HashSet::new(),
-                        moved: false,
-                        moved_into: String::new(),
-                        depth,
-                        live_until: None,
-                    });
-                }
-                self.check_body(body);
-                self.pop_scope();
-                let after = self.scopes.clone();
-                self.merge_loop(&before, &after);
+                self.check_loop(LoopKind::For(pattern), body);
                 Val { ty: Ty::Unit, ..Default::default() }
             }
             ExprKind::Break(v) => {
                 if let Some(v) = v {
                     self.check_expr(v, &[], Mode::Take);
                 }
+                self.record_loop_exit(false);
                 Val { ty: Ty::Never, ..Default::default() }
             }
-            ExprKind::Continue => Val { ty: Ty::Never, ..Default::default() },
+            ExprKind::Continue => {
+                self.record_loop_exit(true);
+                Val { ty: Ty::Never, ..Default::default() }
+            }
             ExprKind::Return(v) => {
                 let ret = self.cur_ret.clone();
                 match &ret {
@@ -833,7 +1007,10 @@ impl<'a> Bc<'a> {
                 Val { ty: Ty::Never, ..Default::default() }
             }
             ExprKind::Lambda { params, body, .. } => {
-                // check closure body in a child scope; outer captured vars remain visible
+                // check closure body in a child scope; outer captured vars remain visible.
+                // loop contexts are per-function: a break/continue inside a closure
+                // must not be recorded on an enclosing loop's exits.
+                let saved_loops = std::mem::take(&mut self.loop_ctx);
                 self.push_scope();
                 for p in params {
                     let id = self.fresh_id();
@@ -860,6 +1037,7 @@ impl<'a> Bc<'a> {
                 }
                 self.check_body(body);
                 self.pop_scope();
+                self.loop_ctx = saved_loops;
                 Val { ty: ty.clone(), ..Default::default() }
             }
             ExprKind::Try(inner) => {
@@ -961,23 +1139,6 @@ impl<'a> Bc<'a> {
                 if let Some(slot) = out.get_mut(lvl).and_then(|f| f.vars.get_mut(k)) {
                     slot.moved = av.moved || ev.moved;
                     slot.moved_into = if av.moved { av.moved_into } else { ev.moved_into };
-                }
-            }
-        }
-        self.scopes = out;
-    }
-
-    fn merge_loop(&mut self, before: &[Frame], after: &[Frame]) {
-        let mut out = before.to_vec();
-        for lvl in 0..before.len() {
-            for (k, bv) in &before[lvl].vars {
-                if let Some(av) = after.get(lvl).and_then(|f| f.vars.get(k)) {
-                    if let Some(slot) = out.get_mut(lvl).and_then(|f| f.vars.get_mut(k)) {
-                        if av.moved {
-                            slot.moved = true;
-                            slot.moved_into = av.moved_into.clone();
-                        }
-                    }
                 }
             }
         }
@@ -1294,6 +1455,53 @@ impl<'a> Bc<'a> {
             }
         }
     }
+}
+
+fn frame_ids(frames: &[Frame]) -> HashSet<u32> {
+    let mut ids = HashSet::new();
+    for f in frames {
+        for v in f.vars.values() {
+            ids.insert(v.id);
+        }
+    }
+    ids
+}
+
+fn moved_from_frames(frames: &[Frame], ids: &HashSet<u32>) -> MovedState {
+    let mut state = MovedState::default();
+    for f in frames {
+        for v in f.vars.values() {
+            if ids.contains(&v.id) && v.moved {
+                state.moved.insert(v.id, v.moved_into.clone());
+            }
+        }
+    }
+    state
+}
+
+fn scopes_with_moved(base: &[Frame], state: &MovedState) -> Vec<Frame> {
+    let mut out = base.to_vec();
+    for f in &mut out {
+        for v in f.vars.values_mut() {
+            if let Some(into) = state.moved.get(&v.id) {
+                v.moved = true;
+                v.moved_into = into.clone();
+            } else {
+                v.moved = false;
+                v.moved_into.clear();
+            }
+        }
+    }
+    out
+}
+
+fn body_falls_through(prog: &ProgramInfo, body: &[Expr]) -> bool {
+    for e in body {
+        if prog.resolve_ty(&prog.expr_type(e.id)).is_never() {
+            return false;
+        }
+    }
+    true
 }
 
 fn last_span(body: &[Expr]) -> Span {
