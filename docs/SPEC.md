@@ -6,14 +6,15 @@ Rust seed compiler (`compiler/`), its tree-walking interpreter (`crips test`,
 `crips build`). This document describes what is implemented and tested today,
 not the full long-term design wishlist in `docs/plans/crips-language-plan.md`.
 It is not a mechanized formal soundness/1.0 proof; known limits and deviations
-are called out throughout and collected in §17. See `docs/SAFETY.md` for the
-engineering safety argument and `docs/PARITY.md` for the test/parity matrix.
+are called out throughout and collected in §17. See `docs/ARCHITECTURE.md` for
+the safety argument, assumptions, and verification evidence, and
+`docs/plans/crips-language-plan.md` for current status and remaining work.
 
 Normative terms: **must** / **must not** describe required behaviour of the
 language implementation; **may** describes implementation latitude. "Seed
 implementation" means the Rust compiler plus interpreter/native backend.
 `selfhost/compiler.crips` is an independent crips-written compiler that
-implements a documented subset (see §16.4 and `selfhost/README.md`).
+implements a documented subset (see §16.4).
 
 ---
 
@@ -1011,7 +1012,8 @@ Only inside unsafe contexts:
 Unchecked operations have no safety checks: out-of-bounds writes, invalid
 pointer reads/writes, double frees, data races through raw pointers, and
 invalid assembly are undefined behaviour. The standard library wraps unsafe
-runtime externs in safe wrappers whose contracts are documented by `docs/SAFETY.md`.
+runtime externs in safe wrappers whose contracts are documented in
+`docs/ARCHITECTURE.md`.
 
 ---
 
@@ -1109,8 +1111,9 @@ and `CRIPS_SANITIZE=none` disables instrumentation.
 
 Compiler build: `cargo build --release --manifest-path compiler/Cargo.toml`
 (producing `compiler/target/release/crips`; debug build works too). Native
-execution requires `clang` (plus `lld` and `libm`, pthreads). Test commands are
-documented in `docs/CONFORMANCE.md` and `docs/PARITY.md`.
+execution requires `clang` (plus `lld` and `libm`, pthreads). Test and
+verification commands are listed in `README.md`; current verified counts and
+remaining work are in `docs/plans/crips-language-plan.md`.
 
 ### 16.3 Entry point and process exit
 
@@ -1124,19 +1127,122 @@ interpreter with a clean environment; tests must evaluate to `()`.
 
 ### 16.4 Self-hosted compiler
 
-`selfhost/compiler.crips` compiles crips (including itself) to C11 and
-clang, verified by `bash selfhost/build.sh` (stage2 = stage3 byte-identical).
-It implements a documented subset (sets/imports, consts, records/choices,
-pattern matching, loops, floats, prelude `Outcome`/`Maybe`/`Problem`/`Ordering`
-with `?`, generic blueprints/canes, contracts/defaults/generic impls, macros
-without gensym/text helpers, closures with refcounted environments and locked
-refcounted mutable captures, inline spawn/await on a work-stealing pool,
-move/view/Copy checks with repeated-iteration loop fixed points, unreachable
-code, basic static checking). It does not implement the full Rust seed
-surface/stdlib sets/dynamic `any`/unsafe gating/async/concurrency/SIMD; export
-visibility is not enforced in selfhost, macro helpers are a subset, and the
-fixed point is verified for this subset only. See `selfhost/README.md` for
-exact supported/unsupported features and caveats.
+`selfhost/compiler.crips` is the crips-written compiler. It compiles crips,
+including its own source, to C11 and invokes clang; `selfhost/crips_rt.c` is
+its runtime include (UTF-8 text, checked values, type-erased lists, closures,
+formatting, threads/tasks, and file/process primitives).
+
+**Bootstrap fixed point.** `bash selfhost/build.sh` runs the Rust seed against
+`selfhost/compiler.crips` to produce `build/cripsc1`, then builds
+`build/cripsc2` with cripsc1 and `build/cripsc3` with cripsc2, verifies
+`build/cripsc2.c` and `build/cripsc3.c` are byte-identical, and benchmarks
+cripsc2 compiling its own source (~30 s in the current snapshot).
+
+**Selfhost tests.** `bash selfhost/tests/run.sh` runs 23 valid programs against
+expected output and checks that 48 invalid programs under `selfhost/tests/bad/`
+are rejected with diagnostics (`23 run, 48 rejected, 0 failed`). Test names are
+listed in `selfhost/tests/run.sh`; valid cases cover loops, records/choices,
+imports, prelude error handling, generics/contracts/generic impls, closures and
+mutable cells, closure lifecycle/list ops/record fields, shared tasks/task pool/
+auto-join, path/match/loop-fixed-point moves, unreachable early code, NLL/view
+origins, Copy/ownership, and macros. Rejected cases cover types/names/arity/
+fields/break/generics/immutability/missing contracts, moves across calls/let/
+put/constructors/take/matches/loops/breaks/continues/guards, Copy field
+validation, view conflicts/aliases/returns/closures/regions/stored/conditional
+cases, and unreachable code.
+
+**Supported subset:**
+
+- Bare top-level declarations and `(set Name ...)` wrappers with multiple
+  declarations. `export` clauses are parsed but export visibility is not
+  enforced. `use` supports selective imports and aliases, searches relative to
+  the input file/`lib/`/current directory, follows nested imports, and skips
+  repeated sets. Built-in prelude: `Problem`, generic `Outcome T (E Problem)`,
+  generic `Maybe T`, and `Ordering` (`Less`/`Equal`/`Greater`); `(use Prelude)`
+  is a no-op.
+- Scalars `Int`, `Bool`, `Text`, `Char`, `Unit`, `Float`, plus `(List T)` using
+  a generic runtime list; concrete and generic blueprints with parameter
+  defaults instantiated by compile-time monomorphization; generic canes
+  monomorphized from argument types (return-type hints are not used for
+  inference); `(where ...)` clauses are accepted and skipped for dispatch.
+- Prelude error helpers: constructors/patterns, `problem`/`with-context`,
+  `is-ok`/`is-err`/`is-some`/`is-none`, `parse-int`, `?` propagation with
+  `Text` → `Problem` conversion, and `Outcome`-returning `main`.
+- Parameter wrappers `(view T)`, `(take T)`, `(edit T)`; typed/untyped
+  `let`/`var`; typed empty lists and untyped empty-list inference from expected
+  return/binding type; closure type syntax.
+- Top-level `const`, records/choices, contracts/implementations, and macros
+  (including `syntax` alias) with quote/quasiquote/unquote/splicing sugar.
+- Macros: pure syntax evaluator supporting `quote`, `quasiquote`, `unquote`,
+  `unquote-splicing`, `if`, `do`/`begin`, `let`, `list`, `cons`, `append`,
+  `len`, integer `+ - * min max`, and comparisons; binder hygiene alpha-renames
+  template `let`/`var` binders per invocation; fuel limit 100000 and expansion
+  depth limit 128. Not supported in macros: `gensym`, text helpers, arbitrary
+  list/atom predicates, nested quasiquote depth handling beyond basic cases,
+  macro-local recursion, or full definition-site resolution for non-binder
+  template symbols.
+- Closures and first-class canes: anonymous lambdas and named canes as values;
+  immutable captures snapshotted/cloned into refcounted closure environments
+  with generated `__ClEnvDrop` destructors; outer mutable `var` captures
+  heap-boxed into shared refcounted cells with recursive mutex locking (whole-
+  variable `put!` evaluates RHS under the lock); generated drop-and-clone
+  helpers and cleanup guards for closure/blueprint/choice fields, list
+  operations, boxed records, returns, and spawn environments. A few expression-
+  temporary copies (for example match scrutinee copies and cloned boxed-object
+  field reads) rely on runtime-exit reclamation rather than a dedicated drop
+  guard.
+- Tasks: inline `(spawn (cane () -> T ...))` and `(await task)` on a persistent
+  work-stealing pool (`CRIPS_WORKERS` 1..16, default CPU count capped at 16),
+  per-worker mutex-guarded deques, LIFO local execution, FIFO stealing plus
+  injector queue, joining-worker help (including nested spawn/await with
+  `CRIPS_WORKERS=1`), completion join, result copy/free, and structured
+  auto-join at runtime cleanup before allocation registry release.
+- Control flow/expressions/contracts: `if`, `do`/`block`, `while`, `loop`,
+  `break`/`break value`/`continue`, `for` over ranges/lists with destructuring,
+  `return`, list/record/choice construction, field `get`, binding and field
+  `put!`, pattern matching with literals/`_`/variables/or-patterns/records/
+  concrete and generic choice patterns/guards/nested patterns and
+  exhaustiveness checks, concrete implementations, default methods, generic
+  implementations over blueprint families, receiver-family dispatch, generic
+  `where` helper canes, and missing-method checks.
+- Builtins: `args`, arithmetic/comparisons/boolean/bitwise, `min/max/abs`,
+  `len`/`text-len`, `empty?`, `at`, `set-at!`, `push!`, `pop!`, `clear!`,
+  `clone`, `range`, text operations, `format` (`~a`), `char-code`,
+  `text-from-char`, `int->text`, `float->text`, `to-i64/to-u8/to-f64`,
+  `println`/`eprintln`, `assert`, `panic`, `read-text!`, `write-text!`, and
+  `system`.
+- Ownership/Copy/diagnostics: static `Copy` classification (scalars, `Text`,
+  `Unit`, `Never`, `Range`, closures/canes, user blueprints implementing `Copy`
+  when all fields are Copy; lists, tasks, ordinary blueprints non-Copy) with
+  field validation; move tracking for `take` calls, bindings, `put!`,
+  constructors, and list literals with `use of moved value` and take-view
+  diagnostics; path-sensitive `if`/`match` move merging; loop move fixed points
+  over body/continue/break/while/for condition paths; mutability checks;
+  termination/unreachable-code rejection; view-origin propagation through
+  aliases/calls/constructors/`get`/closures/lists/closure fields, escape
+  rejection, and path-aware NLL edit conflicts. Unknown names/types/fields/
+  constructors, generic inference failures, arity/type mismatches, duplicate
+  declarations/fields/cases, non-exhaustive matches, invalid `break`/`continue`,
+  missing contract methods, immutable `put!`, Copy validation, move/view
+  diagnostics, and unreachable code are emitted as `panic: <message>` with
+  nonzero exit.
+
+**Selfhost caveats and unsupported features:**
+
+- `(unsafe ...)` and `(unsafe-cane ...)` are accepted and compiled as normal
+  expressions/definitions; unsafe operations are not gated in selfhost.
+- Export visibility is parsed but not enforced; `where` clauses are skipped
+  for dispatch; return-type hints are not used for generic cane inference.
+- It does not cover the full seed surface, `lib/` stdlib sets (selfhost has its
+  own prelude subset), dynamic `any`, unsafe gating, async/concurrency APIs,
+  or SIMD; macro helpers are a subset; diagnostics are basic and there are no
+  runtime panic/assert semantics matching the seed; fixed-point guarantees are
+  verified for this subset only. It has no separate interface files; allocation
+  registry cleanup at `atexit` is a safety net for some temporaries.
+- CLI: `cripsc <input.crips> <output-binary>` emits `<output>.c` and runs
+  `clang -std=gnu11 -O2 -w -I selfhost -o <output> <output>.c -lm -pthread`
+  (selfhost respects `CRIPS_SANITIZE` for sanitizer builds). All repository
+  examples compile and run with `build/cripsc2`.
 
 ---
 
@@ -1147,8 +1253,8 @@ are not implemented or that retain limitations must not be assumed. The earlier
 audit defects (loop-carried moves, closure/stored views, mutable capture
 divergence, arithmetic parity/safety, `static`/`const` evaluation identity,
 detached async helpers, and feature/benchmark/sanitizer coverage gaps) are
-fixed and regression-tested; see `docs/SAFETY.md` §6.1 and `docs/PARITY.md`
-§2.1.
+fixed and regression-tested; see `docs/ARCHITECTURE.md` §6.1 and
+`docs/plans/crips-language-plan.md`.
 
 1. **Whole-program compilation only.** No `.cripi` interface files, no separate
    compilation/checking of sets, no LTO/PGO across separately compiled units
@@ -1179,10 +1285,10 @@ fixed and regression-tested; see `docs/SAFETY.md` §6.1 and `docs/PARITY.md`
    complex binding shapes are not renamed by all sequence paths). Macros are
    pure, fuel-limited per invocation (100,000 steps), depth-limited (128), and
    cannot perform I/O or use ambient state.
-7. **Interpreter vs native semantic differences** are listed in
-   `docs/PARITY.md` (eager tasks, async UDP/DNS/TCP native-only, extern
-   whitelist, aggregate pointer reads/writes unsupported in interpreter, asm
-   integer subset, immutable native capture snapshots). Checked width-aware
+7. **Interpreter vs native semantic differences:** eager tasks, async
+   UDP/DNS/TCP native-only, extern whitelist, aggregate pointer reads/writes
+   unsupported in the interpreter, asm integer subset, and immutable native
+   capture snapshots. Checked width-aware
    integer arithmetic, signed `MIN/-1` handling, IEEE-754 float division,
    mutable captures, validated closure/stored views, `Array`/`Map`/`Set`/smart
    pointer clone semantics, and the emulated asm integer subset now align across
@@ -1232,10 +1338,10 @@ fixed and regression-tested; see `docs/SAFETY.md` §6.1 and `docs/PARITY.md`
     mutable places; escaped returns/closure captures/container handles clear
     writeback origin and fall back to copy semantics. Generic dynamic dispatch
     enumerates concrete program types at compile time.
-15. **Interpreter vs native differences** are detailed in `docs/PARITY.md`
-    §2.3 (including eager tasks, async native-only paths, extern whitelist,
-    aggregate pointers, asm instruction subset, immutable capture snapshots,
-    and aligned checked arithmetic/static/views/mutable-capture surfaces).
+15. **Interpreter vs native differences** are summarized in item 7 above
+    (eager tasks, async native-only paths, extern whitelist, aggregate pointers,
+    asm instruction subset, immutable capture snapshots, and aligned checked
+    arithmetic/static/views/mutable-capture surfaces).
 16. **Sanitizer evidence and test harness.** `crips run`/`build` support
     `--sanitize[=SPEC]` and `CRIPS_SANITIZE`; `tests/run_native_tests.sh`
     defaults to `CRIPS_SANITIZE=address,undefined` (ASan+UBSan with leak

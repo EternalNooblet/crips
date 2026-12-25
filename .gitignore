@@ -1,7 +1,6 @@
 .tools/
 .gauntlet/
 node_modules/
-progress.html
 .bar/
 .crips-build/
 compiler/target/
