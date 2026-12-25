@@ -8,10 +8,8 @@
 The v0.2 language gaps tracked here are implemented across the Rust seed
 compiler, interpreter, native backend, runtime, standard library, and tests. The
 project is still **not** a complete 1.0 implementation of every long-term idea
-in the plan; some audit defects remain open (see "Audit caveats" below), while
-the closure-returned-view / aggregate-stored-view checker and lowering gap is
-fixed in this worktree with compile-fail and native/interpreter regression
-tests.
+in the plan, and a safety/parity audit done alongside the 1.0 specification
+found open defects that are **not** fixed here (see "Audit caveats" below).
 
 Documentation artifacts for this snapshot:
 
@@ -40,19 +38,20 @@ Documentation artifacts for this snapshot:
 Verified in this worktree on 2026-12-24 (release seed compiler built with
 `cargo build --release --manifest-path compiler/Cargo.toml`):
 
-- Conformance: `47/47` files ok, `162` tests, compile-fail `44/44`, total
-  `206 passed`, `0 failed`.
-- Native fixtures: `28` checks passed (`24` native fixture files plus `2`
-  `native_fail` fixtures checked in native+interpreter modes), with 6
-  output-checked worker/async stress reruns under alternate
-  `CRIPS_WORKERS`/`CRIPS_IO_WORKERS`/DNS settings (the script reports the base
-  `28 passed, 0 failed`).
+- Conformance: `47/47` files ok, `164` tests, compile-fail `38/38`, total
+  `202 passed`, `0 failed`.
+- Native fixtures: `29` checks passed (`25` fixture files plus `4`
+  `native_fail` native/interpreter checks), plus `6` output-checked reruns of
+  `WorkStealing.crips`/`AsyncIOCompletes.crips`/`AsyncCancelStress.crips` under
+  alternate `CRIPS_WORKERS`/`CRIPS_IO_WORKERS`/`CRIPS_DNS_WORKERS` settings (the
+  script counts the base pass total as `29 passed, 0 failed`).
 - Selfhost: fixed point OK (`build/cripsc2.c` = `build/cripsc3.c` byte-identical,
   benchmark ~30.5 s in this run); tests `23 run, 48 rejected`, `0 failed`.
 - Manual ASan+UBSan builds of generated C for `LeakFree`, `TextClosureLeak`,
-  `ScopeExact` passed cleanly with `ASAN_OPTIONS=detect_leaks=1`. The default
-  `tests/run_native_tests.sh` is **not** sanitizer-instrumented (it only sets
-  `ASAN_OPTIONS`); see `docs/SAFETY.md`/`docs/PARITY.md`.
+  `ScopeExact`, `MutableClosures`, and `MutableClosureLeak` passed cleanly with
+  `ASAN_OPTIONS=detect_leaks=1`. The default `tests/run_native_tests.sh` is
+  **not** sanitizer-instrumented (it only sets `ASAN_OPTIONS`); see
+  `docs/SAFETY.md`/`docs/PARITY.md`.
 - Benchmarks: committed artifacts (`benchmarks/REPORT.md`,
   `benchmarks/out/*`, metadata says 7-run baseline inputs) record geomean
   `1.181x` faster than Blood 0.0.22 and `1.089x` faster than Rust 1.100.1;
@@ -76,14 +75,15 @@ node benchmarks/measure_crips.mjs --runs 7
 - **Memory/ownership:** owned `Text` values carry allocation ownership; scope
   temp frames free temporary text at territorial/block scope; deterministic
   guards drop `Text`, `Cane` environments (refcounted closure environments),
-  `List`/`Box`/`Bytes`, `Map`/`Set`/`Deque`/`Arena`/`Cell`/`RefCell`, and
-  `Release` blueprints. Cross-set hidden region schemes are solved to a fixed
-  point across canes and impl methods and are used to refine dependency tracking.
-  Closure-returned views, aggregate/stored-view fields, lists/arrays/boxes and
-  view-returning closure fields propagate view origins; invalid escapes from
-  locals/`take` parameters/temporaries are rejected, while valid stored views
-  from `view`/`edit` parameters work in native and interpreter builds
-  (`ViewClosureFields`, `closure_return_view_*`, `stored_view_*`).
+  `List`/`Box`/`Bytes`, `Array`, `Map`/`Set`/`Deque`/`Arena`/`Cell`/`RefCell`,
+  and `Release` blueprints. Captured outer mutable `var`s use refcounted shared
+  capture cells with recursive mutex locking in native code (atomic `put!` RHS
+  updates) and refcounted shared-cell cleanup tokens in the interpreter;
+  immutable `let` captures remain cloned snapshots in native code. Multiple,
+  nested, returned, and spawned closures share mutations and release the final
+  cell value exactly once (`MutableClosures`, `MutableClosureLeak`).
+  Cross-set hidden region schemes are solved to a fixed point across canes and
+  impl methods and are used to refine dependency tracking.
   **Known checker gap:** the seed borrow checker does not run a repeated-
   iteration loop-move fixed point; see Audit caveats.
 - **Task runtime:** stackful user-level coroutines on the work-stealing pool;
@@ -91,49 +91,50 @@ node benchmarks/measure_crips.mjs --runs 7
   a dedicated blocking pool handles synchronous file/TCP/stdio calls; async
   DNS/file/TCP/UDP jobs use a generation-tagged refcounted handle table with
   cancellation/deadline wrappers, release/slot reuse, and shrinking slot tables.
-  Cancellation/timeouts are library-level APIs (`Async` jobs and
-  `Concurrency.CancellationToken`); there is no language-level task cancellation
-  propagation at `await`.
-- **Unsafe surface:** `RawPtr`/`Ptr<T>` type, `ptr-null`/`from-int`/`to-int`/`add`/`sub`/`diff`/`eq?`/`read`/`write!`/`copy!`/`addr`/`cast`, manual `alloc`/`realloc`/`dealloc`, unchecked arithmetic/casts/indexing, `asm` templates with `in`/`out`/`in-out` operand constraints, matching constraints and `clobber` clauses (checker-validated), popcount/clz/ctz/byte-swap/fence intrinsics (all gated by unsafe context).
+  File/TCP/UDP helpers use cancellation-aware cooperative nonblocking/poll waits
+  and unwind/release pool slots on cancel/deadline; DNS runs on an owned
+  cancellable resolver pool. Cancellation/timeouts are library-level APIs
+  (`Async` jobs and `Concurrency.CancellationToken`); there is no
+  language-level task cancellation propagation at `await`.
+- **Unsafe surface:** `RawPtr`/`Ptr<T>` type, `ptr-null`/`from-int`/`to-int`/
+  `add`/`sub`/`diff`/`eq?`/`read`/`write!`/`copy!`/`addr`/`cast`, manual
+  `alloc`/`realloc`/`dealloc`, unchecked arithmetic/casts/indexing, structured
+  `asm` operand clauses (`out`/`in`/`in-out`/`clobber`) with constraint/place
+  validation and interpreter emulation of common integer instructions,
+  popcount/clz/ctz/byte-swap/fence intrinsics (all gated by unsafe context).
 - **Standard library:** 30 `.crips` files including `Prelude` (29 standard sets;
   `Prelude`, `Math`, `TextUtil`, `Json`, `JsonParse`, `Iter`, `Unicode`,
   `Result`, `Csv`, `Path`, `Collections`, `CollectionsExtra`, `Bitset`,
   `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`, `Concurrency`, `Async`,
   `SmartPointers`, `Allocator`, `Io`, `Net`, `Sql`, `Random`, `Http`, `Reader`,
-  `Strings`, `Parallel`). Compiler-native generic `Rc`/`Arc`/`Weak`/`Cell`/
-  `RefCell`/`Arena`, `Map`/`HashMap`/`OrderedMap`, `Set`/`HashSet`/`OrderedSet`
-  (insertion-ordered bucketed hash storage), fixed-size `Array<T, N>` (length
-  type argument, constructors, bounds checks, cleanup), `Deque`, `Iterator`
+  `Strings`, `Parallel`). Compiler-native fixed-size generic `Array<T, N>`,
+  generic `Rc`/`Arc`/`Weak`/`Cell`/`RefCell`/`Arena`,
+  `Map`/`HashMap`/`OrderedMap`, `Set`/`HashSet`/`OrderedSet` (insertion-ordered
+  bucketed hash tables with structural hashing/equality), `Deque`, `Iterator`
   contract with `for` over user iterators, condition variables/barriers,
   explicit atomic orderings (`Relaxed`, `Acquire`, `Release`, `AcqRel`,
-  `SeqCst`), and SIMD types
-  `F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` plus 256-bit
-  `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32` with constructors, splat, lane
-  access/set, arithmetic, min/max, abs/neg/sqrt, fma, dot and horizontal
+  `SeqCst`), and SIMD types `F32x4`/`F64x2`/`I32x4`/`I64x2`/`U8x16` plus
+  256-bit `F32x8`/`F64x4`/`I32x8`/`I64x4`/`U8x32` with constructors, splat,
+  lane access/set, arithmetic, min/max, abs/neg/sqrt, fma, dot and horizontal
   reductions. Only contracts declared in `lib/` today are `Release`, `Copy`,
   `Iterator` (`Prelude`) and `Allocator` (`lib/Allocator.crips`).
 - **Parity:** the interpreter mirrors native behavior for the language and
   standard-library surfaces covered by the conformance suite; known differences
   and missing coverage are listed in `docs/PARITY.md`.
 
-## Remaining nuances (not tracked blockers; left open for other workstreams)
+## Remaining nuances (left open for other workstreams)
 
-- `Array<T, N>` supports fixed-size literals/constructors, bounds checks, and
-  cleanup; exotic array/allocator integration beyond that remains open
-  (`Allocator` is a contract/arena wrapper, not a general allocator ABI).
-- `Map`/`Set` use insertion-ordered bucketed hash tables; asymptotic performance
-  on very large keyspaces is not separately benchmarked and the
-  `HashMap`/`HashSet` names remain aliases.
-- SIMD coverage includes the explicit 128-bit and 256-bit families above;
-  exotic target-specific intrinsics are not exposed.
-- `asm` supports structured operand/matching constraints and clobbers; the
-  interpreter accepts only empty/`nop` templates, and exotic target-specific
-  asm forms remain outside the checked surface.
-- Async file/DNS/UDP/TCP helpers execute their blocking calls on the async
-  helper pool with tightened cancellation/helper ownership; cancellation/deadline
-  returns without waiting for the underlying helper, and scheduler workers are
-  never blocked. Synchronous blocking syscalls run on the dedicated blocking
-  pool. Interpreter async UDP/DNS/TCP are native-only.
+- SIMD/intrinsic breadth is the explicit 128-bit and 256-bit families above;
+  exotic target-specific intrinsics are not exposed. Inline `asm` has
+  structured operand constraints/clobbers with checker validation; the
+  interpreter emulates the listed common integer instructions and rejects other
+  instructions as native-only.
+- Async file/DNS/UDP/TCP helpers use cooperative cancellation-aware waits and
+  an owned cancellable DNS resolver pool; a low-level `getaddrinfo` already in
+  progress may finish on its resolver worker after its request/result is
+  discarded. Cancellation remains library-level (`Async` jobs and cancellation
+  token), not propagated at `await`. Synchronous blocking syscalls run on the
+  dedicated blocking pool. Interpreter async UDP/DNS/TCP are native-only.
 - `matmul` is ~2% behind Rust in the committed benchmark report and remains the
   documented benchmark caveat; the geomean gates pass in the committed snapshot.
 
@@ -149,10 +150,11 @@ Full reproducers and severity are in `docs/SAFETY.md` §6 and `docs/PARITY.md`
    reproducer in `docs/SAFETY.md` §6.1). Selfhost implements the repeated-
    iteration fixed point and rejects such cases for its subset; seed `borrow.rs`
    needs the same fix plus compile-fail/native regression tests.
-2. **Mutable closure captures differ between seed backends:** native seed
-   closures snapshot captures (mutation not visible outside), interpreter
-   closures share environment cells (mutation visible); selfhost has locked
-   shared cells. Do not rely on mutable captures in the seed implementation.
+2. **Closure-returned views and aggregate-stored views:** `crips check` accepts
+   a closure returning `(view Text)` of a local and a record with a stored view
+   field constructed from a local; native lowering fails in clang type checking
+   while the interpreter returns a value. Seed `borrow.rs` does not run full
+   escape/region checks on lambda bodies or aggregate-stored views.
 3. **Arithmetic parity/safety gaps:** interpreter binary `+ - * / %` does not
    overflow-check (`+ MAX 1` wraps in `--interp` but panics native); native
    inline `/` lacks `INT_MIN / -1` guard (C UB; runtime helper exists but is not
@@ -176,10 +178,12 @@ Full reproducers and severity are in `docs/SAFETY.md` §6 and `docs/PARITY.md`
    and its README notes export visibility is not enforced there and macro
    helpers (`gensym`, text helpers) are missing.
 
-Resolved in this worktree: the former closure-returned-view / aggregate-stored
-view checker/lowering gap now rejects invalid local/take/temporary view escapes
-and supports valid view-parameter stored views with native/interpreter parity
-(`closure_return_view_*`, `stored_view_*`, `ViewClosureFields`).
+Resolved since the previous audit snapshot: seed native and interpreter mutable
+closure captures now share refcounted/locked cells with deterministic cleanup;
+fixed-size generic `Array<T, N>`, insertion-ordered bucketed `Map`/`Set`,
+256-bit SIMD families, structured `asm` operand constraints/clobbers, and
+tightened async cancellation/unwinding are implemented and tested (see
+`docs/CONFORMANCE.md` and `docs/SAFETY.md` §6.5).
 
 ## Notes that save time
 

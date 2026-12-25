@@ -31,6 +31,11 @@
   (cane make-res ((id Int)) -> Resource
     (Resource "made" id))
 
+  (cane make-release-reader ((id Int)) -> (Cane () -> Int)
+    (do
+      (var r (Resource "captured" id))
+      (cane () -> Int (get r id))))
+
   (cane moved-local ((id Int)) -> ()
     (let r (make-res id))
     (let a r)
@@ -91,4 +96,11 @@
     (assert (== (get p y) 4))
     (assert (== (get q x) 4))
     (assert (== (get q y) 5))
-    (assert (== (copy-view p) 7))))
+    (assert (== (copy-view p) 7)))
+
+  (test "mutable capture releases once when closure is dropped"
+    (do
+      (let f (make-release-reader 40))
+      (assert (== (f) 40))
+      ())
+    (assert (== (read-text! ".crips-build/release_probe.txt") "40"))))

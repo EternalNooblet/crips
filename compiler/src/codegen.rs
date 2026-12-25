@@ -49,6 +49,7 @@ pub struct Codegen<'a> {
     task_order: Vec<String>,
     consts_needed: Vec<String>,
     label: u32,
+    cell_decls: HashSet<u32>,
 }
 
 #[derive(Clone)]
@@ -83,6 +84,7 @@ struct VarInfo {
     ty: Ty,
     guard: Option<String>,
     mutable: bool,
+    is_cell: bool,
 }
 
 #[derive(Clone)]
@@ -117,6 +119,7 @@ struct Capture {
     cty: String,
     expr: String, // expression in enclosing function at closure creation
     ty: Ty,
+    is_cell: bool,
 }
 
 #[derive(Clone)]
@@ -201,6 +204,7 @@ impl<'a> Codegen<'a> {
             task_order: Vec::new(),
             consts_needed: Vec::new(),
             label: 0,
+            cell_decls: HashSet::new(),
         }
     }
 
@@ -1170,12 +1174,97 @@ impl<'a> Codegen<'a> {
     fn moved_mark_stmt(&self, e: &Expr) -> String {
         if let ExprKind::Var(name) = &e.kind {
             if let Some(vi) = self.lookup_var(name) {
+                if vi.is_cell {
+                    return String::new();
+                }
                 if let Some(g) = vi.guard {
                     return format!("{}.alive = 0; ", g);
                 }
             }
         }
         String::new()
+    }
+
+    fn ensure_cell_drop_wrapper(&mut self, ty: &Ty) -> String {
+        let real = self.real(ty);
+        if !self.ty_needs_drop(&real) {
+            return "NULL".into();
+        }
+        let drop_h = self.ensure_drop_helper(&real);
+        if drop_h.is_empty() {
+            return "NULL".into();
+        }
+        let m = self.mangle(&real);
+        let key = format!("celldrop_{}", m);
+        let fname = format!("crips_celldrop_{}", sanitize(&m));
+        if self.helper_keys.contains(&key) {
+            return fname;
+        }
+        let ct = self.ctype(&real);
+        self.helper_keys.insert(key.clone());
+        let proto = format!("static void {}(void* p);", fname);
+        let def = format!("static void {}(void* p) {{ {}* v = ({}*)p; {}(v); }}", fname, ct, ct, drop_h);
+        self.helpers.push((key, proto, def));
+        fname
+    }
+
+    fn cell_clone_read(&mut self, vi: &VarInfo) -> Option<String> {
+        let real = self.real(&vi.ty);
+        if self.is_ptr_like(&real) || !self.ty_needs_drop(&real) {
+            return None;
+        }
+        let h = self.ensure_helper("clone", &real);
+        let ct = self.ctype(&real);
+        let p = vi.c_name.clone();
+        let cv = self.fresh("cv");
+        Some(format!(
+            "({{ crips_cell_lock({p}); {ct} {cv} = {h}(*({p})); crips_cell_unlock({p}); {cv}; }})",
+            p = p,
+            ct = ct,
+            cv = cv
+        ))
+    }
+
+    fn build_owned_expr(&mut self, e: &Expr) -> String {
+        if let ExprKind::Var(name) = &e.kind {
+            if let Some(vi) = self.lookup_var(name) {
+                if vi.is_cell {
+                    if let Some(clone) = self.cell_clone_read(&vi) {
+                        return clone;
+                    }
+                }
+            }
+        }
+        self.build_expr(e)
+    }
+
+    fn build_owned_val(&mut self, e: &Expr) -> String {
+        if let ExprKind::Var(name) = &e.kind {
+            if let Some(vi) = self.lookup_var(name) {
+                if vi.is_cell {
+                    if let Some(clone) = self.cell_clone_read(&vi) {
+                        return clone;
+                    }
+                }
+            }
+        }
+        self.build_val(e)
+    }
+
+    fn build_owned_expected_val(&mut self, e: &Expr, expected: &Ty) -> String {
+        let et = self.real(expected);
+        if !matches!(et, Ty::Any(_, _)) {
+            if let ExprKind::Var(name) = &e.kind {
+                if let Some(vi) = self.lookup_var(name) {
+                    if vi.is_cell {
+                        if let Some(clone) = self.cell_clone_read(&vi) {
+                            return clone;
+                        }
+                    }
+                }
+            }
+        }
+        self.build_expected_val(e, expected)
     }
 
     fn maybe_clone_value(&mut self, ty: &Ty, expr: String) -> String {
@@ -2107,6 +2196,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         self.scopes.clear();
         self.scopes.push(HashMap::new());
         self.loops.clear();
+        self.cell_decls = HashSet::new();
         match &job.kind {
             JobKind::Cane { canon, subst } => {
                 let info = self.prog.canes.get(canon).cloned().unwrap();
@@ -2125,18 +2215,18 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                             guards.push_str(&stmt);
                             self.scopes.last_mut().unwrap().insert(
                                 p.name.clone(),
-                                VarInfo { c_name: cname, ty: inner.clone(), guard: Some(gv), mutable: false },
+                                VarInfo { c_name: cname, ty: inner.clone(), guard: Some(gv), mutable: false, is_cell: false },
                             );
                         } else {
                             self.scopes.last_mut().unwrap().insert(
                                 p.name.clone(),
-                                VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                                VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit, is_cell: false },
                             );
                         }
                     } else {
                         self.scopes.last_mut().unwrap().insert(
                             p.name.clone(),
-                            VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                            VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit, is_cell: false },
                         );
                     }
                     params.push(format!("{} {}", cty, argname));
@@ -2149,6 +2239,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 if let Some(loop_def) = self.try_emit_accum_loop(&info, &job.c_name, &params, &param_names, &ret_cty) {
                     return loop_def;
                 }
+                self.cell_decls = captured_decl_ids(&info.def.body, self.prog);
                 let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
                 let body = self.emit_seq_expr_mode(&info.def.body, ptr_ret, true);
                 format!("static {} {}({}) {{ {} return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, guards, body)
@@ -2170,18 +2261,18 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                             guards.push_str(&stmt);
                             self.scopes.last_mut().unwrap().insert(
                                 p.name.clone(),
-                                VarInfo { c_name: cname, ty: inner.clone(), guard: Some(gv), mutable: false },
+                                VarInfo { c_name: cname, ty: inner.clone(), guard: Some(gv), mutable: false, is_cell: false },
                             );
                         } else {
                             self.scopes.last_mut().unwrap().insert(
                                 p.name.clone(),
-                                VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                                VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit, is_cell: false },
                             );
                         }
                     } else {
                         self.scopes.last_mut().unwrap().insert(
                             p.name.clone(),
-                            VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit },
+                            VarInfo { c_name: argname.clone(), ty: eff.clone(), guard: None, mutable: p.mode == Mode::Edit, is_cell: false },
                         );
                     }
                     params.push(format!("{} {}", cty, argname));
@@ -2190,6 +2281,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let rparams: Vec<(String, Ty)> = m.sig.params.iter().map(|p| (p.name.clone(), self.real(&p.ty))).collect();
                 let safe = crate::range::analyze_body(self.prog, &m.def.body, &rparams);
                 self.safe_ops.extend(safe);
+                self.cell_decls = captured_decl_ids(&m.def.body, self.prog);
                 let ptr_ret = self.is_ptr_like(&self.cur_ret.clone());
                 let body = self.emit_seq_expr_mode(&m.def.body, ptr_ret, true);
                 format!("static {} {}({}) {{ {} return {}; }}", ret_cty, job.c_name, if params.is_empty() { "void".into() } else { params.join(", ") }, guards, body)
@@ -2201,6 +2293,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 self.cur_ret = ty.clone();
                 let safe = crate::range::analyze_body(self.prog, &[ci.value.clone()], &[]);
                 self.safe_ops.extend(safe);
+                self.cell_decls = captured_decl_ids(std::slice::from_ref(&ci.value), self.prog);
                 let val = self.build_expr(&ci.value);
                 let ct = self.ctype(&ty);
                 let clone = self.ensure_helper("clone", &ty);
@@ -2215,13 +2308,22 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             JobKind::Thunk { params, ret, body, captures, env_name, subst } => {
                 self.cur_subst = subst.clone();
                 self.cur_ret = ret.clone();
+                self.cell_decls = captured_decl_ids(body, self.prog);
                 // captured vars live in env struct
                 let env_var = format!("__env");
                 for cap in captures {
-                    self.scopes.last_mut().unwrap().insert(
-                        cap.name.clone(),
-                        VarInfo { c_name: format!("((({}*){})->{})", env_name, env_var, cap.c_name), ty: Ty::Error, guard: None, mutable: false },
-                    );
+                    if cap.is_cell {
+                        let field = format!("((({}*){})->{})", env_name, env_var, cap.c_name);
+                        self.scopes.last_mut().unwrap().insert(
+                            cap.name.clone(),
+                            VarInfo { c_name: field, ty: cap.ty.clone(), guard: None, mutable: true, is_cell: true },
+                        );
+                    } else {
+                        self.scopes.last_mut().unwrap().insert(
+                            cap.name.clone(),
+                            VarInfo { c_name: format!("((({}*){})->{})", env_name, env_var, cap.c_name), ty: Ty::Error, guard: None, mutable: false, is_cell: false },
+                        );
+                    }
                 }
                 let mut params_c = Vec::new();
                 let mut guards = String::new();
@@ -2234,18 +2336,18 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                             guards.push_str(&stmt);
                             self.scopes.last_mut().unwrap().insert(
                                 name.clone(),
-                                VarInfo { c_name: cname, ty: ty.clone(), guard: Some(gv), mutable: false },
+                                VarInfo { c_name: cname, ty: ty.clone(), guard: Some(gv), mutable: false, is_cell: false },
                             );
                         } else {
                             self.scopes.last_mut().unwrap().insert(
                                 name.clone(),
-                                VarInfo { c_name: argname.clone(), ty: eff, guard: None, mutable: false },
+                                VarInfo { c_name: argname.clone(), ty: eff, guard: None, mutable: false, is_cell: false },
                             );
                         }
                     } else {
                         self.scopes.last_mut().unwrap().insert(
                             name.clone(),
-                            VarInfo { c_name: argname.clone(), ty: eff, guard: None, mutable: *mode == Mode::Edit },
+                            VarInfo { c_name: argname.clone(), ty: eff, guard: None, mutable: *mode == Mode::Edit, is_cell: false },
                         );
                     }
                     params_c.push(format!("{} {}", cty, argname));
@@ -2465,29 +2567,51 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     };
                     let cty = self.ctype(&vt);
                     let declared_any = matches!(vt, Ty::Any(_, _));
+                    let decl_id = self.prog.let_decl_ids.get(&e.id).copied();
+                    let is_cell = *mutable && decl_id.map(|id| self.cell_decls.contains(&id)).unwrap_or(false);
                     if !declared_any {
                         stmts.push_str(&self.moved_mark_stmt(value));
                     }
                     let val = if self.is_ptr_like(&vt) {
                         self.build_ret_expr(value)
                     } else {
-                        self.build_expected_val(value, &vt)
+                        self.build_owned_expected_val(value, &vt)
                     };
-                    if let Some((gstmt, cname, gv)) = self.make_guard(&vt, &val) {
+                    if is_cell {
+                        let val = if self.ty_has_text(&vt) {
+                            self.walk_wrap(&vt, &val, false, false)
+                        } else {
+                            val
+                        };
+                        let drop_fn = self.ensure_cell_drop_wrapper(&vt);
+                        let cname = self.fresh(&format!("cell_{}", sanitize(name)));
+                        let gv = self.fresh("cg");
+                        stmts.push_str(&format!(
+                            "{}* {} = ({}*)crips_cell_alloc(sizeof({}), {}); *{} = {}; ",
+                            cty, cname, cty, cty, drop_fn, cname, val
+                        ));
+                        stmts.push_str(&format!(
+                            "__attribute__((cleanup(crips_cell_guard_cleanup))) crips_cell_guard {} = {{ (void**)&{} }}; ",
+                            gv, cname
+                        ));
+                        self.scopes.last_mut().unwrap().insert(
+                            name.clone(),
+                            VarInfo { c_name: cname, ty: vt, guard: None, mutable: *mutable, is_cell: true },
+                        );
+                    } else if let Some((gstmt, cname, gv)) = self.make_guard(&vt, &val) {
                         stmts.push_str(&gstmt);
                         self.scopes.last_mut().unwrap().insert(
                             name.clone(),
-                            VarInfo { c_name: cname, ty: vt, guard: Some(gv), mutable: *mutable },
+                            VarInfo { c_name: cname, ty: vt, guard: Some(gv), mutable: *mutable, is_cell: false },
                         );
                     } else {
                         let cname = self.fresh(&format!("v_{}", sanitize(name)));
                         stmts.push_str(&format!("{} {} = {}; ", cty, cname, val));
                         self.scopes.last_mut().unwrap().insert(
                             name.clone(),
-                            VarInfo { c_name: cname, ty: vt, guard: None, mutable: *mutable },
+                            VarInfo { c_name: cname, ty: vt, guard: None, mutable: *mutable, is_cell: false },
                         );
                     }
-                    let _ = mutable;
                     if is_last {
                         last_val = "0".into();
                     }
@@ -2499,7 +2623,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         let raw = if view_ret && self.is_ptr_like(&lt) {
                             self.build_ret_expr(e)
                         } else {
-                            self.build_val(e)
+                            self.build_owned_val(e)
                         };
                         last_val = if need_frame && self.ty_has_text(&lt) {
                             self.walk_wrap(&lt, &raw, true, fn_body)
@@ -2557,16 +2681,31 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             }
             ExprKind::Var(name) => self.build_var(e, name),
             ExprKind::Call(callee, args) => self.build_call(e, callee, args),
-            ExprKind::Let { name, ty, value, .. } => {
+            ExprKind::Let { mutable, name, ty, value } => {
                 let vt = match ty {
                     Some(_) => self.prog.let_decl_ty.get(&e.id).map(|t| self.real(t)).unwrap_or_else(|| self.real(&self.prog.expr_type(value.id))),
                     None => self.real(&self.prog.expr_type(value.id)),
                 };
                 let cty = self.ctype(&vt);
                 let declared_any = matches!(vt, Ty::Any(_, _));
+                let decl_id = self.prog.let_decl_ids.get(&e.id).copied();
+                let is_cell = *mutable && decl_id.map(|id| self.cell_decls.contains(&id)).unwrap_or(false);
                 let pre = if declared_any { String::new() } else { self.moved_mark_stmt(value) };
-                let val = self.build_expected_val(value, &vt);
-                if let Some((gstmt, _cname, gv)) = self.make_guard(&vt, &val) {
+                let val = self.build_owned_expected_val(value, &vt);
+                if is_cell {
+                    let val = if self.ty_has_text(&vt) {
+                        self.walk_wrap(&vt, &val, false, false)
+                    } else {
+                        val
+                    };
+                    let drop_fn = self.ensure_cell_drop_wrapper(&vt);
+                    let cname = self.fresh(&format!("cell_{}", sanitize(name)));
+                    let gv = self.fresh("cg");
+                    format!(
+                        "({{ {} {}* {} = ({}*)crips_cell_alloc(sizeof({}), {}); *{} = {}; __attribute__((cleanup(crips_cell_guard_cleanup))) crips_cell_guard {} = {{ (void**)&{} }}; (void){}; 0; }})",
+                        pre, cty, cname, cty, cty, drop_fn, cname, val, gv, cname, gv
+                    )
+                } else if let Some((gstmt, _cname, gv)) = self.make_guard(&vt, &val) {
                     format!("({{ {}{} (void){}; 0; }})", pre, gstmt, gv)
                 } else {
                     let cname = self.fresh(&format!("v_{}", sanitize(name)));
@@ -2574,15 +2713,16 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 }
             }
             ExprKind::Put { object, field, value } => {
-                let vi = self.lookup_var(object);
-                let guard = vi.as_ref().and_then(|v| v.guard.clone());
-                let (cname, ty) = match vi {
-                    Some(v) => (v.c_name, v.ty),
+                let vi = match self.lookup_var(object) {
+                    Some(v) => v,
                     None => {
                         self.error(format!("put! target '{}' not found in native codegen", object));
                         return "0".into();
                     }
                 };
+                let guard = vi.guard.clone();
+                let cname = vi.c_name.clone();
+                let ty = vi.ty.clone();
                 let expected = if let Some(fname) = field {
                     self.field_ty_of(&ty, fname).unwrap_or_else(|| self.real(&self.prog.expr_type(value.id)))
                 } else {
@@ -2595,9 +2735,25 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let v = if self.is_ptr_like(&expected_real) {
                     self.build_ret_expr(value)
                 } else {
-                    let v = self.build_expected_val(value, &expected);
+                    let v = self.build_owned_expected_val(value, &expected);
                     self.stored_value(value, &expected, v)
                 };
+                if vi.is_cell {
+                    let p = vi.c_name;
+                    let target = if let Some(fname) = field {
+                        let cfield = format!("f_{}", sanitize(fname));
+                        format!("((*({})).{})", p, cfield)
+                    } else {
+                        format!("(*({}))", p)
+                    };
+                    let drop_old = self.drop_value_stmt(&expected, &target);
+                    let cty = self.ctype(&expected_real);
+                    let nv = self.fresh("nv");
+                    return format!(
+                        "({{ crips_cell_lock({p}); {} {} {} = {}; {} {} = {}; crips_cell_unlock({p}); 0; }})",
+                        pre, cty, nv, v, drop_old, target, nv, p = p
+                    );
+                }
                 let (target, ptr_like) = if let Some(fname) = field {
                     let cfield = format!("f_{}", sanitize(fname));
                     if self.is_ptr_like(&ty) {
@@ -2644,11 +2800,14 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             ExprKind::Get { object, field } => {
                 let ot = self.real(&self.prog.expr_type(object.id));
                 let res_ty = self.real(&self.prog.expr_type(e.id));
-                let oc = self.build_expr(object);
                 let cfield = format!("f_{}", sanitize(field));
                 let base = if self.is_ptr_like(&ot) {
+                    let oc = self.build_expr(object);
                     format!("({}->{})", oc, cfield)
+                } else if let Some(lv) = self.build_lvalue(object) {
+                    format!("(({}).{})", lv, cfield)
                 } else {
+                    let oc = self.build_expr(object);
                     format!("(({}).{})", oc, cfield)
                 };
                 let field_ty = self.field_ty_of(&ot, field).map(|t| self.real(&t));
@@ -2665,8 +2824,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             }
             ExprKind::If { cond, then_branch, else_branch } => {
                 let c = self.build_expr(cond);
-                let t = self.build_val(then_branch);
-                let el = self.build_val(else_branch);
+                let t = self.build_owned_val(then_branch);
+                let el = self.build_owned_val(else_branch);
                 let tt = self.real(&self.prog.expr_type(then_branch.id));
                 let et = self.real(&self.prog.expr_type(else_branch.id));
                 if !tt.is_never() && !et.is_never() {
@@ -2716,7 +2875,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         } else {
                             String::new()
                         };
-                        let val = self.build_expr(v);
+                        let val = self.build_owned_val(v);
                         let val = self.walk_wrap(&ctx.result_ty, &val, true, true);
                         return format!("({{ {} {} = {}; break; }})", pre, rv, val);
                     }
@@ -2736,7 +2895,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                             return format!("({{ return ({})({}); }})", ret_cty, val);
                         }
                         let pre = if matches!(exp_real, Ty::Any(_, _)) { String::new() } else { self.moved_mark_stmt(v) };
-                        let val = self.build_expected_val(v, &expected);
+                        let val = self.build_owned_expected_val(v, &expected);
                         let val = if matches!(exp_real, Ty::Any(_, _)) {
                             self.clear_any_origin(val, &exp_real)
                         } else {
@@ -2824,6 +2983,9 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 if matches!(vi.ty, Ty::View(_) | Ty::Edit(_)) {
                     return None;
                 }
+                if vi.is_cell {
+                    return Some(format!("(*({}))", vi.c_name));
+                }
                 Some(vi.c_name)
             }
             ExprKind::Get { object, field } => {
@@ -2845,6 +3007,18 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
 
     fn build_var(&mut self, e: &Expr, name: &str) -> String {
         if let Some(vi) = self.lookup_var(name) {
+            if vi.is_cell {
+                let real = self.real(&vi.ty);
+                let ct = self.ctype(&real);
+                let p = vi.c_name.clone();
+                let cv = self.fresh("cv");
+                return format!(
+                    "({{ crips_cell_lock({p}); {ct} {cv} = *({p}); crips_cell_unlock({p}); {cv}; }})",
+                    p = p,
+                    ct = ct,
+                    cv = cv
+                );
+            }
             return vi.c_name;
         }
         match self.prog.resolved.get(&e.id).cloned() {
@@ -3018,7 +3192,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                         mark_pre.push_str(&self.moved_mark_stmt(a));
                     }
                 }
-                let mut code = self.build_expr(a);
+                let mut code = self.build_owned_expr(a);
                 if let Some(exp) = expected_fields.get(i) {
                     let exp = self.real(exp);
                     if self.is_ptr_like(&exp) {
@@ -3129,7 +3303,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 if self.is_ptr_like(&ty) {
                     (self.build_val(a), pre)
                 } else {
-                    (self.build_expr(a), pre)
+                    (self.build_owned_expr(a), pre)
                 }
             }
             Mode::View => {
@@ -3619,14 +3793,14 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 if let Some((gstmt, cname, gv)) = self.make_guard(ty, &init) {
                     binds.push_str(&gstmt);
                     if let Some(scope) = self.scopes.last_mut() {
-                        scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: Some(gv), mutable: false });
+                        scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: Some(gv), mutable: false, is_cell: false });
                     }
                 } else {
                     let cty = self.ctype(ty);
                     let cname = self.fresh(&format!("pb_{}", sanitize(name)));
                     binds.push_str(&format!("{} {} = {}; ", cty, cname, init));
                     if let Some(scope) = self.scopes.last_mut() {
-                        scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: None, mutable: false });
+                        scope.insert(name.clone(), VarInfo { c_name: cname, ty: ty.clone(), guard: None, mutable: false, is_cell: false });
                     }
                 }
                 "1".into()
@@ -3861,6 +4035,20 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         for (name, _) in &free {
             if let Some(vi) = self.lookup_var(name) {
                 let vi_real = self.real(&vi.ty);
+                if vi.is_cell {
+                    let val_ct = self.ctype(&vi_real);
+                    let cty = format!("{}*", val_ct);
+                    let expr = format!("({})crips_cell_retain((void*)({}))", cty, vi.c_name);
+                    captures.push(Capture {
+                        name: name.clone(),
+                        c_name: format!("c_{}", sanitize(name)),
+                        cty,
+                        expr,
+                        ty: vi_real,
+                        is_cell: true,
+                    });
+                    continue;
+                }
                 let cty = self.ctype(&vi_real);
                 let mut expr = vi.c_name.clone();
                 if !self.is_ptr_like(&vi_real) && self.ty_needs_drop(&vi_real) {
@@ -3872,7 +4060,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 if self.ty_has_text(&vi_real) {
                     expr = self.walk_wrap(&vi_real, &expr, false, false);
                 }
-                captures.push(Capture { name: name.clone(), c_name: format!("c_{}", sanitize(name)), cty, expr, ty: vi_real });
+                captures.push(Capture { name: name.clone(), c_name: format!("c_{}", sanitize(name)), cty, expr, ty: vi_real, is_cell: false });
             }
         }
         let _ = &mut cap_guard_pre;
@@ -3890,6 +4078,10 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         let dtor_name = format!("crips_env_dtor_{}", env_id);
         let mut dtor_body = String::new();
         for c in &captures {
+            if c.is_cell {
+                dtor_body.push_str(&format!("crips_cell_release(e->{}); ", c.c_name));
+                continue;
+            }
             let cty_real = self.real(&c.ty);
             if self.ty_needs_drop(&cty_real) {
                 let h = self.ensure_drop_helper(&cty_real);
@@ -4023,6 +4215,12 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             ExprKind::Var(name) => {
                 let vi = self.lookup_var(name)?;
                 let t = self.real(&vi.ty);
+                if vi.is_cell {
+                    if self.is_ptr_like(&t) {
+                        return Some(format!("(**({}))", vi.c_name));
+                    }
+                    return Some(format!("(*({}))", vi.c_name));
+                }
                 if self.is_ptr_like(&t) {
                     Some(format!("(*({}))", vi.c_name))
                 } else {
@@ -4106,15 +4304,15 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         };
         match name {
             "and" | "or" => {
-                let a = self.build_expr(&args[0]);
-                let b = self.build_expr(&args[1]);
+                let a = self.build_val(&args[0]);
+                let b = self.build_val(&args[1]);
                 if name == "and" { format!("(({}) && ({}))", a, b) } else { format!("(({}) || ({}))", a, b) }
             }
             "+" | "-" | "*" | "/" | "%" => {
                 let n = args.len();
                 if n == 1 {
                     let t = arg_ty(self, 0);
-                    let a = self.build_expr(&args[0]);
+                    let a = self.build_val(&args[0]);
                     if matches!(t, Ty::Float(_)) {
                         return format!("(-({}))", a);
                     }
@@ -4137,8 +4335,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     return format!("({{ {} __v = {}; if (__v == {}_MIN) crips_panic(\"integer overflow\"); -__v; }})", ct, a, ct);
                 }
                 let t = self.real(&self.prog.expr_type(call.id));
-                let a = self.build_expr(&args[0]);
-                let b = self.build_expr(&args[1]);
+                let a = self.build_val(&args[0]);
+                let b = self.build_val(&args[1]);
                 if matches!(t, Ty::Float(_)) {
                     return format!("(({}) {} ({}))", a, if name == "%" { "" } else { name }, b);
                 }
@@ -4200,16 +4398,16 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     format!("(!{}({}, {}))", h, a, b)
                 }
             }
-            "not" => format!("(!({}))", self.build_expr(&args[0])),
+            "not" => format!("(!({}))", self.build_val(&args[0])),
             "min" | "max" => {
-                let a = self.build_expr(&args[0]);
-                let b = self.build_expr(&args[1]);
+                let a = self.build_val(&args[0]);
+                let b = self.build_val(&args[1]);
                 let op = if name == "min" { "<" } else { ">" };
                 format!("(({} {} {}) ? ({}):({}))", a, op, b, a, b)
             }
             "abs" => {
                 let t = arg_ty(self, 0);
-                let a = self.build_expr(&args[0]);
+                let a = self.build_val(&args[0]);
                 if matches!(t, Ty::Float(_)) {
                     format!("(({}) < 0 ? -({}) : ({}))", a, a, a)
                 } else {
@@ -4234,7 +4432,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             "text-contains" => format!("crips_text_contains({}, {})", self.build_val(&args[0]), self.build_val(&args[1])),
             "text-starts-with" => format!("crips_text_starts({}, {})", self.build_val(&args[0]), self.build_val(&args[1])),
             "text-ends-with" => format!("crips_text_ends({}, {})", self.build_val(&args[0]), self.build_val(&args[1])),
-            "text-slice" | "slice" => format!("crips_text_slice({}, {}, {})", self.build_val(&args[0]), self.build_expr(&args[1]), self.build_expr(&args[2])),
+            "text-slice" | "slice" => format!("crips_text_slice({}, {}, {})", self.build_val(&args[0]), self.build_val(&args[1]), self.build_val(&args[2])),
             "text-split" => {
                 let t = self.real(&self.prog.expr_type(call.id));
                 let elem = Ty::Text;
@@ -4247,10 +4445,10 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     s, sep, lname, lname, lname
                 )
             }
-            "char-code" => format!("((int64_t)({}))", self.build_expr(&args[0])),
-            "text-from-char" => format!("crips_char_to_str({})", self.build_expr(&args[0])),
-            "int->text" => format!("crips_i64_to_str((int64_t)({}))", self.build_expr(&args[0])),
-            "float->text" => format!("crips_f64_to_str((double)({}))", self.build_expr(&args[0])),
+            "char-code" => format!("((int64_t)({}))", self.build_val(&args[0])),
+            "text-from-char" => format!("crips_char_to_str({})", self.build_val(&args[0])),
+            "int->text" => format!("crips_i64_to_str((int64_t)({}))", self.build_val(&args[0])),
+            "float->text" => format!("crips_f64_to_str((double)({}))", self.build_val(&args[0])),
             "print" => format!("(crips_print_str({}), 0)", self.build_val(&args[0])),
             "println" => {
                 if args.is_empty() {
@@ -4335,7 +4533,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let elem_is_view = matches!(elem, Ty::View(_) | Ty::Edit(_));
                 let mut body = format!("{} __l = crips_new_{}(); ", lname, lname);
                 for a in args {
-                    let mut c = if elem_is_view { self.build_expr(a) } else { self.build_val(a) };
+                    let mut c = if elem_is_view { self.build_expr(a) } else { self.build_owned_val(a) };
                     let at = self.real(&self.prog.expr_type(a.id));
                     if !elem_is_view && !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
                         let h = self.ensure_helper("clone", &elem);
@@ -4368,7 +4566,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 );
                 let elem_is_view = matches!(elem, Ty::View(_) | Ty::Edit(_));
                 for (i, a) in args.iter().enumerate() {
-                    let mut c = if elem_is_view { self.build_expr(a) } else { self.build_val(a) };
+                    let mut c = if elem_is_view { self.build_expr(a) } else { self.build_owned_val(a) };
                     let at = self.real(&self.prog.expr_type(a.id));
                     if !elem_is_view && !self.type_is_copy(&elem) && matches!(at, Ty::View(_) | Ty::Edit(_)) {
                         let h = self.ensure_helper("clone", &elem);
@@ -4397,7 +4595,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     String::new()
                 };
                 let elem_is_view = matches!(elem, Ty::View(_) | Ty::Edit(_));
-                let fill_val = if elem_is_view { self.build_expr(fill_arg) } else { self.build_val(fill_arg) };
+                let fill_val = if elem_is_view { self.build_expr(fill_arg) } else { self.build_owned_val(fill_arg) };
                 let fill_code = self.stored_value(fill_arg, &elem, fill_val);
                 let drop_elem = self.ensure_drop_helper(&self.real(&elem));
                 let init = format!(
@@ -4490,7 +4688,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let at2 = self.real(&self.prog.expr_type(args[2].id));
                 let borrowed2 = matches!(at2, Ty::View(_) | Ty::Edit(_));
                 let pre = if moved && !self.type_is_copy(&elem) && !borrowed2 { self.moved_mark_stmt(&args[2]) } else { String::new() };
-                let v = self.build_val(&args[2]);
+                let v = self.build_owned_val(&args[2]);
                 let v = self.stored_value(&args[2], &elem, v);
                 let idx = self.build_expr(&args[1]);
                 match &inner {
@@ -4550,7 +4748,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let at1 = self.real(&self.prog.expr_type(args[1].id));
                 let borrowed1 = matches!(at1, Ty::View(_) | Ty::Edit(_));
                 let pre = if !self.type_is_copy(&moved_elem) && !borrowed1 { self.moved_mark_stmt(&args[1]) } else { String::new() };
-                let v = self.build_val(&args[1]);
+                let v = self.build_owned_val(&args[1]);
                 let v = self.stored_value(&args[1], &moved_elem, v);
                 match &inner {
                     Ty::Named(c, a2) if c == "Prelude.List" => {
@@ -4629,7 +4827,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let at0 = self.real(&self.prog.expr_type(args[0].id));
                 let borrowed0 = matches!(at0, Ty::View(_) | Ty::Edit(_));
                 let pre = if !self.type_is_copy(&elem) && !borrowed0 { self.moved_mark_stmt(&args[0]) } else { String::new() };
-                let v = self.build_val(&args[0]);
+                let v = self.build_owned_expr(&args[0]);
                 let v = self.stored_value(&args[0], &elem, v);
                 format!("({{ {}{}* __b = ({}*)crips_xmalloc(sizeof({})); *__b = {}; __b; }})", pre, ect, ect, ect, v)
             }
@@ -4642,7 +4840,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 format!("{}({})", h, val)
             }
             "range" => {
-                format!("((crips_range){{ .start = (int64_t)({}), .end = (int64_t)({}) }})", self.build_expr(&args[0]), self.build_expr(&args[1]))
+                format!("((crips_range){{ .start = (int64_t)({}), .end = (int64_t)({}) }})", self.build_val(&args[0]), self.build_val(&args[1]))
             }
             "panic" => format!("crips_panic_str({})", self.build_val(&args[0])),
             "assert" => {
@@ -4682,8 +4880,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 let clone = self.ensure_helper("clone", &pty);
                 format!("({{ {} __p = {}({}); crips_push_{}(&__p.f_context, crips_str_clone({})); __p; }})", self.ctype(&pty), clone, p, lname, m)
             }
-            "bytes-zero" => format!("crips_bytes_zeros((int64_t)({}))", self.build_expr(&args[0])),
-            "bytes-filled" => format!("crips_bytes_filled((int64_t)({}), (uint8_t)({}))", self.build_expr(&args[0]), self.build_expr(&args[1])),
+            "bytes-zero" => format!("crips_bytes_zeros((int64_t)({}))", self.build_val(&args[0])),
+            "bytes-filled" => format!("crips_bytes_filled((int64_t)({}), (uint8_t)({}))", self.build_val(&args[0]), self.build_val(&args[1])),
             "to-i64" | "to-u64" | "to-usize" | "to-u8" | "to-i32" | "to-u32" | "to-f64" | "to-f32" => {
                 let target = match name {
                     "to-i64" => "int64_t".to_string(),
@@ -4695,11 +4893,11 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                     "to-f64" => "double".to_string(),
                     _ => "float".to_string(),
                 };
-                format!("(({})({}))", target, self.build_expr(&args[0]))
+                format!("(({})({}))", target, self.build_val(&args[0]))
             }
             "&" | "|" | "^" | "<<" | ">>" => {
-                let a = self.build_expr(&args[0]);
-                let b = self.build_expr(&args[1]);
+                let a = self.build_val(&args[0]);
+                let b = self.build_val(&args[1]);
                 format!("(({}) {} ({}))", a, name, b)
             }
             "text-concat-many" => {
@@ -4841,8 +5039,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             "unchecked-add" | "unchecked-sub" | "unchecked-mul" | "unchecked-div" | "unchecked-rem" => {
                 let t = self.real(&self.prog.expr_type(call.id));
                 let ct = self.ctype(&t);
-                let a = self.build_expr(&args[0]);
-                let b = self.build_expr(&args[1]);
+                let a = self.build_val(&args[0]);
+                let b = self.build_val(&args[1]);
                 let op = match name {
                     "unchecked-add" => "+",
                     "unchecked-sub" => "-",
@@ -4859,7 +5057,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             "unchecked-neg" => {
                 let t = self.real(&self.prog.expr_type(call.id));
                 let ct = self.ctype(&t);
-                let a = self.build_expr(&args[0]);
+                let a = self.build_val(&args[0]);
                 format!("(({})(-({})))", ct, a)
             }
             "unchecked-at" => {
@@ -6370,7 +6568,12 @@ fn collect_free_vars(exprs: &[Expr], locals: &mut HashSet<String>, out: &mut Vec
                 collect_free_vars(args, locals, out);
             }
             ExprKind::Get { object, .. } => collect_free_vars(std::slice::from_ref(&**object), locals, out),
-            ExprKind::Put { value, .. } => collect_free_vars(std::slice::from_ref(&**value), locals, out),
+            ExprKind::Put { object, value, .. } => {
+                if !locals.contains(object) && !out.iter().any(|(n, _)| n == object) {
+                    out.push((object.clone(), Ty::Error));
+                }
+                collect_free_vars(std::slice::from_ref(&**value), locals, out);
+            }
             ExprKind::If { cond, then_branch, else_branch } => {
                 collect_free_vars(std::slice::from_ref(&**cond), locals, out);
                 collect_free_vars(std::slice::from_ref(&**then_branch), locals, out);

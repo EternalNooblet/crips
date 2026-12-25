@@ -1,0 +1,103 @@
+(set ConformanceMutableClosures
+  (blueprint CounterBox
+    (value Int))
+
+  (cane make-counter ((start Int)) -> (Cane () -> Int)
+    (do
+      (var n start)
+      (cane () -> Int
+        (do
+          (put! n (+ n 1))
+          n))))
+
+  (cane make-accumulator ((prefix (take Text))) -> (Cane (Text) -> Text)
+    (do
+      (var buf prefix)
+      (cane ((s Text)) -> Text
+        (do
+          (put! buf (text-concat buf s))
+          buf))))
+
+  (cane make-holder ((start Int)) -> (Cane () -> Int)
+    (do
+      (var n start)
+      (cane () -> Int
+        (do
+          (let inner (cane () -> Int
+            (do
+              (put! n (+ n 1))
+              n)))
+          (inner)))))
+
+  (test "mutating outer var from a closure is shared with outer scope"
+    (var count 0)
+    (let inc (cane () -> Int
+      (do
+        (put! count (+ count 1))
+        count)))
+    (let peek (cane () -> Int count))
+    (assert (== (inc) 1))
+    (assert (== (peek) 1))
+    (assert (== count 1))
+    (put! count 10)
+    (assert (== (inc) 11))
+    (assert (== (peek) 11))
+    (assert (== count 11)))
+
+  (test "multiple closures share one mutable capture"
+    (var shared 5)
+    (let bump (cane () -> Int
+      (do
+        (put! shared (+ shared 1))
+        shared)))
+    (let dbl (cane () -> Int
+      (do
+        (put! shared (* shared 2))
+        shared)))
+    (let read (cane () -> Int shared))
+    (assert (== (bump) 6))
+    (assert (== (dbl) 12))
+    (assert (== (bump) 13))
+    (assert (== (read) 13))
+    (assert (== shared 13)))
+
+  (test "closure returned from a cane keeps its shared cell alive"
+    (let c1 (make-counter 10))
+    (let c2 (make-counter 100))
+    (assert (== (c1) 11))
+    (assert (== (c1) 12))
+    (assert (== (c2) 101))
+    (assert (== (c1) 13))
+    (let acc (make-accumulator "a:"))
+    (assert (== (acc "one") "a:one"))
+    (assert (== (acc "two") "a:onetwo"))
+    (let h (make-holder 5))
+    (assert (== (h) 6))
+    (assert (== (h) 7)))
+
+  (test "mutable captures support fields, edits, and text replacement"
+    (var box (CounterBox 1))
+    (let bump-box (cane () -> Int
+      (do
+        (put! box value (+ (get box value) 1))
+        (get box value))))
+    (let read-box (cane () -> Int (get box value)))
+    (assert (== (bump-box) 2))
+    (assert (== (read-box) 2))
+    (assert (== (get box value) 2))
+    (var msg "hello")
+    (let set-msg (cane ((s Text)) -> () (put! msg s)))
+    (let read-msg (cane () -> Text msg))
+    (assert (== (read-msg) "hello"))
+    (set-msg "world")
+    (assert (== (read-msg) "world"))
+    (assert (== msg "world"))
+    (var n 0)
+    (let bumpn (cane ((x (edit Int))) -> () (put! x (+ x 1))))
+    (let inc-edit (cane () -> Int
+      (do
+        (bumpn n)
+        n)))
+    (assert (== (inc-edit) 1))
+    (assert (== (inc-edit) 2))
+    (assert (== n 2))))

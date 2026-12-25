@@ -11,13 +11,10 @@ which known gaps remain. See `docs/SPEC.md` for language semantics and
   bounds/type checks, deterministic cleanup, Transfer/Share gates, unsafe
   gating, macro sandbox) is designed and largely implemented as a Rust-style
   safety model. It is **not yet a complete soundness guarantee**: this audit
-  still tracks a safe-code loop-move counterexample that produces a native
-  use-after-free under ASan, plus arithmetic, static-lowering and
-  mutable-capture parity gaps documented in §6. The earlier
-  closure-returned-view and aggregate-stored-view checker/lowering gap is fixed
-  with compile-fail and native/interpreter regression tests (§6.2). Treat the
-  implementation as a strong engineering baseline with open soundness work, not
-  as a formally verified or fully sound compiler.
+  found a safe-code loop-move counterexample that produces a native
+  use-after-free under ASan, plus checker/interpreter/native gaps documented in
+  §6. Treat the implementation as a strong engineering baseline with open
+  soundness work, not as a formally verified or fully sound compiler.
 
 ---
 
@@ -91,11 +88,7 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
 - **Ownership/territory checker (`borrow.rs`):** take-move marking and
   use-after-move rejection; edit mutability/exclusivity checks; stored-view
   live conflicts with last-use expiry (NLL approximation); view-return escape
-  checks for named canes, impl methods, explicit returns, and closure bodies;
-  aggregate/stored-view origin propagation through records/choices, `put!`
-  field writes, lists, arrays, boxes, closures and view-holding return types;
-  conservative rejection of views of locals/`take` parameters/temporaries
-  stored in fields or returned from closures; hidden region scheme
+  checks for named canes/impl methods/returns; hidden region scheme
   (`view_deps`) fixed-point inference across canes and impl methods; spawn
   capture `Transfer`/`Share` validation.
 - **Range analysis (`range.rs`):** proves some integer operations/loop guards
@@ -114,8 +107,15 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   `Text` allocation headers and reclaim unadopted temporaries at block/function
   exit; overflow to caller on return is handled by `crips_text_escape_val`.
 - Reference-counted closure environments (`crips_env_alloc/retain/release`)
-  with generated destructors for owning captures; runtime allocation registry
-  tracks `crips_xmalloc` allocations and frees leftovers in
+  with generated destructors for owning captures; captured outer mutable `var`
+  bindings are heap-boxed into shared capture cells (`crips_cell_alloc`,
+  atomic refcount + recursive mutex) captured with `crips_cell_retain` and
+  released by closure environments/local cleanup guards. Reads and whole-
+  variable `put!` lock the cell, and `put!` evaluates its RHS under the
+  recursive lock so `put! n (+ n 1)` is atomic across tasks. The interpreter
+  models the same shared cells with refcounted cleanup tokens that queue the
+  final value release when the last closure/owner goes away. Runtime allocation
+  registry tracks `crips_xmalloc` allocations and frees leftovers in
   `crips_runtime_cleanup` at process exit (safety net, not deterministic drop
   semantics).
 - Task runtime: task cores with mutex/condvar join, structured scope task-list
@@ -143,9 +143,13 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   `moved_mark_stmt` clears the source guard before a transfer; callee `take`
   parameter guards adopt the value. Locals drop in reverse declaration order;
   record/choice fields drop in declaration order; `List`/`Box`/containers
-  recurse. This is the mechanism behind
+  recurse. Shared mutable capture cells release their stored value once when
+  the last owner/closure cell reference drops; `MutableClosureLeak` covers
+  captured `Release` values, loop-local captured cells, returned closures, and
+  mutable Text captures. This is the mechanism behind
   `tests/conformance/DropCopy.crips` and `tests/native/DropRelease.crips`,
-  `tests/native/LeakFree.crips`, `ScopeExact.crips`, and `TextClosureLeak.crips`.
+  `tests/native/LeakFree.crips`, `ScopeExact.crips`, `TextClosureLeak.crips`,
+  `MutableClosures.crips`, and `MutableClosureLeak.crips`.
 - Owned `Text` values carry an allocation owner header attached to a thread-local
   temp frame. Adoption detaches from the temp frame into a guard; escapes on
   return move ownership outward; temp frames release unadopted temporaries at
@@ -157,25 +161,11 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   whole-program fixed point (up to 64 passes) propagates schemes across sets and
   refines caller result-origin tracking; `tests/conformance/RegionInference.crips`
   and `RegionHelper.crips` exercise cross-set precision.
-- Closure-returned views and stored-view aggregates are checked as well.
-  Lambda bodies validate final expressions and explicit `return`s against their
-  own/enclosing `view`/`edit` parameters; returning a local, an alias rooted in
-  a local, or a `take` parameter is rejected. Constructors, choices, list/array
-  elements, boxes and `put!` field writes propagate view origins and reject
-  storing/returning views of locals, `take` parameters, or temporaries in
-  stored-view fields or view-holding aggregates. Valid stored views constructed
-  from `view`/`edit` parameters are accepted, keep edit conflicts, and lower
-  consistently in native code (pointer fields and `get`/`put!` plumbing) and the
-  interpreter. Closure types (including closure fields returning views) carry
-  captured view roots and are ordered correctly in native typedef emission.
-  Regression coverage: `tests/compile_fail/closure_return_view_*`,
-  `stored_view_*`, and positive `tests/conformance/ViewClosureFields.crips` /
-  `tests/native/ViewClosureFields.crips`.
 - Edits are rejected when a live stored view depends on the same root; last-use
   analysis expires views in a body (NLL-style). `DropCopy.crips` and the
   compile-fail tests (`edit_conflict_live_view`, `edit_immutable_var`,
-  `use_after_move_take`, `return_view_of_local`, `return_view_of_take_param`,
-  `closure_return_view_*`, `stored_view_*`) cover the main paths.
+  `use_after_move_take`, `return_view_of_local`, `return_view_of_take_param`)
+  cover the main paths.
 
 **Limitations / counterexamples (do not overclaim):**
 
@@ -187,14 +177,17 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   is accepted by `crips check` and causes a real heap use-after-free in native
   code (confirmed under ASan). The self-hosted compiler has repeated-iteration
   move analysis and tests for its subset; the seed `borrow.rs` does not.
+- **Closure bodies / stored views.** The borrow pass checks closure bodies in a
+  child scope but does not run the full view-escape/region analysis for
+  closure-returned views or record fields containing views; aggregate
+  construction does not propagate view roots in all cases. A closure returning
+  `(view Text)` of a local is accepted by `crips check` (native build then fails
+  in clang type checking; interpreter returns the value). Recorded as a gap in
+  §6.2; do not treat stored views as sound in the seed compiler yet.
 - **Approximate NLL / path handling.** Last-use expiry is per-body-form and
   path merging for moves/edits is conservative but incomplete (e.g. break/continue
   state tracking in the seed checker is limited compared with selfhost's
-  documented loop-break/continue state merge). View origins for aggregates and
-  closures are tracked at binding granularity, so stored-view/closure conflicts
-  can reject some patterns conservatively; views of locals/`take` parameters and
-  temporaries are rejected in stored-view fields, elements, and closure returns
-  rather than relying on a full region calculus. Aliasing through contract calls
+  documented loop-break/continue state merge). Aliasing through contract calls
   outside recorded region schemes may over- or under-approximate origins.
 - **Panic cleanup.** Cleanup guards rely on C `cleanup` attributes that do not
   run across `abort()`. The interpreter explicitly skips drop frames on panic.
@@ -299,7 +292,11 @@ otherwise checked operations remain.
   require transferable payloads for transfer, not share; `Bytes`/`Text`/SIMD/
   scalars are shareable as read-only values.
 - Native task capture emits cloned/retained captures into closure environments;
-  mutable cross-task state is expected to use `Concurrency` primitives backed
+  captured mutable `var`s share refcounted locked cells whose whole-variable
+  reads/`put!` are synchronized across tasks. `spawn` still requires
+  `Transfer` for moved non-Copy captures and `Share` for view/borrow captures,
+  including captures that only appear as `put!` targets. Mutable cross-task
+  state beyond those cells is expected to use `Concurrency` primitives backed
   by pthread locks/C11 atomics (`_Atomic`, explicit orderings, fences) or the
   compiler-native `Arc`/atomic helper functions. The runtime `crips_shared_i64`
   helpers use atomic refcounts with compare-exchange upgrade and runtime
@@ -329,15 +326,19 @@ otherwise checked operations remain.
   repository test scripts in this audit. The C runtime uses locks/atomics by
   construction and tests cover concurrent counters, channels, TCP, barriers, and
   task pools, but that is evidence, not proof.
-- Mutable closure capture semantics differ between interpreter and native, and
-  the seed backend does not implement the selfhost's locked shared-cell
-  treatment for arbitrary captured `var`s; avoid relying on mutable captures in
-  concurrent code in the seed implementation.
+- Shared mutable capture cells synchronize variable reads and whole-variable
+  `put!` (including atomic `put! x (+ x 1)` under the recursive lock). Interior
+  mutations of an enclosing collection value (for example `push!`/`set-at!` on
+  a captured `List`, or field writes inside a record) are not automatically
+  protected by the cell mutex when accessed concurrently from multiple tasks;
+  use explicit synchronized standard types for concurrent interior mutation.
+  The interpreter now matches the native shared-cell observable semantics and
+  cleanup timing for mutable captures, but its tasks remain eager.
 - `Share` allows `Bytes` and `Text`; these are immutable through read-only views
   by the borrow rules (writes require mutable ownership/edit), so read-only
-  sharing is intended to be race-free as long as borrow rules hold. The
-  loop-carried move gap and approximate view-origin tracking in §3.1 therefore
-  also affect the assumptions behind shared views.
+  sharing is intended to be race-free as long as borrow rules hold. The loop/view
+  checker gaps in §3.1 therefore also affect the assumptions behind shared
+  views.
 
 ### 3.5 P7 — Unsafe boundary
 
@@ -351,15 +352,17 @@ otherwise checked operations remain.
   library wrappers call them only inside `unsafe` and expose safe canes.
 - Unsafe operations are documented as having caller obligations: pointer
   validity/alignment/bounds/provenance, no double free/dangling use, no data
-  races through raw pointers, valid `asm` template/constraint/clobber choices,
-  and `unchecked-at`/`unchecked-set-at!` bounds. None of these are dynamically
+  races through raw pointers, valid `asm` text/clobber/constraint semantics
+  (constraints and operand places are syntactically checked), and
+  `unchecked-at`/`unchecked-set-at!` bounds. None of these are dynamically
   checked.
-- `asm` supports a literal statement template plus structured `in`/`out`/
-  `in-out` operands (literal constraints and matching constraints) and
-  `clobber` clauses, with checker validation for scalar operands, mutable place
-  outputs, duplicate outputs, operand indices and unknown clauses. The
-  interpreter accepts only empty/`nop` templates and rejects other assembly as
-  native-only.
+- `asm` is a structured statement with `(out ...)`/`(in ...)`/`(in-out ...)`
+  operand clauses and `(clobber "...")` names; the checker validates constraint
+  shape, `%N` operand references, scalar operand types, duplicate output
+  places, and mutable output places, and native emits Clang/GCC extended asm.
+  The interpreter emulates common integer `mov`/`add`/`sub`/`imul`/`xor`/`and`/
+  `or`/`shl`/`shr`/`inc`/`dec`/`neg`/`nop` instructions over the declared
+  operands and rejects other instructions as native-only.
 - Manual `alloc`/`dealloc` use raw `malloc`/`free` in native code (not the
   runtime registry) and a modeled address space in the interpreter; leaks/double
   frees are possible only under unsafe code. The interpreter's pointer model
@@ -419,9 +422,13 @@ have limited interpreter support.
   whose lifetimes follow C block exit; `return`/`break` generation must rely on
   C cleanup execution. `take` parameters are adopted into callee guards;
   `put!` drops old values only after evaluating the new value (in native code,
-  `__nv` is built before the drop/store). Text escape/adopt bookkeeping assumes
-  temp-frame nesting matches lexical scopes; branches that statically may
-  allocate text emit temp frames.
+  for ordinary bindings `__nv` is built before the drop/store, and for shared
+  cells the assignment/drop runs under the cell lock; `put!` RHS evaluation on
+  a cell also runs under its recursive lock). Text escape/adopt bookkeeping
+  assumes temp frames nesting matches lexical scopes; branches that statically
+  may allocate text emit temp frames. Shared capture cells are released by
+  cleanup guards and closure-environment destructors; the last release runs
+  the generated value destructor once.
 - **Runtime invariant:** `crips_xmalloc` registry is mutex-protected and
   freed at `crips_runtime_cleanup`; scheduler/blocking/async shutdown happens
   before registry free; task result buffers are freed once on await; generation
@@ -441,43 +448,41 @@ with `cargo build --release --manifest-path compiler/Cargo.toml`):
 
 | Suite / check | Command | Result |
 |---|---|---|
-| Interpreter conformance + compile-fail | `bash tests/run_tests.sh` | `47/47` files ok, `162` tests passed; `44/44` compile-fail; `206 passed, 0 failed` |
-| Native semantic fixtures | `bash tests/run_native_tests.sh` | `28 passed, 0 failed` (24 native fixture files, 2 `native_fail` rejection fixtures in native+interpreter modes, plus output-checked worker/async stress reruns; see `docs/CONFORMANCE.md`) |
+| Interpreter conformance + compile-fail | `bash tests/run_tests.sh` | `47/47` files ok, `164` tests passed; `38/38` compile-fail; `202 passed, 0 failed` |
+| Native semantic fixtures | `bash tests/run_native_tests.sh` | `29 passed, 0 failed` (25 fixture files plus 4 `native_fail` native/interp checks; 6 output-checked `WorkStealing`/`AsyncIOCompletes`/`AsyncCancelStress` reruns are checked separately; see `docs/CONFORMANCE.md`) |
 | Selfhost fixed point | `bash selfhost/build.sh` | stage2 = stage3 byte-identical; fixed point OK |
 | Selfhost tests | `bash selfhost/tests/run.sh` | `23 run, 48 rejected, 0 failed` |
-| Manual ASan+UBSan fixtures | generated C compiled with `-fsanitize=address,undefined`, `ASAN_OPTIONS=detect_leaks=1` | `LeakFree`, `TextClosureLeak`, `ScopeExact`: pass/clean |
+| Manual ASan+UBSan fixtures | generated C compiled with `-fsanitize=address,undefined`, `ASAN_OPTIONS=detect_leaks=1` | `LeakFree`, `TextClosureLeak`, `ScopeExact`, `MutableClosures`, `MutableClosureLeak`: pass/clean |
 | Manual ASan counterexample | same build for safe loop-move probe | **heap-use-after-free** in `crips_tmp_detach` (see §6.1) |
 
 How the evidence maps to claims:
 
-- **Compile-fail cases** (`tests/compile_fail/`): 44 cases cover use-after-move
+- **Compile-fail cases** (`tests/compile_fail/`): 38 cases cover use-after-move
   (`use_after_move_take`), edit immutability (`edit_immutable_var`), edit vs live
   view (`edit_conflict_live_view`), view escape from local/take
-  (`return_view_of_local`, `return_view_of_take_param`), closure-returned view
-  escapes (`closure_return_view_of_local`,
-  `closure_return_view_alias`, `closure_return_view_take_param`), stored-view
-  aggregate escapes (`stored_view_field_local`, `stored_view_field_put_local`,
-  `stored_view_choice_local`, `stored_view_field_take_param`), array and asm
-  constraint/operand checks, SIMD lane/family/type checks, non-exhaustive match,
-  type mismatch, unknown name, task non-Transfer/non-Share, unsafe gating (cane
-  and builtin), and `Copy`/`Release` conflicts. This is good coverage of the
-  checker's main rejection paths.
+  (`return_view_of_local`, `return_view_of_take_param`), non-exhaustive match,
+  type mismatch, unknown name, task non-Transfer/non-Share including
+  `put!`-only mutable captures (`task_mut_non_transfer`), unsafe gating (cane,
+  builtin, and `asm`), `Copy`/`Release` conflicts, `Array<T,N>` arity/length/
+  type errors, `asm` operand-constraint errors, and `SIMD` lane/family/type
+  errors. This is good coverage of the checker's main rejection paths.
 - **Interpreter conformance** (`tests/conformance/`): covers records/choices,
-  generics, contracts/defaults/bounds, Outcome/`?`, closures, loops, builtins,
-  macros/hygiene, modules/imports/consts, eager tasks, unsafe, Release/Copy
-  observable order, dynamic dispatch/generic impls, iterators, SIMD,
+  generics, contracts/defaults/bounds, Outcome/`?`, closures including shared
+  mutable captures and returned-closure cleanup, loops, builtins, `Array<T,N>`,
+  bucketed `Map`/`Set`, macros/hygiene, modules/imports/consts, eager tasks,
+  unsafe and structured `asm` operands, Release/Copy observable order, dynamic
+  dispatch/generic impls, iterators, 128/256-bit SIMD,
   smart-pointer/collections/allocator/strings/parallel APIs, async file
   emulation, stdlib sets, and cross-set region inference.
 - **Native fixtures**: cover dynamic dispatch/writeback, deterministic
   `Release` order, auto-join, Copy values, cleanup fixtures (`LeakFree`,
-  `TextClosureLeak`, `ScopeExact`; manual ASan+UBSan clean as noted below),
-  concurrency primitives/TCP, smart pointers/collections/allocator, work
-  stealing (`CRIPS_WORKERS=1/2`), async file/TCP/UDP/DNS with
-  cancellation/release/slot reuse and `CRIPS_WORKERS`/`CRIPS_IO_WORKERS`
-  variants, fixed-size arrays (including `native_fail` bounds rejection),
-  bucketed Hash collections, 256-bit SIMD, structured asm operands, closure
-  views/stored-view fields (`ViewClosureFields`), iterators, parallel lists,
-  SIMD, and unsafe surface.
+  `TextClosureLeak`, `ScopeExact`, `MutableClosureLeak`; manual ASan+UBSan
+  clean as noted below), mutable closure sharing (`MutableClosures`),
+  concurrency primitives/TCP, smart pointers/collections/allocator, `Array`,
+  bucketed `Map`/`Set`, `asm` operands, work stealing (`CRIPS_WORKERS=1/2`),
+  async file/TCP/UDP/DNS cancellation stress with release/slot reuse and
+  `CRIPS_WORKERS`/`CRIPS_IO_WORKERS`/`CRIPS_DNS_WORKERS` variants, iterators,
+  parallel lists, SIMD, and unsafe surface.
 - **Selfhost tests**: 23 valid programs exercise loops, records/choices,
   imports, prelude, generics/contracts/defaults/generic impls, closures
   (including lifecycle/mutable cells/list ops/record fields/view origins),
@@ -495,12 +500,11 @@ How the evidence maps to claims:
   results above. `LeakFree`'s cleanup also benefits from
   `crips_runtime_cleanup`, so it is not a standalone proof of zero leaks.
 - **Not covered by tests (visible gaps):** loop-carried moves without
-  reinitialization, `INT_MIN / -1`, interpreter binary overflow, `static`
-  initialization identity, custom `Error-From`, compiler-native smart-pointer
-  interpreter conformance parity, automated macro native fixtures,
-  TSan/loom-style concurrency verification, asymptotic hash-collection
-  benchmarks, exotic target-specific SIMD/asm details, and selfhost behavior
-  outside its documented subset.
+  reinitialization, closure-returned views, stored views in blueprint fields,
+  `INT_MIN / -1`, interpreter binary overflow, `static` initialization identity,
+  custom `Error-From`, exotic target-specific SIMD/asm instructions beyond the
+  documented families/emulated subset, TSan/loom-style concurrency verification,
+  and selfhost behavior outside its documented subset.
 
 ---
 
@@ -515,8 +519,8 @@ How the evidence maps to claims:
    interpreter evaluates left-to-right; C native output does not guarantee
    order).
 4. Programs avoid the known unsupported/gap areas in §6 (especially
-   loop-carried moves, custom `Error-From`, `static` mutable handles, and
-   mutable closure captures) until fixed.
+   loop-carried moves, closure/stored views, custom `Error-From`, `static`
+   mutable handles) until fixed.
 5. The target platform provides the assumed sizes (64-bit `USize`/`ISize`),
    pthreads/ucontext, C11 atomics, and enough task stack (256 KiB per task).
 6. Sanitizer/test evidence is empirical; Rust/LLVM/C trust bases are assumed
@@ -561,29 +565,20 @@ and without reinitialization, and add a native ASan regression fixture. Until
 then, treat safe-code memory safety as **unproven/known-broken** for this
 pattern.
 
-### 6.2 Closure-returned views and stored views (resolved in this worktree)
+### 6.2 Closure-returned views and stored views (checker/lowering gap)
 
-- **Former reproducers (now rejected by `crips check`):**
-  - a closure declared `(cane () -> (view Text) (do (let t ...) t))` returning a
-    local view now reports `cannot return a view of local t from a closure`;
-  - a record with a stored `(view Text)` field constructed from a local variable
-    now reports `cannot store a view of local t in field val`; related
-    aliases, `put!` field writes, choice cases, list/array elements, `take`
-    parameters, and closure aliases are rejected with the corresponding
-    escaped-view diagnostics.
-- **Supported valid forms:** named canes, impl methods and closures returning
-  views of their own/enclosing `view`/`edit` parameters; closures capturing
-  `view` parameters or view aliases; and stored-view fields/aggregates
-  constructed from `view`/`edit` parameters (including `get`/`put!` and
-  view-returning closure fields). Stored-view origins propagate through
-  constructors, choices, lists, arrays, boxes and call region schemes, and
-  closure-field typedefs are ordered safely in native lowering.
-- **Regression evidence:** `tests/compile_fail/closure_return_view_of_local`,
-  `closure_return_view_alias`, `closure_return_view_take_param`,
-  `stored_view_field_local`, `stored_view_field_put_local`,
-  `stored_view_choice_local`, `stored_view_field_take_param`, plus positive
-  `tests/conformance/ViewClosureFields.crips` and native
-  `tests/native/ViewClosureFields.crips`.
+- `crips check` accepts a closure whose return type is `(view Text)` and whose
+  body returns a local `Text`; native codegen emits an incompatible C thunk and
+  clang fails the build; the interpreter returns the value. The borrow checker's
+  `Lambda` case does not perform `check_view_escape`.
+- A record with a stored `(view Text)` field constructed from a local variable
+  is accepted; native lowering fails at C type initialization for the tested
+  pattern; the interpreter returns a copied value. Region/escape tracking for
+  aggregate-stored views is incomplete.
+- **Remediation:** run escape/region checks on lambda bodies and propagate
+  stored-view dependencies through constructor/list/field operations; add
+  compile-fail tests and native/interp fixtures. Document these as unsupported
+  until fixed.
 
 ### 6.3 Arithmetic gaps (see §3.3)
 
@@ -602,15 +597,24 @@ emitting initialized static storage or a one-time initialization path (and
 define allowed constant expressions); until then avoid side-effecting
 constants/statics.
 
-### 6.5 Mutable closure captures parity
+### 6.5 Resolved: mutable closure captures
 
-Native seed closures capture variables by cloning into an environment and treat
-captured bindings as immutable snapshots; the interpreter closures share
-environment cells, so `put!` inside a closure mutates the outer variable in the
-interpreter but not in native output. The selfhost compiler has a different,
-more complete shared-cell implementation with locking. Fix the seed backend or
-explicitly reject mutable captures in the seed until parity; the SPEC marks
-them unsupported.
+Native seed closures and the seed interpreter now both use shared mutable
+capture semantics for outer `var` bindings: captured mutable bindings are
+boxed into refcounted cells (atomic refcount + recursive mutex in native code),
+mutations through closures are visible to the outer binding and to all other
+closures sharing the capture, and returned/nested/spawned closures keep the
+cell alive. Native `put!` evaluates RHS and replaces/drops the old value under
+the recursive cell lock (making `put! n (+ n 1)` an atomic shared update),
+closure environments release cells with generated destructors, and the
+interpreter tracks cells with refcounted cleanup tokens that release the final
+value once when the last closure/owner is gone. Immutable `let` captures remain
+separate snapshots (value-cloned in native) and are not turned into shared
+mutable cells. Regression coverage: `tests/conformance/MutableClosures.crips`,
+the cleanup test in `tests/conformance/DropCopy.crips`,
+`tests/native/MutableClosures.crips`, `tests/native/MutableClosureLeak.crips`,
+`tests/compile_fail/task_mut_non_transfer/`, and manual ASan+UBSan runs of the
+new fixtures. See §3.4 for the remaining non-cell interior-mutation caveat.
 
 ### 6.6 Other limitations
 
@@ -620,13 +624,14 @@ them unsupported.
   observable cleanup output and the runtime registry.
 - Selfhost limitations/claims not fully revalidated here (subset surface;
   `selfhost/README.md` notes export visibility not enforced for its compiler).
-- `Array<T,N>` fixed-size arrays, insertion-ordered **bucketed** `Map`/`Set`,
-  explicit 128- and 256-bit SIMD families, and structured `asm` operands/
-  clobbers now exist in this worktree; remaining boundaries are exotic
-  target-specific intrinsics/constraints, asymptotic hash benchmarks, and
-  general allocator ABI support (the `Allocator` contract is an arena wrapper).
-  These are tracked in `docs/HANDOFF.md` / `docs/PARITY.md` and not claimed as
-  solved by this safety argument.
+- `Array<T,N>` is implemented as a fixed-size generic array; `Map`/`Set` are
+  insertion-ordered bucketed hash tables with structural hashing; SIMD includes
+  the documented 128-bit and 256-bit families; inline `asm` supports structured
+  operand constraints/clobbers with interpreter emulation of common integer
+  instructions; async file/TCP/UDP/DNS cancellation uses cooperative
+  cancellation-aware waits and an owned cancellable DNS resolver pool. Remaining
+  gaps are exotic target-specific SIMD/asm beyond that documented surface,
+  Matmul benchmark caveat, and the unsupported patterns listed above.
 
 ---
 
@@ -642,7 +647,6 @@ When fixing the gaps above, update this document and add regression evidence:
 3. Add arithmetic edge-case tests (native + interpreter) for overflow,
    `INT_MIN/-1`, division/modulo by zero, and float zero division; document the
    chosen float semantics.
-4. Maintain the closure/stored-view compile-fail and native/interpreter
-   regression tests when changing region or aggregate lowering.
+4. Add closure/stored-view compile-fail tests and selfhost/seed parity tests.
 5. Keep this safety case honest: an engineering argument plus tests and
    sanitizer evidence is not a mechanized soundness proof.

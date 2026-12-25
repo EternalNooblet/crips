@@ -105,6 +105,8 @@ pub struct ProgramInfo {
     pub call_impls: HashMap<u32, usize>,
     pub call_substs: HashMap<u32, HashMap<String, Ty>>,
     pub let_decl_ty: HashMap<u32, Ty>,
+    pub let_decl_ids: HashMap<u32, u32>,
+    pub put_decl_ids: HashMap<u32, u32>,
     pub diagnostics: Vec<Diagnostic>,
     pub regions: HashMap<String, Vec<usize>>,
     pub final_subs: Vec<Option<Ty>>,
@@ -545,6 +547,8 @@ impl Checker {
             call_impls: HashMap::new(),
             call_substs: HashMap::new(),
             let_decl_ty: HashMap::new(),
+            let_decl_ids: HashMap::new(),
+            put_decl_ids: HashMap::new(),
             diagnostics: Vec::new(),
             regions: HashMap::new(),
             final_subs: Vec::new(),
@@ -2170,6 +2174,7 @@ impl Checker {
                 }
                 let decl_id = self.next_decl;
                 self.next_decl += 1;
+                self.prog.let_decl_ids.insert(e.id, decl_id);
                 // Do not bind views of temporaries as mutable values etc.; checker keeps type.
                 self.bind_local(
                     name,
@@ -2188,6 +2193,7 @@ impl Checker {
                         return Ty::Unit;
                     }
                 };
+                self.prog.put_decl_ids.insert(e.id, binding.decl_id);
                 if !binding.mutable {
                     self.err(e.span, format!("'{}' is not mutable; declare it with var or pass it as edit", object));
                 }
@@ -5241,6 +5247,130 @@ fn collect_impl_gens(te: &TypeExpr, out: &mut HashMap<String, Ty>) {
         }
         TypeExpr::Infer => {}
     }
+}
+
+/// Collect `decl_id`s of local bindings declared outside, but referenced from
+/// inside, a lambda expression in `exprs`. Used to box mutable locals shared
+/// with closures.
+pub fn captured_decl_ids(exprs: &[Expr], prog: &ProgramInfo) -> HashSet<u32> {
+    let mut out = HashSet::new();
+    let mut depths: HashMap<u32, usize> = HashMap::new();
+    for e in exprs {
+        collect_captured_decl_ids_expr(e, 0, prog, &mut depths, &mut out);
+    }
+    out
+}
+
+fn collect_captured_decl_ids_expr(
+    e: &Expr,
+    depth: usize,
+    prog: &ProgramInfo,
+    depths: &mut HashMap<u32, usize>,
+    out: &mut HashSet<u32>,
+) {
+    match &e.kind {
+        ExprKind::Var(_) => {
+            if let Some(Resolve::Local { decl_id, .. }) = prog.resolved.get(&e.id) {
+                if depths.get(decl_id).map(|d| *d < depth).unwrap_or(false) {
+                    out.insert(*decl_id);
+                }
+            }
+        }
+        ExprKind::Call(callee, args) => {
+            collect_captured_decl_ids_expr(callee, depth, prog, depths, out);
+            for a in args {
+                collect_captured_decl_ids_expr(a, depth, prog, depths, out);
+            }
+        }
+        ExprKind::Let { value, .. } => {
+            if let Some(id) = prog.let_decl_ids.get(&e.id) {
+                depths.insert(*id, depth);
+            }
+            collect_captured_decl_ids_expr(value, depth, prog, depths, out);
+        }
+        ExprKind::Put { value, .. } => {
+            if let Some(id) = prog.put_decl_ids.get(&e.id) {
+                if depths.get(id).map(|d| *d < depth).unwrap_or(false) {
+                    out.insert(*id);
+                }
+            }
+            collect_captured_decl_ids_expr(value, depth, prog, depths, out);
+        }
+        ExprKind::Get { object, .. } => collect_captured_decl_ids_expr(object, depth, prog, depths, out),
+        ExprKind::If { cond, then_branch, else_branch } => {
+            collect_captured_decl_ids_expr(cond, depth, prog, depths, out);
+            collect_captured_decl_ids_expr(then_branch, depth, prog, depths, out);
+            collect_captured_decl_ids_expr(else_branch, depth, prog, depths, out);
+        }
+        ExprKind::Do(body) | ExprKind::Unsafe(body) | ExprKind::Loop { body } => {
+            for x in body {
+                collect_captured_decl_ids_expr(x, depth, prog, depths, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_captured_decl_ids_expr(scrutinee, depth, prog, depths, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_captured_decl_ids_expr(g, depth, prog, depths, out);
+                }
+                for x in &arm.body {
+                    collect_captured_decl_ids_expr(x, depth, prog, depths, out);
+                }
+            }
+        }
+        ExprKind::While { cond, body } => {
+            collect_captured_decl_ids_expr(cond, depth, prog, depths, out);
+            for x in body {
+                collect_captured_decl_ids_expr(x, depth, prog, depths, out);
+            }
+        }
+        ExprKind::For { iter, body, .. } => {
+            collect_captured_decl_ids_expr(iter, depth, prog, depths, out);
+            for x in body {
+                collect_captured_decl_ids_expr(x, depth, prog, depths, out);
+            }
+        }
+        ExprKind::Break(Some(v)) | ExprKind::Return(Some(v)) | ExprKind::Try(v)
+        | ExprKind::Spawn(v) | ExprKind::Await(v) => {
+            collect_captured_decl_ids_expr(v, depth, prog, depths, out);
+        }
+        ExprKind::Break(None) | ExprKind::Return(None) | ExprKind::Continue => {}
+        ExprKind::Lambda { body, .. } => {
+            for x in body {
+                collect_captured_decl_ids_expr(x, depth + 1, prog, depths, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collect captured local declaration ids across every function-like body in
+/// the checked program (used by the interpreter's shared-cell cleanup model).
+pub fn all_captured_decl_ids(prog: &ProgramInfo) -> HashSet<u32> {
+    let mut out = HashSet::new();
+    for c in prog.canes.values() {
+        out.extend(captured_decl_ids(&c.def.body, prog));
+    }
+    for imp in &prog.impls {
+        for m in imp.methods.values() {
+            out.extend(captured_decl_ids(&m.def.body, prog));
+        }
+    }
+    for c in prog.consts.values() {
+        out.extend(captured_decl_ids(std::slice::from_ref(&c.value), prog));
+    }
+    for c in prog.statics.values() {
+        out.extend(captured_decl_ids(std::slice::from_ref(&c.value), prog));
+    }
+    for t in &prog.tests {
+        out.extend(captured_decl_ids(&t.body, prog));
+    }
+    for c in prog.contracts.values() {
+        for m in &c.methods {
+            out.extend(captured_decl_ids(&m.body, prog));
+        }
+    }
+    out
 }
 
 /// Entry point used by the driver.

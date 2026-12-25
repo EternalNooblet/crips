@@ -356,23 +356,117 @@ fn hash_value(v: &Value) -> u64 {
 #[derive(Clone)]
 pub struct Env(Rc<RefCell<Frame>>);
 
+pub type PendingRelease = Rc<RefCell<Vec<(Value, Ty)>>>;
+
+struct SharedToken {
+    cell: Cell,
+    ty: Ty,
+    dead: std::cell::Cell<bool>,
+    pending: PendingRelease,
+}
+
+impl Drop for SharedToken {
+    fn drop(&mut self) {
+        if self.dead.get() {
+            return;
+        }
+        let val = self.cell.borrow().clone();
+        self.pending.borrow_mut().push((val, self.ty.clone()));
+    }
+}
+
 struct Frame {
     vars: HashMap<String, Cell>,
+    shared: HashMap<String, Rc<SharedToken>>,
     parent: Option<Env>,
+    pending: PendingRelease,
 }
 
 impl Env {
-    fn root() -> Env {
-        Env(Rc::new(RefCell::new(Frame { vars: HashMap::new(), parent: None })))
+    fn root(pending: PendingRelease) -> Env {
+        Env(Rc::new(RefCell::new(Frame {
+            vars: HashMap::new(),
+            shared: HashMap::new(),
+            parent: None,
+            pending,
+        })))
     }
     fn child(&self) -> Env {
-        Env(Rc::new(RefCell::new(Frame { vars: HashMap::new(), parent: Some(self.clone()) })))
+        let pending = self.0.borrow().pending.clone();
+        Env(Rc::new(RefCell::new(Frame {
+            vars: HashMap::new(),
+            shared: HashMap::new(),
+            parent: Some(self.clone()),
+            pending,
+        })))
     }
     fn declare(&self, name: &str, value: Value) {
         self.0.borrow_mut().vars.insert(name.to_string(), Rc::new(RefCell::new(value)));
     }
     fn declare_cell(&self, name: &str, cell: Cell) {
         self.0.borrow_mut().vars.insert(name.to_string(), cell);
+    }
+    fn track_shared(&self, name: &str, cell: Cell, ty: Ty) {
+        let pending = self.0.borrow().pending.clone();
+        let token = Rc::new(SharedToken {
+            cell: cell.clone(),
+            ty,
+            dead: std::cell::Cell::new(false),
+            pending,
+        });
+        let mut f = self.0.borrow_mut();
+        f.vars.insert(name.to_string(), cell);
+        f.shared.insert(name.to_string(), token);
+    }
+    fn set_shared_dead(&self, cell: &Cell, dead: bool) -> bool {
+        let mut cur = Some(self.clone());
+        while let Some(env) = cur {
+            let parent = env.0.borrow().parent.clone();
+            let f = env.0.borrow_mut();
+            let mut found = false;
+            for tok in f.shared.values() {
+                if Rc::ptr_eq(&tok.cell, cell) {
+                    tok.dead.set(dead);
+                    found = true;
+                }
+            }
+            drop(f);
+            if found {
+                return true;
+            }
+            cur = parent;
+        }
+        false
+    }
+    fn lookup_binding(&self, name: &str) -> Option<(Cell, Option<Rc<SharedToken>>)> {
+        let frame = self.0.borrow();
+        if let Some(c) = frame.vars.get(name) {
+            let tok = frame.shared.get(name).cloned();
+            return Some((c.clone(), tok));
+        }
+        match &frame.parent {
+            Some(p) => p.lookup_binding(name),
+            None => None,
+        }
+    }
+    fn capture(&self, names: &[String]) -> Env {
+        let pending = self.0.borrow().pending.clone();
+        let mut vars = HashMap::new();
+        let mut shared = HashMap::new();
+        for name in names {
+            if let Some((cell, tok)) = self.lookup_binding(name) {
+                vars.insert(name.clone(), cell);
+                if let Some(t) = tok {
+                    shared.insert(name.clone(), t);
+                }
+            }
+        }
+        Env(Rc::new(RefCell::new(Frame {
+            vars,
+            shared,
+            parent: None,
+            pending,
+        })))
     }
     fn lookup(&self, name: &str) -> Option<Cell> {
         let frame = self.0.borrow();
@@ -435,6 +529,8 @@ pub struct Interp<'a> {
     depth: usize,
     ret_stack: Vec<Ty>,
     drop_frames: Vec<Vec<DropEntry>>,
+    pending: PendingRelease,
+    captured_decls: HashSet<u32>,
     next_runtime_handle: i64,
     atomics: HashMap<i64, i64>,
     cancellations: HashMap<i64, bool>,
@@ -573,6 +669,85 @@ fn value_identity(v: &Value) -> Option<usize> {
         Value::SetRef(s) => Some(Rc::as_ptr(s) as usize),
         Value::ArrayRef(items) => Some(Rc::as_ptr(items) as usize),
         _ => None,
+    }
+}
+
+fn collect_free_names(exprs: &[Expr], locals: &mut HashSet<String>, out: &mut Vec<String>) {
+    for e in exprs {
+        match &e.kind {
+            ExprKind::Var(name) => {
+                if !locals.contains(name) && !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            ExprKind::Call(c, args) => {
+                collect_free_names(std::slice::from_ref(&**c), locals, out);
+                collect_free_names(args, locals, out);
+            }
+            ExprKind::Let { name, value, .. } => {
+                collect_free_names(std::slice::from_ref(&**value), locals, out);
+                locals.insert(name.clone());
+            }
+            ExprKind::Put { object, value, .. } => {
+                if !locals.contains(object) && !out.contains(object) {
+                    out.push(object.clone());
+                }
+                collect_free_names(std::slice::from_ref(&**value), locals, out);
+            }
+            ExprKind::Get { object, .. } => collect_free_names(std::slice::from_ref(&**object), locals, out),
+            ExprKind::If { cond, then_branch, else_branch } => {
+                collect_free_names(std::slice::from_ref(&**cond), locals, out);
+                collect_free_names(std::slice::from_ref(&**then_branch), locals, out);
+                collect_free_names(std::slice::from_ref(&**else_branch), locals, out);
+            }
+            ExprKind::Do(b) | ExprKind::Unsafe(b) | ExprKind::Loop { body: b } => {
+                let mut inner = locals.clone();
+                collect_free_names(b, &mut inner, out);
+            }
+            ExprKind::While { cond, body } => {
+                collect_free_names(std::slice::from_ref(&**cond), locals, out);
+                let mut inner = locals.clone();
+                collect_free_names(body, &mut inner, out);
+            }
+            ExprKind::For { pattern, iter, body } => {
+                collect_free_names(std::slice::from_ref(&**iter), locals, out);
+                let mut inner = locals.clone();
+                let mut names = Vec::new();
+                pattern.bound_names(&mut names);
+                for n in names {
+                    inner.insert(n);
+                }
+                collect_free_names(body, &mut inner, out);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                collect_free_names(std::slice::from_ref(&**scrutinee), locals, out);
+                for arm in arms {
+                    let mut inner = locals.clone();
+                    let mut names = Vec::new();
+                    arm.pattern.bound_names(&mut names);
+                    for n in names {
+                        inner.insert(n);
+                    }
+                    if let Some(g) = &arm.guard {
+                        collect_free_names(std::slice::from_ref(g), &mut inner, out);
+                    }
+                    collect_free_names(&arm.body, &mut inner, out);
+                }
+            }
+            ExprKind::Break(Some(v)) | ExprKind::Return(Some(v)) | ExprKind::Spawn(v)
+            | ExprKind::Await(v) | ExprKind::Try(v) => {
+                collect_free_names(std::slice::from_ref(&**v), locals, out);
+            }
+            ExprKind::Break(None) | ExprKind::Return(None) | ExprKind::Continue => {}
+            ExprKind::Lambda { params, body, .. } => {
+                let mut inner = locals.clone();
+                for p in params {
+                    inner.insert(p.name.clone());
+                }
+                collect_free_names(body, &mut inner, out);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -860,6 +1035,8 @@ impl<'a> Interp<'a> {
             depth: 0,
             ret_stack: Vec::new(),
             drop_frames: Vec::new(),
+            pending: Rc::new(RefCell::new(Vec::new())),
+            captured_decls: all_captured_decl_ids(prog),
             next_runtime_handle: 1,
             atomics: HashMap::new(),
             cancellations: HashMap::new(),
@@ -884,9 +1061,27 @@ impl<'a> Interp<'a> {
     }
 
     fn tick(&mut self) -> R<()> {
+        self.drain_pending()?;
         self.steps += 1;
         if self.step_limit && self.steps > self.max_steps {
             return Err(Trap::Panic("evaluation exceeded step limit".into()));
+        }
+        Ok(())
+    }
+
+    fn drain_pending(&mut self) -> R<()> {
+        loop {
+            let items: Vec<(Value, Ty)> = {
+                let mut q = self.pending.borrow_mut();
+                if q.is_empty() {
+                    break;
+                }
+                std::mem::take(&mut *q)
+            };
+            let mut seen = HashSet::new();
+            for (val, ty) in items.into_iter().rev() {
+                self.release_value(&val, &ty, None, &mut seen)?;
+            }
         }
         Ok(())
     }
@@ -974,6 +1169,7 @@ impl<'a> Interp<'a> {
             Some(c) => c,
             None => return,
         };
+        env.set_shared_dead(&cell, true);
         for frame in self.drop_frames.iter_mut().rev() {
             for ent in frame.iter_mut() {
                 if Rc::ptr_eq(&ent.cell, &cell) {
@@ -1187,6 +1383,11 @@ impl<'a> Interp<'a> {
             return res;
         }
         let cleanup = self.run_drop_frame(entries);
+        if cleanup.is_ok() {
+            if let Err(e) = self.drain_pending() {
+                return Err(e);
+            }
+        }
         match (res, cleanup) {
             (Ok(v), Ok(())) => Ok(v),
             (Ok(_), Err(e)) => Err(e),
@@ -1199,8 +1400,16 @@ impl<'a> Interp<'a> {
             Some(c) => c.clone(),
             None => return Err("no main cane found".into()),
         };
-        let empty = Env::root();
-        match self.call_named(&main.canon, vec![], &empty) {
+        let empty = Env::root(self.pending.clone());
+        let call = self.call_named(&main.canon, vec![], &empty);
+        drop(empty);
+        if let Err(e) = self.drain_pending() {
+            return Err(match e {
+                Trap::Panic(m) => format!("panic: {}", m),
+                _ => "release failed".to_string(),
+            });
+        }
+        match call {
             Ok(v) => {
                 let code = match &v {
                     Value::Unit | Value::Void => 0,
@@ -1227,9 +1436,16 @@ impl<'a> Interp<'a> {
     }
 
     pub fn eval_named_value(&mut self, canon: &str) -> Result<Value, String> {
-        let empty = Env::root();
+        let empty = Env::root(self.pending.clone());
         self.ret_stack.push(Ty::Unit);
         let res = self.call_named(canon, vec![], &empty);
+        drop(empty);
+        if let Err(e) = self.drain_pending() {
+            return Err(match e {
+                Trap::Panic(m) => format!("panic: {}", m),
+                _ => "release failed".to_string(),
+            });
+        }
         self.ret_stack.pop();
         match res {
             Ok(v) => Ok(v),
@@ -1240,10 +1456,18 @@ impl<'a> Interp<'a> {
     }
 
     pub fn run_test(&mut self, test: &TestInfo) -> Result<(), String> {
-        let env = Env::root();
+        let env = Env::root(self.pending.clone());
         let saved_ret = self.ret_stack.clone();
         self.ret_stack.push(Ty::Unit);
         let res = self.eval_body(&test.body, &env);
+        drop(env);
+        if let Err(e) = self.drain_pending() {
+            self.ret_stack = saved_ret;
+            return Err(match e {
+                Trap::Panic(m) => format!("panic: {}", m),
+                _ => "release failed".to_string(),
+            });
+        }
         self.ret_stack = saved_ret;
         match res {
             Ok(_) => Ok(()),
@@ -1254,9 +1478,16 @@ impl<'a> Interp<'a> {
     }
 
     pub fn eval_repl_form(&mut self, expr: &Expr) -> Result<Value, String> {
-        let env = Env::root();
+        let env = Env::root(self.pending.clone());
         self.ret_stack.push(Ty::Unit);
         let r = self.eval_expr(expr, &env);
+        drop(env);
+        if let Err(e) = self.drain_pending() {
+            return Err(match e {
+                Trap::Panic(m) => format!("panic: {}", m),
+                _ => "release failed".to_string(),
+            });
+        }
         self.ret_stack.pop();
         match r {
             Ok(v) => Ok(v),
@@ -1281,7 +1512,7 @@ impl<'a> Interp<'a> {
             self.depth -= 1;
             return Err(Trap::Panic("call depth exceeded (possible infinite recursion)".into()));
         }
-        let frame = Env::root();
+        let frame = Env::root(self.pending.clone());
         self.drop_frames.push(Vec::new());
         // Bind params by signature names and modes. For edit params share the caller's cell.
         for (i, p) in info.sig.params.iter().enumerate() {
@@ -1326,6 +1557,11 @@ impl<'a> Interp<'a> {
         let res = self.eval_body(&info.def.body, &frame);
         self.ret_stack.pop();
         let res = self.finish_drop_frame(res);
+        drop(frame);
+        let res = match res {
+            Ok(v) => self.drain_pending().map(|_| v),
+            Err(e) => Err(e),
+        };
         self.depth -= 1;
         match res {
             Ok(v) => Ok(v),
@@ -2007,6 +2243,11 @@ impl<'a> Interp<'a> {
         let res = self.eval_body(body, &frame);
         let res = self.finish_drop_frame(res);
         self.ret_stack.truncate(saved_ret_len.max(1));
+        drop(frame);
+        let res = match res {
+            Ok(v) => self.drain_pending().map(|_| v),
+            Err(e) => Err(e),
+        };
         self.depth -= 1;
         match res {
             Ok(v) => Ok(v),
@@ -2086,7 +2327,7 @@ impl<'a> Interp<'a> {
             self.depth -= 1;
             return Err(Trap::Panic("call depth exceeded".into()));
         }
-        let frame = Env::root();
+        let frame = Env::root(self.pending.clone());
         self.drop_frames.push(Vec::new());
         for (i, p) in m.sig.params.iter().enumerate() {
             if i == 0 {
@@ -2123,6 +2364,11 @@ impl<'a> Interp<'a> {
         let res = self.eval_body(&m.def.body, &frame);
         self.ret_stack.pop();
         let res = self.finish_drop_frame(res);
+        drop(frame);
+        let res = match res {
+            Ok(v) => self.drain_pending().map(|_| v),
+            Err(e) => Err(e),
+        };
         self.depth -= 1;
         let _ = imp;
         match res {
@@ -2209,7 +2455,7 @@ impl<'a> Interp<'a> {
                 }
             }
             ExprKind::Call(callee, args) => self.eval_call(e, callee, args, env),
-            ExprKind::Let { name, ty, value, .. } => {
+            ExprKind::Let { mutable, name, ty, value } => {
                 let declared_any = matches!(ty, Some(TypeExpr::Any(_, _)));
                 if !declared_any {
                     self.mark_moved_expr(value, env);
@@ -2240,7 +2486,18 @@ impl<'a> Interp<'a> {
                 env.declare(name, v);
                 if !declared_any {
                     if let Some(cell) = env.lookup(name) {
-                        self.push_drop_entry(&cell, &vt);
+                        let is_captured = *mutable
+                            && self
+                                .prog
+                                .let_decl_ids
+                                .get(&e.id)
+                                .map(|id| self.captured_decls.contains(id))
+                                .unwrap_or(false);
+                        if is_captured {
+                            env.track_shared(name, cell, self.prog.resolve_ty(&vt));
+                        } else {
+                            self.push_drop_entry(&cell, &vt);
+                        }
                     }
                 }
                 Ok(Value::Unit)
@@ -2282,6 +2539,9 @@ impl<'a> Interp<'a> {
                     }
                     if !env.set(object, v) {
                         return Err(Trap::Panic(format!("unbound {}", object)));
+                    }
+                    if let Some(cell) = env.lookup(object) {
+                        env.set_shared_dead(&cell, false);
                     }
                     Ok(Value::Unit)
                 }
@@ -2463,11 +2723,14 @@ impl<'a> Interp<'a> {
                     Ty::Cane(_, r) => *r,
                     _ => Ty::Unit,
                 };
+                let mut locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+                let mut free: Vec<String> = Vec::new();
+                collect_free_names(body, &mut locals, &mut free);
                 Ok(Value::Closure {
                     params: ps,
                     ret: ret_ty,
                     body: body.clone(),
-                    env: env.clone(),
+                    env: env.capture(&free),
                 })
             }
             ExprKind::Try(inner) => {
@@ -2783,7 +3046,7 @@ impl<'a> Interp<'a> {
             .get(canon)
             .ok_or_else(|| Trap::Panic(format!("unknown const {}", canon)))?
             .clone();
-        let env = Env::root();
+        let env = Env::root(self.pending.clone());
         let v = self.eval_expr(&ci.value, &env)?;
         self.consts.insert(canon.to_string(), v.clone());
         Ok(deep_clone(&v))
@@ -2799,7 +3062,7 @@ impl<'a> Interp<'a> {
             .get(canon)
             .ok_or_else(|| Trap::Panic(format!("unknown static {}", canon)))?
             .clone();
-        let env = Env::root();
+        let env = Env::root(self.pending.clone());
         let v = self.eval_expr(&ci.value, &env)?;
         self.statics.insert(canon.to_string(), v.clone());
         Ok(deep_clone(&v))

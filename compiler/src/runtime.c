@@ -147,6 +147,64 @@ static void crips_env_release(void* p) {
     crips_xfree(h);
 }
 
+/* ---- Shared mutable capture cells: atomic refcount + recursive mutex ---- */
+typedef struct crips_cell_hdr {
+    _Atomic long refs;
+    void (*drop)(void*);
+    pthread_mutex_t mu;
+} crips_cell_hdr;
+
+static void* crips_cell_alloc(size_t n, void (*drop)(void*)) {
+    crips_cell_hdr* h = (crips_cell_hdr*)crips_xcalloc(1, sizeof(crips_cell_hdr) + n);
+    atomic_init(&h->refs, 1);
+    h->drop = drop;
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&h->mu, &attr);
+    pthread_mutexattr_destroy(&attr);
+    return (void*)(h + 1);
+}
+
+static void* crips_cell_retain(void* p) {
+    if (!p) return p;
+    crips_cell_hdr* h = ((crips_cell_hdr*)p) - 1;
+    atomic_fetch_add_explicit(&h->refs, 1, memory_order_relaxed);
+    return p;
+}
+
+static void crips_cell_lock(void* p) {
+    if (!p) return;
+    crips_cell_hdr* h = ((crips_cell_hdr*)p) - 1;
+    pthread_mutex_lock(&h->mu);
+}
+
+static void crips_cell_unlock(void* p) {
+    if (!p) return;
+    crips_cell_hdr* h = ((crips_cell_hdr*)p) - 1;
+    pthread_mutex_unlock(&h->mu);
+}
+
+static void crips_cell_release(void* p) {
+    if (!p) return;
+    crips_cell_hdr* h = ((crips_cell_hdr*)p) - 1;
+    long old = atomic_fetch_sub_explicit(&h->refs, 1, memory_order_acq_rel);
+    if (old == 1) {
+        if (h->drop) h->drop(p);
+        pthread_mutex_destroy(&h->mu);
+        crips_xfree(h);
+    }
+}
+
+typedef struct { void** slot; } crips_cell_guard;
+static void crips_cell_guard_cleanup(crips_cell_guard* g) {
+    if (g && g->slot && *g->slot) {
+        void* p = *g->slot;
+        *g->slot = NULL;
+        crips_cell_release(p);
+    }
+}
+
 static void crips_runtime_cleanup(void) {
 #ifdef CRIPS_USE_CONCURRENCY
     crips_async_shutdown();

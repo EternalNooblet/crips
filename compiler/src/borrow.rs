@@ -2111,7 +2111,7 @@ fn expr_mentions_var(e: &Expr, name: &str) -> bool {
         ExprKind::Var(n) => n == name,
         ExprKind::Call(c, args) => expr_mentions_var(c, name) || args.iter().any(|a| expr_mentions_var(a, name)),
         ExprKind::Let { value, .. } => expr_mentions_var(value, name),
-        ExprKind::Put { value, .. } => expr_mentions_var(value, name),
+        ExprKind::Put { object, value, .. } => object == name || expr_mentions_var(value, name),
         ExprKind::Get { object, .. } => expr_mentions_var(object, name),
         ExprKind::If { cond, then_branch, else_branch } => {
             expr_mentions_var(cond, name) || expr_mentions_var(then_branch, name) || expr_mentions_var(else_branch, name)
@@ -2151,7 +2151,12 @@ fn collect_vars(e: &Expr, locals: &mut HashSet<String>, out: &mut Vec<String>) {
             collect_vars(value, locals, out);
             locals.insert(name.clone());
         }
-        ExprKind::Put { value, .. } => collect_vars(value, locals, out),
+        ExprKind::Put { object, value, .. } => {
+            if !locals.contains(object) && !out.contains(object) {
+                out.push(object.clone());
+            }
+            collect_vars(value, locals, out);
+        }
         ExprKind::Get { object, .. } => collect_vars(object, locals, out),
         ExprKind::If { cond, then_branch, else_branch } => {
             collect_vars(cond, locals, out);

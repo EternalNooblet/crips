@@ -166,9 +166,10 @@ Notes and parser rules:
   method); implementation methods must have a body.
 - A `Const`/`Static` value is an ordinary expression, not a restricted constant
   expression; see §11.6 and §17 for implementation caveats.
-- `(Array T N)` is a fixed-size array type: `N` must be a non-negative integer
-  literal and literals/constructors must match the declared length; see §12.5
-  and `ArrayTests`/`ArrayNative`.
+- `(Array T N)` is a fixed-size generic array type whose second argument `N`
+  is a non-negative integer literal (`N = 0` allowed; see §12.5). The checker
+  validates arity, length literal, element-type consistency, and
+  declaration/value length equality (`tests/compile_fail/array_*`).
 
 ---
 
@@ -238,10 +239,10 @@ Notes and parser rules:
 | `(Cell T)`, `(RefCell T)` | Interior-mutability cells |
 | `(Mutex T)`, `(RwLock T)` | Declared built-in type names; no safe constructors/methods beyond library wrappers currently |
 | `(Arena T)` | Append/get arena handle |
-| `(Map K V)`, `(Set T)`, `(Deque T)` | Compiler-native insertion-ordered bucketed hash collections and deque (`HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases exist; see §12.5) |
-| `(Array T N)` | Fixed-size array (length type argument, literals/constructors, bounds checks/cleanup; see §12.5) |
+| `(Map K V)`, `(Set T)`, `(Deque T)` | Compiler-native collections: `Map`/`Set` are insertion-ordered bucketed hash tables (`HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` are aliases); `Deque` is a ring buffer (§12.5) |
+| `(Array T N)` | Fixed-size inline/owned array of compile-time length `N` (generic; §12.5) |
 | `(RawPtr T)` (alias `(Ptr T)`) | Unsafe raw pointer (numeric address representation) |
-| `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16`, `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32` | 128-bit and 256-bit SIMD vector types |
+| `F32x4`/`Vec4f`, `F64x2`/`Vec2d`, `I32x4`/`Vec4i`, `I64x2`, `U8x16`; `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32` | 128-bit and 256-bit SIMD vector types |
 
 `(view T)` and `(edit T)` are stored/returned reference types (read-only and
 exclusive respectively); `(take T)` is a parameter-mode spelling and produces a
@@ -488,12 +489,9 @@ as a defensive check in generated code.
 
 Mode syntax is only at the declaration site; callers write `(f a b)` without
 mode markers. `view`/`edit` can also appear as field/return types to express
-stored or returned references. Stored-view fields/aggregates and closure view
-returns are checked: view origins propagate through constructors, choices,
-`put!` field writes, lists, arrays, boxes and closure fields, invalid escapes
-from locals/`take` parameters/temporaries are rejected, and valid
-view-parameter stored views and closure returns work in native and interpreter
-builds (see §11.2).
+stored or returned references. Stored-view fields and closure view returns are
+only partially supported by the seed borrow checker and native lowering; see
+§17 items 5–6.
 
 ### 9.3 Closures and first-class canes
 
@@ -508,19 +506,21 @@ builds (see §11.2).
 - Closures capture free variables from enclosing scopes. In the native seed
   backend captures are cloned into a reference-counted closure environment
   (`crips_env_alloc`/`retain`/`release`) whose destructor drops owning
-  captures; the interpreter closure environment shares bindings through its
-  environment frames.
-- Capturing/mutating an outer mutable variable is inconsistent between seed
-  backends (native snapshot vs interpreter shared cell) and is not a supported
-  portable feature; the self-hosted compiler implements shared locked cells for
-  mutable captures (`selfhost/README.md`). Treat mutable captures as a known
-  parity gap (§17 item 5).
-- Closures returning views of their own/enclosing `view`/`edit` parameters are
-  accepted (including closures stored in view-holding fields); returning a view
-  of a local, captured local alias, or `take` parameter is rejected by the
-  checker. Stored-view fields and aggregates reject invalid local/`take`/
-  temporary origins (`closure_return_view_*`, `stored_view_*`,
-  `ViewClosureFields`).
+  captures; immutable `let` captures stay value-cloned snapshots and are never
+  promoted to shared mutable cells.
+- Captured outer mutable `var` bindings are shared through heap-allocated
+  mutable cells (atomic refcount + recursive mutex in native code) in both
+  seed backends: closure reads and whole-variable `put!` lock the cell, `put!`
+  evaluates its RHS under the recursive lock and drops the old value before
+  storing the new one, and mutations are visible to the outer binding and to
+  every closure sharing the cell (including nested, returned, and spawned
+  closures). Cell owners and closure environments release their references;
+  the final release runs the value drop exactly once. `Transfer`/`Share` rules
+  still apply to `spawn` captures, including `put!`-only captures.
+- Closures that return borrowed views of locals are not rejected by the seed
+  borrow checker; native lowering currently fails at C compilation for such
+  patterns. Do not rely on closure-stored/returned views in the seed
+  implementation (§17 item 5 and `docs/SAFETY.md`).
 
 ---
 
@@ -599,18 +599,13 @@ range.
   plus a read of the same owner in one call are rejected.
 - Stored views bind to their origin roots. Edits conflict with stored views
   that are still live; liveness uses non-lexical last-use information within a
-  body (approximate; see §17 item 6). Constructors, choices, list/array
-  elements, boxes, `put!` field writes and closures propagate view origins;
-  storing or returning a view of a local, `take` parameter, or temporary is
-  rejected, while stored views of `view`/`edit` parameters are accepted and
-  lower consistently in native and interpreter code.
-- A cane or closure returning `(view T)`/`(edit T)` must return something whose
-  origin is an input `view`/`edit` parameter (or an enclosing view/edit
-  parameter for closures), not a local value or `take` parameter. The compiler
-  records which input parameters a returned view may point into as a hidden
-  region scheme (`view_deps`, including view-holding aggregate/closure return
-  types) and refines callers' dependency tracking with it. Schemes are solved to
-  a fixed point across canes and implementation methods over the whole program.
+  body (approximate; see §17 item 6).
+- A cane returning `(view T)`/`(edit T)` must return something whose origin is
+  an input `view`/`edit` parameter, not a local value or `take` parameter. The
+  compiler records which input parameters a returned view may point into as a
+  hidden region scheme (`view_deps`) and refines callers' dependency tracking
+  with it. Schemes are solved to a fixed point across canes and implementation
+  methods over the whole program.
 - Borrow checking is entirely static; there is no runtime lease tracking for
   `view`/`edit`.
 
@@ -618,13 +613,12 @@ range.
 
 The seed borrow checker is an engineering implementation, not a complete
 region calculus: loop move analysis merges one body pass rather than solving a
-repeated-iteration fixed point across all paths; view origins for aggregates and
-closures are tracked at binding granularity (conservatively rejecting some
-patterns); last-use propagation through closures/helpers is approximate;
-orphan/coherence checks are incomplete. A concrete loop-move counterexample and
-its recovery plan are documented in `docs/SAFETY.md` and `docs/PARITY.md`. The
-self-hosted compiler implements a more complete repeated-iteration move analysis
-for its supported subset.
+repeated-iteration fixed point across all paths; closure bodies and stored
+views in aggregates are only partially tracked; last-use propagation through
+closures/helpers is approximate; orphan/coherence checks are incomplete. A
+concrete loop-move counterexample and its recovery plan are documented in
+`docs/SAFETY.md` and `docs/PARITY.md`. The self-hosted compiler implements a
+more complete repeated-iteration move analysis for its supported subset.
 
 ### 11.4 Deterministic cleanup and `Release`
 
@@ -640,10 +634,13 @@ for its supported subset.
   canes returning `Outcome`.
 - Native backend drops `Text`, `Bytes`, `Box`, `List` (recursively), closures
   (refcounted environments and captured drops), `Rc`/`Arc`/`Weak`,
-  `Cell`/`RefCell`/`Arena`, `Map`/`Set`/`Deque`, user blueprints, and
-  `Release` implementations through generated guards/helpers. Text allocations
-  use owner-tracked temporary frames for scope-exact reclamation of temporaries
-  and owned bindings.
+  `Cell`/`RefCell`/`Arena`, `Map`/`Set`/`Deque`, `Array`, user blueprints, and
+  `Release` implementations through generated guards/helpers. Shared mutable
+  capture cells are released by cleanup guards/closure environments and drop
+  their stored value once at the last release; the interpreter tracks shared
+  mutable cells with refcounted tokens and drains queued `Release` calls at
+  scope boundaries. Text allocations use owner-tracked temporary frames for
+  scope-exact reclamation of temporaries and owned bindings.
 - Allocator-registered runtime allocations have a final `crips_runtime_cleanup`
   at process exit; this is a safety net, not a substitute for deterministic
   drops. Panics abort without guaranteed unwinding/cleanup (§9.2).
@@ -721,10 +718,14 @@ non-`Copy` fields and still be moved; copying requires explicit `clone` or
   blocked.
 - `lib/Async.crips` starts async file/TCP/UDP/DNS jobs on a lazy helper pool
   (`CRIPS_IO_WORKERS` 1–16, default 4) with generation-tagged slots, reference
-  counting, release/slot reuse, shrinking slot tables, tightened
-  cancellation/helper ownership, and deadline wrappers. Async helper blocking
-  calls run on that pool; cancellation or deadline returns to the caller
-  promptly while the abandoned helper may finish in the background.
+  counting, release/slot reuse, shrinking slot tables, cancellation, and
+  deadline wrappers. File/TCP/UDP helpers use cancellation-aware cooperative
+  waits (nonblocking opens/I/O plus poll/time slices) and unwind/release their
+  pool slots promptly on cancellation or deadline; DNS lookups run on an owned
+  cancellable resolver pool, so abandoned `getaddrinfo` work is discarded when
+  it returns. Cancellation remains library-level (`Async` jobs and
+  `Concurrency.CancellationToken`); there is no cancellation propagation at
+  `await`.
 - The interpreter emulates async file jobs deterministically (status, cancel,
   timeout, release/stale handle, slot stats) and rejects async UDP/DNS/TCP as
   native-only.
@@ -755,11 +756,13 @@ Auto-derivation rules in the seed compiler:
   derived fields; unsafe wrappers use runtime synchronization primitives instead.
 - `spawn` capture checking rejects moving a non-`Transfer` value into a task;
   capturing a view/borrow of a value requires its inner type to be `Share`.
-  Spawn captures are cloned into the closure environment in native code and the
-  source owned binding is marked moved where applicable.
-- Mutable cross-task access must go through an exclusive move or synchronized
-  standard types (atomics, locks, channels) whose internal unsafe code
-  establishes the invariant. Raw pointers are neither `Transfer` nor `Share`.
+  `put!` targets count as captures. Spawn captures are cloned/retained into the
+  closure environment in native code and the source owned binding is marked
+  moved where applicable; captured mutable `var`s share a locked cell.
+- Mutable cross-task access must go through an exclusive move, a synchronized
+  standard type (atomics, locks, channels), or a shared mutable capture cell
+  (whole-variable locked reads/`put!`), whose internal unsafe code establishes
+  the invariant. Raw pointers are neither `Transfer` nor `Share`.
 
 ### 12.4 Cancellation and synchronization
 
@@ -800,26 +803,31 @@ support (separate from the `lib/SmartPointers.crips` handle wrappers):
   `Set`/`HashSet`/`OrderedSet` (`set-new`/aliases, `set-insert!`,
   `set-contains?`, `set-remove!`, `set-len`, `set-clear!`, `set-at`),
   `Deque<T>` (`deque-new`/`Deque`, push/pop/peek front/back, `deque-len`,
-  `deque-clear!`, `deque-at`, `deque-is-empty?`). `Map`/`Set` use
-  insertion-ordered linked entries with bucketed hash lookup; the
-  `HashMap`/`HashSet` names are aliases for the same ordered semantics.
-- `Array<T, N>` fixed-size arrays: `(Array T N)` length type argument,
-  literals `(array ...)`, `array-filled`, `array-new`, `at`/`array-at`,
-  `set-at!`/`array-set-at!`, `len`/`array-len`, `empty?`/`array-is-empty?`,
-  `clone`, structural equality, checked bounds (including native `native_fail`
-  regression fixtures), and deterministic element cleanup.
+  `deque-clear!`, `deque-at`, `deque-is-empty?`). `Map`/`Set` use bucketed
+  hash tables with structural hashing/equality and a linked insertion-order
+  list, giving average O(1) lookup/insert/remove while preserving deterministic
+  insertion order for `key-at`/`value-at`/`set-at`; the `HashMap`/`OrderedMap`/
+  `HashSet`/`OrderedSet` aliases use the same implementation.
+- `Array<T, N>` operations: `(array e0 e1 ...)` infers length and element type,
+  `(Array T N)`/`array-new`/`array-filled` construct fixed-size arrays,
+  `len`/`array-len`, `empty?`/`array-is-empty?`, `at`/`array-at`,
+  `set-at!`/`array-set-at!`, `for` iteration, `clone`, structural equality, and
+  deterministic element cleanup. Bounds are checked in safe accessors and
+  `unchecked-at`/`unchecked-set-at!` are unsafe. Length is part of the type;
+  declaration/value length mismatch is a compile error.
 - `List<T>` operations: `(list ...)`, `len`, `empty?`, `at`, `set-at!`,
   `push!`, `pop!`, `clear!`, `clone`; `Box<T>`: `(box expr)`; `Bytes`:
   `bytes-zero`, `bytes-filled`, `len`, `empty?`, `at`, `set-at!`; `Range`:
   `(range start end)`.
 - SIMD families `F32x4` (`Vec4f`), `F64x2` (`Vec2d`), `I32x4` (`Vec4i`),
-  `I64x2`, `U8x16` and 256-bit `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32`:
-  sugar constructors `(F32x4 a b c d)` etc., `splat-*`,
+  `I64x2`, `U8x16`, `F32x8`, `F64x4`, `I32x8`, `I64x4`, `U8x32`: sugar
+  constructors `(F32x4 a b c d)`/`(F32x8 ...)` etc., `splat-*`,
   `simd-add/sub/mul/div/min/max`, `simd-neg/sqrt/abs`, `simd-fma`,
   `simd-lane`, `simd-set-lane`, `simd-reduce-add`, `simd-dot`. Lane indices are
   bounds-checked; integer lane arithmetic follows the backend's lane semantics
-  (wrapping in the runtime/interpreter implementations). Exotic target-specific
-  intrinsics are not exposed (§17).
+  (wrapping in the runtime/interpreter implementations). Explicit SIMD is the
+  supported breadth; exotic target specifics beyond these 128/256-bit families
+  and listed intrinsics are not exposed (§17).
 
 ---
 
@@ -901,13 +909,18 @@ Only inside unsafe contexts:
   `unchecked-mul`, `unchecked-div`, `unchecked-rem`, `unchecked-neg`,
   `unchecked-at`, `unchecked-set-at!`, and `unchecked-i8`/`i16`/`i32`/`i64`/
   `u8`/`u16`/`u32`/`u64`/`isize`/`usize`/`f32`/`f64`/`char`/`bool`.
-- **Inline assembly:** `(asm "literal template" (out "=r" place) (in "r" expr)
-  (in-out "+r" place) (clobber "cc") ...)` accepts a literal template plus
-  structured operand/matching constraints and clobber clauses. The checker
-  validates scalar operands, mutable/output places, duplicate outputs, operand
-  indices, constraint syntax, and unsafe gating; native emits inline assembly
-  with operand substitution. The interpreter accepts only empty/`nop` templates
-  and rejects other assembly as native-only.
+- **Inline assembly:** `(asm "template" (out "=r" place) (in "r" expr) (in-out "+r" place) (clobber "cc") ...)`
+  takes operand clauses for output, input, read-write (`in-out`) operands and
+  clobbers, with `%0`/`%1`... references into the declared operand list.
+  Constraints must satisfy the supported GCC/Clang extended-asm shape
+  (`out` starts `=`, `in-out` starts `+`, `in` has no output prefix, numeric
+  inputs may match an output operand, no duplicate output places), operands
+  have scalar types, and output operands must be mutable places. Native emits
+  `__asm__ volatile(template : outputs : inputs : clobbers)`. The interpreter
+  emulates common integer instructions (`mov`, `add`, `sub`, `imul`, `xor`,
+  `and`, `or`, `shl`, `shr`, `inc`, `dec`, `neg`, `nop`) over declared
+  operands and rejects other instructions as native-only. The legacy
+  `(asm "nop")` form with no clauses remains accepted.
 - **Target intrinsics:** `popcount`, `clz`, `ctz`, `byte-swap`, `fence`
   (64-bit integer intrinsics; `clz`/`ctz` return 64 for zero; `fence` is a full
   memory fence).
@@ -973,8 +986,7 @@ See `lib/*.crips` headers for exact exported names, and
    macro-expanded whole-program registration, type/contract/generics/exhaustiveness/
    unsafe/transfer checks and resolution side tables.
 5. **Ownership checker** (`borrow.rs`): moves, edits, stored-view live conflicts,
-   closure/return view escapes, aggregate/stored-view origin propagation,
-   fixed-point cross-set region schemes, transfer/share capture rules.
+   view escapes, fixed-point cross-set region schemes, transfer/share capture rules.
 6. **Execution backends:**
    - `interp.rs`: tree-walking interpreter using the same checked AST/resolution
      tables; used by `crips test` and `crips run --interp`.
@@ -1049,17 +1061,16 @@ are not implemented or that have implementation gaps must not be assumed.
    user-implementable contracts in the Prelude.**
 4. **`Error-From` custom conversions are not implemented**; only `Text` →
    `Problem` conversion in `?`.
-5. **Mutable closure captures** differ between interpreter and native and are
-   unsupported as a portable feature (§9.3). Stored views and closure view
-   returns are checked and lowered consistently for valid view-parameter origins
-   (invalid local/`take`/temporary escapes rejected; see `ViewClosureFields`,
-   `closure_return_view_*`, `stored_view_*`).
+5. **Stored views and closure view returns are incomplete** in the seed checker
+   and native lowering (§9.3, §11.3). Mutable closure captures are implemented
+   via shared refcounted/locked cells in both seed backends; immutable captures
+   remain snapshots (value-cloned in native).
 6. **Borrow-checker holes/approximations.** Loop move analysis is not a
    repeated-iteration fixed point; a take inside a loop without reinitialization
    is accepted by the seed checker and can double-free/use-after-free at runtime
    (confirmed with a local ASan reproducer; see `docs/SAFETY.md` §6.1).
-   View origins for aggregates/closures use conservative binding-granularity
-   tracking; last-use NLL is approximate.
+   Closure bodies and aggregate-stored views are only partially checked; last-use
+   NLL is approximate.
 7. **Arithmetic implementation gaps.** Interpreter binary `+ - * / %` on
    integers does not enforce overflow (casts through `i128`), and native division
    does not trap `INT_MIN / -1` even though the runtime has a checked helper.
@@ -1080,24 +1091,29 @@ are not implemented or that have implementation gaps must not be assumed.
     deterministic cancel/timeout/release behavior; async UDP/DNS/TCP are
     native-only (`lib/Async.crips`).
 11. **Native/async runtime cancellation caveat.** Cancellation/deadline returns
-    promptly but the underlying helper blocking call may continue on the helper
-    pool; the scheduler worker is not blocked.
-12. **`asm`** supports structured operand/matching constraints and clobbers;
-    non-`nop` assembly is rejected by the interpreter and exotic
-    target-specific constraint/asm details remain outside the checked surface.
-13. **SIMD** covers the listed explicit 128-bit and 256-bit families/
+    promptly, and file/TCP/UDP helpers unwind and release pool slots using
+    cancellation-aware nonblocking/poll waits. DNS lookups execute
+    `getaddrinfo` on an owned cancellable resolver pool; an abandoned lookup
+    may finish on its worker but its request/result is discarded and the job
+    slot is released. Cancellation is still a library-level job API.
+12. **Inline `asm` supports structured operand constraints/clobbers** with
+    checker validation and native extended-asm emission; the interpreter only
+    emulates the listed common integer instructions and rejects other
+    instructions as native-only. Exotic target-specific intrinsics outside the
+    listed SIMD/asm surface remain unavailable.
+13. **SIMD breadth** is the listed explicit 128-bit and 256-bit families and
     intrinsics; exotic target-specific intrinsics are not exposed.
-    **`Array<T, N>`** is implemented as fixed-size arrays with
-    literals/constructors, bounds checks and cleanup. **`Map`/`Set`** use
-    insertion-ordered bucketed hash storage (large-keyspace asymptotics are not
-    separately benchmarked).
+    **`Array<T, N>`** is a working fixed-size generic array with compile-time
+    length; **`Map`/`Set`** are insertion-ordered bucketed hash tables with
+    structural hashing/equality, and the `HashMap`/`HashSet`/`Ordered*` aliases
+    share that implementation.
 14. **Dynamic dispatch limits.** Coercion boxing/writeback works for direct
     mutable places; escaped containers/returns/closures fall back to copy.
     Generic dynamic dispatch enumerates concrete program types at compile time.
 15. **Interpreter vs native semantic differences** are listed exhaustively in
-    `docs/PARITY.md` (including float division, overflow, mutable closure
-    captures, static caching, eager tasks, `asm`, extern/async restrictions,
-    pointer modeling, and checked arithmetic).
+    `docs/PARITY.md` (including float division, overflow, static caching, eager
+    tasks, `asm` instruction coverage, extern/async restrictions, pointer
+    modeling, and checked arithmetic).
 16. **Sanitizer instrumentation is not enabled by the default native test
     script.** `tests/run_native_tests.sh` sets `ASAN_OPTIONS`, but `crips build`
     does not pass `-fsanitize=address`; manual ASan+UBSan runs on generated C
