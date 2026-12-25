@@ -415,6 +415,7 @@ impl<'a> Bc<'a> {
                 moved_into: String::new(),
                 depth,
                 live_until: None,
+                holds_views: false,
             });
         }
     }

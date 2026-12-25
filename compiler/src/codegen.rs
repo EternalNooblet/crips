@@ -1367,8 +1367,14 @@ impl<'a> Codegen<'a> {
                     Ty::Named(canon, _) if canon == "Prelude.Weak" => {
                         "if (v) atomic_fetch_add(&v->weak, 1); return v;".to_string()
                     }
-                    Ty::Named(canon, _) if canon == "Prelude.Cell" || canon == "Prelude.RefCell" => {
-                        "if (v) atomic_fetch_add(&v->refs, 1); return v;".to_string()
+                    Ty::Named(canon, args) if canon == "Prelude.Cell" || canon == "Prelude.RefCell" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone", &elem);
+                        let flags = if canon == "Prelude.RefCell" { " r->borrowing = 0; r->writing = 0; " } else { "" };
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->refs = 1; r->value = {}(v->value); {} return r;",
+                            cty, cty, h, flags
+                        )
                     }
                     Ty::Named(canon, args) if canon == "Prelude.Arena" => {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
@@ -1426,6 +1432,93 @@ impl<'a> Codegen<'a> {
                     Ty::Cane(_, _) => "if (v.env) crips_env_retain(v.env); return v;".to_string(),
                     Ty::View(_) | Ty::Edit(_) | Ty::Any(_, _) | Ty::Task(_) => "return v;".to_string(),
                     _ => "return v;".to_string(),
+                };
+                format!("static {} {}({} v) {{ {} }}", cty, fname, cty, body)
+            }
+            "clone_static" => {
+                let body = match ty {
+                    Ty::Named(canon, _) if canon == "Prelude.Cell" || canon == "Prelude.RefCell" => {
+                        "if (v) atomic_fetch_add(&v->refs, 1); return v;".to_string()
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.List" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone_static", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "{} r; r.len = v.len; r.cap = v.len; r.data = ({}*)crips_xmalloc((v.len ? v.len : 1) * sizeof({})); for (size_t i = 0; i < v.len; i++) r.data[i] = {}(v.data[i]); return r;",
+                            cty, e, e, h
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Box" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone_static", &elem);
+                        let ec = self.ctype(&elem);
+                        format!("if (!v) return 0; {}* p = ({}*)crips_xmalloc(sizeof({})); *p = {}(*v); return p;", ec, ec, ec, h)
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Arena" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone_static", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->len; r->data = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) r->data[i] = {}(v->data[i]); return r;",
+                            cty, cty, e, e, h
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Map" => {
+                        let k = args.first().cloned().unwrap_or(Ty::Error);
+                        let val = args.get(1).cloned().unwrap_or(Ty::Error);
+                        let base = self.ensure_map_ops(&k, &val);
+                        let hk = self.ensure_helper("clone_static", &k);
+                        let hv = self.ensure_helper("clone_static", &val);
+                        let kt = self.ctype(&k);
+                        let vt = self.ctype(&val);
+                        format!(
+                            "if (!v) return 0; {}* r = ({}*)crips_xcalloc(1, sizeof(*r)); for ({}_node* n = v->head; n; n = n->next) {{ {} ck = {}(n->key); {} cv = {}(n->val); {}(r, ck, cv); }} return r;",
+                            base, base, base, kt, hk, vt, hv, format!("{}_put_owned", base)
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Set" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let base = self.ensure_set_ops(&elem);
+                        let h = self.ensure_helper("clone_static", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {}* r = ({}*)crips_xcalloc(1, sizeof(*r)); for ({}_node* n = v->head; n; n = n->next) {{ {} cv = {}(n->value); (void){}_insert_owned(r, cv); }} return r;",
+                            base, base, base, e, h, base
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Deque" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone_static", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->cap; r->head = 0; r->data = ({}*)crips_xmalloc((v->cap ? v->cap : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) {{ size_t si = (v->head + i) % (v->cap ? v->cap : 1); r->data[i] = {}(v->data[si]); }} return r;",
+                            cty, cty, e, e, h
+                        )
+                    }
+                    Ty::Named(canon, args) if canon == "Prelude.Array" => {
+                        let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let h = self.ensure_helper("clone_static", &elem);
+                        let e = self.ctype(&elem);
+                        format!(
+                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->data = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) r->data[i] = {}(v.data[i]); return r;",
+                            cty, cty, e, e, h
+                        )
+                    }
+                    Ty::Named(canon, _) if canon == "Prelude.RawPtr" || is_simd_canon(canon) => {
+                        "return v;".to_string()
+                    }
+                    Ty::Named(canon, _) if canon == "Prelude.Rc" || canon == "Prelude.Arc" => {
+                        "if (v) atomic_fetch_add(&v->strong, 1); return v;".to_string()
+                    }
+                    Ty::Named(canon, _) if canon == "Prelude.Weak" => {
+                        "if (v) atomic_fetch_add(&v->weak, 1); return v;".to_string()
+                    }
+                    Ty::Named(_, _) => self.build_named_helper("clone_static", ty, cty),
+                    _ => {
+                        let h = self.ensure_helper("clone", ty);
+                        format!("return {}(v);", h)
+                    }
                 };
                 format!("static {} {}({} v) {{ {} }}", cty, fname, cty, body)
             }
@@ -1524,11 +1617,12 @@ impl<'a> Codegen<'a> {
                     .map(|f| (f.name.clone(), subst_ty(&f.ty, &map)))
                     .collect();
                 match kind {
-                    "clone" => {
+                    "clone" | "clone_static" => {
+                        let hk = if kind == "clone_static" { "clone_static" } else { "clone" };
                         let mut stmts = String::new();
                         let mut parts = Vec::new();
                         for (fname, fty) in &fields {
-                            let h = self.ensure_helper("clone", fty);
+                            let h = self.ensure_helper(hk, fty);
                             let cfn = format!("f_{}", sanitize(fname));
                             stmts.push_str(&format!("out.{} = {}(v.{}); ", cfn, h, cfn));
                             parts.push(cfn);
@@ -1571,7 +1665,8 @@ impl<'a> Codegen<'a> {
                     })
                     .collect();
                 match kind {
-                    "clone" => {
+                    "clone" | "clone_static" => {
+                        let hk = if kind == "clone_static" { "clone_static" } else { "clone" };
                         let mut out = format!("{} out; out.tag = v.tag; switch (v.tag) {{", _cty);
                         for (cname, tag, fields) in &cases {
                             out.push_str(&format!("case {}: ", tag));
@@ -1579,7 +1674,7 @@ impl<'a> Codegen<'a> {
                                 out.push_str(&format!("out.u.c_{}._dummy = 0; break;", sanitize(cname)));
                             } else {
                                 for (fname, fty) in fields {
-                                    let h = self.ensure_helper("clone", fty);
+                                    let h = self.ensure_helper(hk, fty);
                                     let cfn = format!("f_{}", sanitize(fname));
                                     out.push_str(&format!("out.u.c_{}.{} = {}(v.u.c_{}.{}); ", sanitize(cname), cfn, h, sanitize(cname), cfn));
                                 }
@@ -2296,7 +2391,7 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
                 self.cell_decls = captured_decl_ids(std::slice::from_ref(&ci.value), self.prog);
                 let val = self.build_expr(&ci.value);
                 let ct = self.ctype(&ty);
-                let clone = self.ensure_helper("clone", &ty);
+                let clone = self.ensure_helper("clone_static", &ty);
                 let storage = format!("{}_storage", job.c_name);
                 let once = format!("{}_once", job.c_name);
                 let init = format!("{}_init", job.c_name);
@@ -3023,10 +3118,34 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
         }
         match self.prog.resolved.get(&e.id).cloned() {
             Some(Resolve::Const { canon }) => {
+                if let Some(ci) = self.prog.consts.get(&canon).cloned() {
+                    if matches!(
+                        ci.value.kind,
+                        ExprKind::Int(..)
+                            | ExprKind::Float(..)
+                            | ExprKind::Bool(..)
+                            | ExprKind::Char(..)
+                            | ExprKind::Unit
+                    ) {
+                        return self.build_expr(&ci.value);
+                    }
+                }
                 let f = self.request_const(&canon, false);
                 format!("{}()", f)
             }
             Some(Resolve::Static { canon }) => {
+                if let Some(ci) = self.prog.statics.get(&canon).cloned() {
+                    if matches!(
+                        ci.value.kind,
+                        ExprKind::Int(..)
+                            | ExprKind::Float(..)
+                            | ExprKind::Bool(..)
+                            | ExprKind::Char(..)
+                            | ExprKind::Unit
+                    ) {
+                        return self.build_expr(&ci.value);
+                    }
+                }
                 let f = self.request_const(&canon, true);
                 format!("{}()", f)
             }

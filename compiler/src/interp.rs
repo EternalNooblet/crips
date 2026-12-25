@@ -772,14 +772,55 @@ fn deep_clone(v: &Value) -> Value {
         Value::ArenaRef(a) => Value::ArenaRef(Rc::new(RefCell::new(a.borrow().iter().map(deep_clone).collect()))),
         Value::DequeRef(d) => Value::DequeRef(Rc::new(RefCell::new(d.borrow().iter().map(deep_clone).collect()))),
         Value::ArrayRef(items) => Value::ArrayRef(Rc::new(RefCell::new(items.borrow().iter().map(deep_clone).collect()))),
-        Value::DequeRef(items) => Value::DequeRef(Rc::new(RefCell::new(items.borrow().iter().map(deep_clone).collect()))),
         Value::CellRef(c) => Value::CellRef(Rc::new(RefCell::new(deep_clone(&c.borrow())))),
         Value::RefCellRef(c) => {
             let b = c.borrow();
             Value::RefCellRef(Rc::new(RefCell::new((deep_clone(&b.0), 0, 0))))
         }
-        Value::ArenaRef(a) => Value::ArenaRef(Rc::new(RefCell::new(a.borrow().iter().map(deep_clone).collect()))),
         Value::Any { contract, value } => Value::Any { contract: contract.clone(), value: Box::new(deep_clone(value)) },
+        other => other.clone(),
+    }
+}
+
+fn deep_clone_static(v: &Value) -> Value {
+    match v {
+        Value::CellRef(c) => Value::CellRef(c.clone()),
+        Value::RefCellRef(c) => Value::RefCellRef(c.clone()),
+        Value::Record { canon, fields } => Value::Record {
+            canon: canon.clone(),
+            fields: Rc::new(RefCell::new(
+                fields
+                    .borrow()
+                    .iter()
+                    .map(|(n, v)| (n.clone(), deep_clone_static(v)))
+                    .collect(),
+            )),
+        },
+        Value::Choice { canon, case, tag, fields } => Value::Choice {
+            canon: canon.clone(),
+            case: case.clone(),
+            tag: *tag,
+            fields: Rc::new(fields.iter().map(|(n, v)| (n.clone(), deep_clone_static(v))).collect()),
+        },
+        Value::List(items) => Value::List(Rc::new(RefCell::new(
+            items.borrow().iter().map(deep_clone_static).collect(),
+        ))),
+        Value::Boxed(v) => Value::Boxed(Rc::new(RefCell::new(deep_clone_static(&v.borrow())))),
+        Value::MapRef(m) => Value::MapRef(Rc::new(RefCell::new(m.borrow().clone_deep()))),
+        Value::SetRef(s) => Value::SetRef(Rc::new(RefCell::new(s.borrow().clone_deep()))),
+        Value::ArenaRef(a) => Value::ArenaRef(Rc::new(RefCell::new(
+            a.borrow().iter().map(deep_clone_static).collect(),
+        ))),
+        Value::DequeRef(d) => Value::DequeRef(Rc::new(RefCell::new(
+            d.borrow().iter().map(deep_clone_static).collect(),
+        ))),
+        Value::ArrayRef(items) => Value::ArrayRef(Rc::new(RefCell::new(
+            items.borrow().iter().map(deep_clone_static).collect(),
+        ))),
+        Value::Any { contract, value } => Value::Any {
+            contract: contract.clone(),
+            value: Box::new(deep_clone_static(value)),
+        },
         other => other.clone(),
     }
 }
@@ -3049,12 +3090,12 @@ impl<'a> Interp<'a> {
         let env = Env::root(self.pending.clone());
         let v = self.eval_expr(&ci.value, &env)?;
         self.consts.insert(canon.to_string(), v.clone());
-        Ok(deep_clone(&v))
+        Ok(deep_clone_static(&v))
     }
 
     fn eval_static(&mut self, canon: &str) -> R<Value> {
         if let Some(v) = self.statics.get(canon) {
-            return Ok(deep_clone(v));
+            return Ok(deep_clone_static(v));
         }
         let ci = self
             .prog
@@ -3065,7 +3106,7 @@ impl<'a> Interp<'a> {
         let env = Env::root(self.pending.clone());
         let v = self.eval_expr(&ci.value, &env)?;
         self.statics.insert(canon.to_string(), v.clone());
-        Ok(deep_clone(&v))
+        Ok(deep_clone_static(&v))
     }
 
     fn match_pattern(&self, pat: &Pattern, val: &Value, binds: &mut Vec<(String, Value)>) -> bool {
