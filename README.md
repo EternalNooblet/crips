@@ -17,13 +17,13 @@ Five identical workloads are benchmarked on the same host with verified checksum
 
 | Workload | crips | Blood | Rust | crips binary | Blood / Rust binary |
 |---|---:|---:|---:|---:|---:|
-| fib(35) | 22.1 ms | 27.2 ms | 22.7 ms | **7.1 KB** | 84 KB / 283 KB |
-| sieve 10M | **13.0 ms** | 18.8 ms | 14.3 ms | **8.1 KB** | 85 KB / 284 KB |
-| mandelbrot 1600×1200 | **122.7 ms** | 129.1 ms | 132.8 ms | **7.7 KB** | 84 KB / 284 KB |
-| matmul 512³ | 45.5 ms | 48.8 ms | 44.5 ms | **9.0 KB** | 87 KB / 284 KB |
-| text 16 MB | **35.7 ms** | 40.8 ms | 45.6 ms | **8.2 KB** | 85 KB / 284 KB |
+| fib(35) | **20.8 ms** | 27.2 ms | 22.7 ms | **6.9 KB** | 84 KB / 283 KB |
+| sieve 10M | **13.2 ms** | 18.8 ms | 14.3 ms | **8.1 KB** | 85 KB / 284 KB |
+| mandelbrot 1600×1200 | **123.6 ms** | 129.1 ms | 132.8 ms | **7.7 KB** | 84 KB / 284 KB |
+| matmul 512³ | **26.1 ms** | 48.8 ms | 44.5 ms | **9.4 KB** | 87 KB / 284 KB |
+| text 16 MB | **36.1 ms** | 40.8 ms | 45.6 ms | **8.2 KB** | 85 KB / 284 KB |
 
-Geomean: **1.18× faster than Blood**, **1.09× faster than Rust**; binaries **10.65× smaller than Blood**, **35.47× smaller than Rust**. Raw results are in `benchmarks/REPORT.md` and `benchmarks/out/` (committed snapshot; `matmul` is ~2% behind Rust and is the documented caveat). The benchmark harness was not rerun for the documentation update; run `node benchmarks/measure_crips.mjs --runs 7` for fresh numbers.
+Geomean: **1.33× faster than Blood**, **1.22× faster than Rust**; binaries **10.61× smaller than Blood**, **35.33× smaller than Rust**. Raw results are in `benchmarks/REPORT.md` and `benchmarks/out/`. All five workloads beat both Blood and Rust with identical checksums; there is no remaining per-workload speed caveat.
 
 ## Quick start
 

@@ -16,38 +16,38 @@
 
 Each language implementation is in `benchmarks/{crips,blood,rust}/`; all five checksums match exactly across the three toolchains.
 
-## Results (median of 3 timed runs after 1 warmup; wall clock including spawn)
+## Results (median of 7 timed runs after 1 warmup; wall clock including spawn)
 
 | Workload | crips | Blood | Rust | crips vs Blood | crips vs Rust |
 |---|---:|---:|---:|---:|---:|
-| fib | 22.10 ms | 27.18 ms | 22.73 ms | 1.23× | 1.03× |
-| sieve | **12.98 ms** | 18.77 ms | 14.27 ms | 1.45× | 1.10× |
-| mandelbrot | **122.66 ms** | 129.09 ms | 132.83 ms | 1.05× | 1.08× |
-| matmul | 45.46 ms | 48.85 ms | 44.54 ms | 1.07× | 0.98× |
-| text | **35.69 ms** | 40.76 ms | 45.57 ms | 1.14× | 1.28× |
-| **Geomean** | | | | **1.181×** | **1.089×** |
+| fib | **20.83 ms** | 27.18 ms | 22.73 ms | 1.30× | 1.09× |
+| sieve | **13.20 ms** | 18.77 ms | 14.27 ms | 1.42× | 1.08× |
+| mandelbrot | **123.63 ms** | 129.09 ms | 132.83 ms | 1.04× | 1.07× |
+| matmul | **26.11 ms** | 48.85 ms | 44.54 ms | 1.87× | 1.71× |
+| text | **36.14 ms** | 40.76 ms | 45.57 ms | 1.13× | 1.26× |
+| **Geomean** | | | | **1.325×** | **1.222×** |
 
 ## Binary size (stripped, bytes)
 
 | Workload | crips | Blood | Rust | Blood/crips | Rust/crips |
 |---|---:|---:|---:|---:|---:|
-| fib | 7,248 | 86,360 | 290,104 | 11.9× | 40.0× |
+| fib | 7,080 | 86,360 | 290,104 | 12.2× | 41.0× |
 | sieve | 8,304 | 86,872 | 290,392 | 10.5× | 35.0× |
 | mandelbrot | 7,904 | 86,488 | 290,328 | 10.9× | 36.7× |
-| matmul | 9,184 | 88,984 | 291,000 | 9.7× | 31.7× |
-| text | 8,424 | 87,320 | 290,488 | 10.4× | 34.5× |
-| **Geomean** | | | | **10.65×** | **35.47×** |
+| matmul | 9,576 | 88,984 | 291,000 | 9.3× | 30.4× |
+| text | 8,440 | 87,320 | 290,488 | 10.3× | 34.4× |
+| **Geomean** | | | | **10.61×** | **35.33×** |
 
 ## Compile time (clean build of one workload, milliseconds)
 
 | Workload | crips (compiler + clang) | Blood | Rust | Blood/crips | Rust/crips |
 |---|---:|---:|---:|---:|---:|
-| fib | 73.8 | 677.3 | 1612.7 | 9.2× | 21.9× |
-| sieve | 89.9 | 689.0 | 1618.7 | 7.7× | 18.0× |
-| mandelbrot | 78.7 | 677.8 | 1616.9 | 8.6× | 20.5× |
-| matmul | 91.9 | 718.6 | 1626.5 | 7.8× | 17.7× |
-| text | 82.7 | 688.7 | 1626.9 | 8.3× | 19.7× |
-| **Geomean** | | | | **8.30×** | **19.49×** |
+| fib | 71.3 | 677.3 | 1612.7 | 9.5× | 22.6× |
+| sieve | 84.0 | 689.0 | 1618.7 | 8.2× | 19.3× |
+| mandelbrot | 80.9 | 677.8 | 1616.9 | 8.4× | 20.0× |
+| matmul | 94.4 | 718.6 | 1626.5 | 7.6× | 17.2× |
+| text | 88.0 | 688.7 | 1626.9 | 7.8× | 18.5× |
+| **Geomean** | | | | **8.28×** | **19.44×** |
 
 ## Flags and fairness
 
@@ -57,18 +57,19 @@ Each language implementation is in `benchmarks/{crips,blood,rust}/`; all five ch
 
 ## Why crips wins / how it stays safe
 
-1. **Checked arithmetic with proof-based elision.** Every `+ - * / %` in safe code is overflow-checked; a lightweight interval analysis (`compiler/src/range.rs`) proves loop counters, byte sums, bounds and index arithmetic cannot overflow and elides those checks. Unproven arithmetic stays checked.
-2. **Fused checked multiply-add.** `(+ c (* a b))` lowers to one `imul` + `add` + overflow check, matching the best backend lowering while preserving checked behavior for the tested inputs.
-3. **Self-tail accumulator.** Self-recursive unsigned addition (`fib`) becomes an accumulator loop; for unsigned values all terms are non-negative so reassociated checked additions preserve both value and overflow condition.
+1. **Checked arithmetic with proof-based elision.** Every `+ - * / %` in safe code is overflow-checked; an interprocedural interval analysis (`compiler/src/range.rs`) propagates bounded call-site argument ranges, summarizes pure recursive returns, tracks loop-guard bounds and local list element ranges, and elides only checks it can prove unreachable. Unproven arithmetic stays checked.
+2. **Checked multiply-add.** `(+ c (* a b))` evaluates both the checked product and checked sum; when range analysis proves the operands and result fit, the checks are elided and clean `imul`/`add` (or vectorized) code is emitted.
+3. **Self-tail accumulator.** Self-recursive unsigned addition (`fib`) becomes an accumulator loop; with the bounded call-site proof (`fib(35)`), the accumulator additions are proven in range and lowered without per-iteration overflow branches while still trapping on overflow for out-of-range inputs.
 4. **Bounds checks eliminated by clang after being proven.** List/byte/text indexing carries explicit bounds checks in generated code, which LLVM eliminates for loops like sieve, matmul and text; unsafe/unproven indexing still traps.
-5. **No runtime.** Binaries are freestanding-style C compiled to tiny ELF executables: no GC, no runtime scheduler pulled in unless tasks are used, no exceptions/unwinding tables.
-6. **Monomorphized generics and unboxed primitives.** No boxing, no dynamic dispatch cost, no virtual tables for static contracts.
+5. **List element range proof for matmul.** Exclusive mutable list locals get sound element-interval summaries across loops; the matrix accumulation is proven in range, so the inner loop lowers to plain multiply-add and clang auto-vectorizes it with a runtime alias guard.
+6. **No runtime.** Binaries are freestanding-style C compiled to tiny ELF executables: no GC, no runtime scheduler pulled in unless tasks are used, no exceptions/unwinding tables.
+7. **Monomorphized generics and unboxed primitives.** No boxing, no dynamic dispatch cost, no virtual tables for static contracts.
 
 ## Caveats
 
 - Compile time for crips includes clang front end + LTO link; the front-end portion is small (~single-digit ms). Blood compile reuses its prebuilt `std-store`; Rust clean build uses Cargo with no dependencies.
 - The crips `text` and `sieve` numbers benefit directly from clang auto-vectorization unlocked by the range analysis; with checks fully disabled the same C would be only ~5–15% faster still.
-- `matmul` is 45.46 vs 44.54 ms (0.98×, ~2.0% behind Rust on this refresh; faster than Blood); the geomean beats both Blood and Rust.
+- All five workloads now beat both Blood and Rust on this host (including `matmul` at 26.11 ms vs 48.85 ms Blood / 44.54 ms Rust and `fib` at 20.83 ms vs 27.18 ms / 22.73 ms); there is no remaining per-workload speed caveat.
 - Timings include process spawn (~1–2 ms), most visible in the short 14–23 ms workloads.
 - `peak_rss` is comparable for all three (small, dominated by process startup) and is published in the baseline JSON files.
 

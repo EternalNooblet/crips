@@ -526,7 +526,7 @@ impl<'a> Codegen<'a> {
             ExprKind::If { cond, then_branch, else_branch } => (cond, then_branch, else_branch),
             _ => return None,
         };
-        let find_sum = |cg: &Self, e: &Expr| -> Option<(Vec<Expr>, Expr)> {
+        let find_sum = |cg: &Self, e: &Expr| -> Option<(Vec<Expr>, Expr, u32)> {
             if let ExprKind::Call(callee, args) = &e.kind {
                 if args.len() == 2 {
                     let name = match &callee.kind {
@@ -546,7 +546,7 @@ impl<'a> Codegen<'a> {
                                 _ => false,
                             };
                             if is_self && targs.len() == info.sig.params.len() {
-                                return Some((targs.clone(), args[0].clone()));
+                                return Some((targs.clone(), args[0].clone(), e.id));
                             }
                         }
                     }
@@ -554,13 +554,14 @@ impl<'a> Codegen<'a> {
             }
             None
         };
-        let (base_cond_true, rec_then, base_expr, tail_args, left_expr) = if let Some((targs, left)) = find_sum(self, else_b) {
-            (true, false, (**then_b).clone(), targs, left)
-        } else if let Some((targs, left)) = find_sum(self, then_b) {
-            (false, true, (**else_b).clone(), targs, left)
+        let (base_cond_true, rec_then, base_expr, tail_args, left_expr, sum_id) = if let Some((targs, left, sid)) = find_sum(self, else_b) {
+            (true, false, (**then_b).clone(), targs, left, sid)
+        } else if let Some((targs, left, sid)) = find_sum(self, then_b) {
+            (false, true, (**else_b).clone(), targs, left, sid)
         } else {
             return None;
         };
+        let accum_safe = self.safe_ops.contains(&sum_id);
         // `params_c` is formatted "ct p0" strings; keep signature for caller; build body expression.
         let _ = params_c;
         let cond_c = self.build_expr(cond);
@@ -593,11 +594,25 @@ impl<'a> Codegen<'a> {
             plist.push(format!("{} {}", self.ctype(&ty), name));
         }
         let _ = params_c;
-        let mut out = format!("static {} {}({}) {{ {} __acc = 0; {} __res = 0; while (1) {{ if ({}) {{ {} __b = {}; if (__builtin_add_overflow(__acc, __b, &__res)) crips_panic(\"integer overflow\"); return __res; }} {} __l = {}; ", ct, fn_name, plist.join(", "), ct, ct, base_cond, ct, base_c, ct, left_c);
+        let mut out = if accum_safe {
+            format!(
+                "static {} {}({}) {{ {} __acc = 0; while (1) {{ if ({}) {{ return __acc + {}; }} {} __l = {}; ",
+                ct, fn_name, plist.join(", "), ct, base_cond, base_c, ct, left_c
+            )
+        } else {
+            format!(
+                "static {} {}({}) {{ {} __acc = 0; {} __res = 0; while (1) {{ if ({}) {{ {} __b = {}; if (__builtin_add_overflow(__acc, __b, &__res)) crips_panic(\"integer overflow\"); return __res; }} {} __l = {}; ",
+                ct, fn_name, plist.join(", "), ct, ct, base_cond, ct, base_c, ct, left_c
+            )
+        };
         for (i, tc) in tail_c.iter().enumerate() {
             out.push_str(&format!("{} __t{} = {}; ", ct, i, tc));
         }
-        out.push_str("if (__builtin_add_overflow(__acc, __l, &__res)) crips_panic(\"integer overflow\"); __acc = __res; ");
+        if accum_safe {
+            out.push_str("__acc = __acc + __l; ");
+        } else {
+            out.push_str("if (__builtin_add_overflow(__acc, __l, &__res)) crips_panic(\"integer overflow\"); __acc = __res; ");
+        }
         for i in 0..tail_c.len() {
             out.push_str(&format!("{} = __t{}; ", param_names[i], i));
         }
@@ -5535,8 +5550,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             let a = self.build_expr(&margs[0]);
             let b = self.build_expr(&margs[1]);
             return Some(format!(
-                "({{ {} __p = ({})((uint64_t)({}) * (uint64_t)({})); {} __r; if (__builtin_add_overflow(__p, ({})({}), &__r)) crips_panic(\"integer overflow\"); __r; }})",
-                ct, ct, a, b, ct, ct, c
+                "({{ {} __p; if (__builtin_mul_overflow(({})({}), ({})({}), &__p)) crips_panic(\"integer overflow\"); {} __r; if (__builtin_add_overflow(__p, ({})({}), &__r)) crips_panic(\"integer overflow\"); __r; }})",
+                ct, ct, a, ct, b, ct, ct, c
             ));
         }
         if let Some(margs) = is_mul(self, &args[0]) {
@@ -5544,8 +5559,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
             let b = self.build_expr(&margs[1]);
             let c = self.build_expr(&args[1]);
             return Some(format!(
-                "({{ {} __p = ({})((uint64_t)({}) * (uint64_t)({})); {} __r; if (__builtin_add_overflow(__p, ({})({}), &__r)) crips_panic(\"integer overflow\"); __r; }})",
-                ct, ct, a, b, ct, ct, c
+                "({{ {} __p; if (__builtin_mul_overflow(({})({}), ({})({}), &__p)) crips_panic(\"integer overflow\"); {} __r; if (__builtin_add_overflow(__p, ({})({}), &__r)) crips_panic(\"integer overflow\"); __r; }})",
+                ct, ct, a, ct, b, ct, ct, c
             ));
         }
         None
@@ -5628,6 +5643,8 @@ static $NODE* $BASE_at(const $BASE* p, int64_t i) {
     // ------------------------------------------------------------------
 
     pub fn generate_c(mut self) -> Result<String, Vec<String>> {
+        let prog_safe = crate::range::analyze_program(self.prog);
+        self.safe_ops.extend(prog_safe);
         let main_info = self.prog.main_cane().cloned();
         let main_canon = match &main_info {
             Some(m) => m.canon.clone(),

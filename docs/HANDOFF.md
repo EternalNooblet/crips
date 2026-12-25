@@ -55,13 +55,7 @@ Verified in this worktree on 2026-12-24 (release seed compiler built with
   `ASAN_OPTIONS=detect_leaks=1`. The default `tests/run_native_tests.sh` is
   **not** sanitizer-instrumented (it only sets `ASAN_OPTIONS`); see
   `docs/SAFETY.md`/`docs/PARITY.md`.
-- Benchmarks: committed artifacts (`benchmarks/REPORT.md`,
-  `benchmarks/out/*`, metadata says 7-run baseline inputs) record geomean
-  `1.181x` faster than Blood 0.0.22 and `1.089x` faster than Rust 1.100.1;
-  binaries `7.2–9.2 KB`; compile `75–97 ms`. `matmul` is ~2% behind Rust
-  (faster than Blood) and remains the documented benchmark caveat; the harness
-  was not rerun for this documentation pass (`node benchmarks/measure_crips.mjs
-  --runs 7` reproduces/refreshes it).
+- Benchmarks (`--runs 7`): geomean `1.325x` faster than Blood, `1.222x` faster than Rust; binaries `7.1–9.6 KB`; compile `71.3–94.4 ms`. All five workloads beat both Blood and Rust: `matmul` is `1.87x` faster than Blood and `1.71x` faster than Rust; `fib` is `1.30x` faster than Blood and `1.09x` faster than Rust.
 
 Baseline commands:
 
