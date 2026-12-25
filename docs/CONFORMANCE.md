@@ -27,14 +27,14 @@ compile-fail expectation is not met.
 Current result:
 
 ```
-conformance: 44/44 files ok, 144 tests passed, 0 failed
+conformance: 45/45 files ok, 147 tests passed, 0 failed
 compile-fail: 21/21 cases passed
-TOTAL: 165 passed, 0 failed
+TOTAL: 168 passed, 0 failed
 ```
 
-Additional checks: `./tests/run_native_tests.sh` (19 native checks including `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
+Additional checks: `./tests/run_native_tests.sh` (20 native checks including `LeakFree.crips`, `TextClosureLeak.crips`, `ScopeExact.crips`, `ConcurrencyNet.crips`, `ConcurrencyExtended.crips`, `SmartPointersNative.crips`, `GenericSmartPointers.crips`, `GenericCollections.crips`, `HashCollections.crips`, `AllocatorNative.crips`, `WorkStealing.crips`, `AsyncIOCompletes.crips`, `Iterators.crips`, `ParallelIterators.crips`, `Simd.crips`, `UnsafeSurface.crips`), and `bash selfhost/build.sh` / `bash selfhost/tests/run.sh`.
 
-New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips` (cross-set `RegionHelper`), `GenericCollections.crips`, `ConcurrencyExtended.crips`, `Iterators.crips`, `StringsAllocator.crips`, `ParallelTests.crips`, and `SimdTests.crips` (128-bit and 256-bit SIMD constructors, arithmetic, lanes, reductions, and float-only ops).
+New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips` (cross-set `RegionHelper`), `GenericCollections.crips`, `HashCollections.crips`, `ConcurrencyExtended.crips`, `Iterators.crips`, `StringsAllocator.crips`, `ParallelTests.crips`, and `SimdTests.crips` (128-bit and 256-bit SIMD constructors, arithmetic, lanes, reductions, and float-only ops).
 
 ## Positive coverage
 
@@ -73,8 +73,9 @@ New conformance coverage includes `UnsafeSurface.crips`, `RegionInference.crips`
 | `tests/conformance/SmartPointersTests.crips` | 5 | `SmartPointers` Cell/RefCell/Rc/Arc/Weak/Arena primitives, weak upgrade/liveness, borrow/use-after-drop behavior |
 | `tests/conformance/AllocatorTests.crips` | 1 | `Allocator` contract with `BumpArena` implementation over arena primitives |
 | `tests/conformance/AsyncIOTests.crips` | 6 | `Async` file job starts/results, polling/await/error accessors, invalid handles, cancellation/timeouts, job release/stale-handle and slot reuse |
+| `tests/conformance/HashCollections.crips` | 6 | Bucketed `Map`/`Set` insertion order, updates/removals/clear, structural key hashing/equality, and large keyspaces with collisions/growth |
 
-Total: 35 conformance files (127 tests) plus 13 compile-fail cases (140 checks).
+Total: 45 conformance files (147 tests) plus 14 compile-fail cases (161 checks).
 Negative cases now also cover `release_copy_conflict` and `copy_noncopy_field`.
 Examples are verified natively (and via interpreter where useful):
 
@@ -121,7 +122,8 @@ compiler/target/debug/crips run --interp examples/tasks.crips
 | `tests/native/DropRelease.crips` | `Release` order across scopes, fields, choices, `take`, returns, `put!` |
 | `tests/native/AutoJoin.crips` | Structured task scope auto-joins un-awaited tasks; `await` still returns result |
 | `tests/native/CopyValue.crips` | `Copy` blueprint value semantics across `take` and default view params |
-| `tests/native/LeakFree.crips` | List/List-of-List/Bytes/Box/record fields/Release under ASan with leak detection enabled |
+| `tests/native/LeakFree.crips` | List/List-of-List/Bytes/Box/record fields/Release/Map/Set cleanup under ASan with leak detection enabled |
+| `tests/native/HashCollections.crips` | Native bucketed Map/Set ordering, structural/list/bytes/choice/range keys, large keyspace collisions/removals, clone, nested maps, and clear cleanup |
 | `tests/native/TextClosureLeak.crips` | Text allocation cleanup, closures capturing Text/List, nested format/concat, source guard preservation |
 | `tests/native/ConcurrencyNet.crips` | Mutex/rwlock primitives, concurrent atomic increments, int/text channels, cancellation token, loopback TCP echo |
 | `tests/native/SmartPointersNative.crips` | Cell/RefCell/Rc/Arena native primitives and interpreter/native parity |

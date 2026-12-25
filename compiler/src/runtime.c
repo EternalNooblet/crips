@@ -692,6 +692,48 @@ typedef struct { const char* p; size_t len; void* owner; } crips_str;
 typedef struct { uint8_t* p; size_t len; } crips_bytes;
 typedef struct { int64_t start; int64_t end; } crips_range;
 
+/* ---- Structural hashing used by native Map/Set tables; equal keys hash equally. ---- */
+static inline uint64_t crips_h_u64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
+static inline uint64_t crips_h_mix(uint64_t h, uint64_t v) {
+    h ^= crips_h_u64(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h;
+}
+
+static inline uint64_t crips_h_bytes(const uint8_t* p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static inline uint64_t crips_h_str(crips_str s) {
+    return crips_h_bytes((const uint8_t*)s.p, s.len);
+}
+
+static inline uint64_t crips_h_f64(double d) {
+    if (d == 0.0) d = 0.0;
+    uint64_t bits = 0;
+    memcpy(&bits, &d, sizeof(bits));
+    return crips_h_u64(bits);
+}
+
+static inline uint64_t crips_h_f32(float f) {
+    if (f == 0.0f) f = 0.0f;
+    uint32_t bits = 0;
+    memcpy(&bits, &f, sizeof(bits));
+    return crips_h_u64((uint64_t)bits);
+}
+
 static crips_bytes crips_read_file(crips_str path, int* ok);
 static int crips_write_file(crips_str path, crips_str content);
 

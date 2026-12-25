@@ -34,11 +34,321 @@ pub enum Value {
     CellRef(Rc<RefCell<Value>>),
     RefCellRef(Rc<RefCell<(Value, i32, i32)>>),
     ArenaRef(Rc<RefCell<Vec<Value>>>),
-    MapRef(Rc<RefCell<(Vec<Value>, Vec<Value>)>>),
-    SetRef(Rc<RefCell<Vec<Value>>>),
+    MapRef(Rc<RefCell<MapData>>),
+    SetRef(Rc<RefCell<SetData>>),
     DequeRef(Rc<RefCell<VecDeque<Value>>>),
     Simd(String, Vec<Value>),
     Void,
+}
+
+struct MapEntry {
+    key: Value,
+    value: Value,
+    hash: u64,
+    next_bucket: Option<usize>,
+    prev_order: Option<usize>,
+    next_order: Option<usize>,
+}
+
+pub struct MapData {
+    entries: Vec<Option<MapEntry>>,
+    free: Vec<usize>,
+    buckets: Vec<Option<usize>>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    len: usize,
+}
+
+impl MapData {
+    fn new() -> Self {
+        MapData {
+            entries: Vec::new(),
+            free: Vec::new(),
+            buckets: Vec::new(),
+            head: None,
+            tail: None,
+            len: 0,
+        }
+    }
+
+    fn find_slot(&self, key: &Value, hash: u64) -> Option<usize> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let mut cur = self.buckets[(hash as usize) & (self.buckets.len() - 1)];
+        while let Some(idx) = cur {
+            let ent = self.entries[idx].as_ref()?;
+            if ent.hash == hash && val_eq(&ent.key, key) {
+                return Some(idx);
+            }
+            cur = ent.next_bucket;
+        }
+        None
+    }
+
+    fn grow(&mut self, min_cap: usize) {
+        let mut nc = 8usize;
+        while nc < min_cap {
+            nc <<= 1;
+        }
+        let mut nb: Vec<Option<usize>> = vec![None; nc];
+        let mut cur = self.head;
+        while let Some(idx) = cur {
+            let (hash, next) = {
+                let ent = self.entries[idx].as_ref().unwrap();
+                (ent.hash, ent.next_order)
+            };
+            let b = (hash as usize) & (nc - 1);
+            let old = nb[b];
+            self.entries[idx].as_mut().unwrap().next_bucket = old;
+            nb[b] = Some(idx);
+            cur = next;
+        }
+        self.buckets = nb;
+    }
+
+    fn put(&mut self, key: &Value, value: &Value) -> bool {
+        let hash = hash_value(key);
+        if let Some(idx) = self.find_slot(key, hash) {
+            self.entries[idx].as_mut().unwrap().value = deep_clone(value);
+            return true;
+        }
+        if self.buckets.is_empty() || (self.len + 1) * 4 > self.buckets.len() * 3 {
+            let nc = if self.buckets.is_empty() { 8 } else { self.buckets.len() * 2 };
+            self.grow(nc);
+        }
+        let entry = MapEntry {
+            key: deep_clone(key),
+            value: deep_clone(value),
+            hash,
+            next_bucket: None,
+            prev_order: self.tail,
+            next_order: None,
+        };
+        let idx = if let Some(slot) = self.free.pop() {
+            self.entries[slot] = Some(entry);
+            slot
+        } else {
+            self.entries.push(Some(entry));
+            self.entries.len() - 1
+        };
+        let b = (hash as usize) & (self.buckets.len() - 1);
+        let old = self.buckets[b];
+        self.entries[idx].as_mut().unwrap().next_bucket = old;
+        self.buckets[b] = Some(idx);
+        if let Some(t) = self.tail {
+            self.entries[t].as_mut().unwrap().next_order = Some(idx);
+        } else {
+            self.head = Some(idx);
+        }
+        self.tail = Some(idx);
+        self.len += 1;
+        false
+    }
+
+    fn remove(&mut self, key: &Value) -> bool {
+        let hash = hash_value(key);
+        let idx = match self.find_slot(key, hash) {
+            Some(i) => i,
+            None => return false,
+        };
+        let (prev, next, next_bucket) = {
+            let ent = self.entries[idx].as_ref().unwrap();
+            (ent.prev_order, ent.next_order, ent.next_bucket)
+        };
+        if let Some(p) = prev {
+            self.entries[p].as_mut().unwrap().next_order = next;
+        } else {
+            self.head = next;
+        }
+        if let Some(n) = next {
+            self.entries[n].as_mut().unwrap().prev_order = prev;
+        } else {
+            self.tail = prev;
+        }
+        let b = (hash as usize) & (self.buckets.len() - 1);
+        if self.buckets[b] == Some(idx) {
+            self.buckets[b] = next_bucket;
+        } else {
+            let mut cur = self.buckets[b];
+            while let Some(ci) = cur {
+                let nb = self.entries[ci].as_ref().unwrap().next_bucket;
+                if nb == Some(idx) {
+                    self.entries[ci].as_mut().unwrap().next_bucket = next_bucket;
+                    break;
+                }
+                cur = nb;
+            }
+        }
+        self.entries[idx] = None;
+        self.free.push(idx);
+        self.len -= 1;
+        true
+    }
+
+    fn at(&self, mut index: usize) -> Option<usize> {
+        let mut cur = self.head;
+        while let Some(idx) = cur {
+            if index == 0 {
+                return Some(idx);
+            }
+            index -= 1;
+            cur = self.entries[idx].as_ref().unwrap().next_order;
+        }
+        None
+    }
+
+    fn clone_deep(&self) -> Self {
+        let mut out = MapData::new();
+        let mut cur = self.head;
+        while let Some(idx) = cur {
+            let ent = self.entries[idx].as_ref().unwrap();
+            out.put(&ent.key, &ent.value);
+            cur = ent.next_order;
+        }
+        out
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.free.clear();
+        self.buckets.clear();
+        self.head = None;
+        self.tail = None;
+        self.len = 0;
+    }
+}
+
+pub struct SetData {
+    map: MapData,
+}
+
+impl SetData {
+    fn new() -> Self {
+        SetData { map: MapData::new() }
+    }
+    fn len(&self) -> usize {
+        self.map.len
+    }
+    fn insert(&mut self, value: &Value) -> bool {
+        self.map.put(value, &Value::Unit)
+    }
+    fn contains(&self, value: &Value) -> bool {
+        let hash = hash_value(value);
+        self.map.find_slot(value, hash).is_some()
+    }
+    fn remove(&mut self, value: &Value) -> bool {
+        self.map.remove(value)
+    }
+    fn at(&self, index: usize) -> Option<Value> {
+        let idx = self.map.at(index)?;
+        Some(self.map.entries[idx].as_ref().unwrap().key.clone())
+    }
+    fn clone_deep(&self) -> Self {
+        let mut out = SetData::new();
+        let mut cur = self.map.head;
+        while let Some(idx) = cur {
+            let ent = self.map.entries[idx].as_ref().unwrap();
+            out.insert(&ent.key);
+            cur = ent.next_order;
+        }
+        out
+    }
+    fn clear(&mut self) {
+        self.map.clear();
+    }
+}
+
+const HASH_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const HASH_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn hash_u64(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    x
+}
+
+fn hash_mix(h: u64, v: u64) -> u64 {
+    h ^ hash_u64(v)
+        .wrapping_add(0x9e37_79b9_7f4a_7c15)
+        .wrapping_add(h << 6)
+        .wrapping_add(h >> 2)
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = HASH_OFFSET;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(HASH_PRIME);
+    }
+    h
+}
+
+fn hash_f64(f: f64) -> u64 {
+    let bits = if f == 0.0 { 0.0f64 } else { f }.to_bits();
+    hash_u64(bits)
+}
+
+fn hash_value(v: &Value) -> u64 {
+    match v {
+        Value::Unit | Value::Void => hash_u64(0),
+        Value::Bool(b) => hash_u64(if *b { 1 } else { 0 }),
+        Value::Int(i) => hash_u64(*i as u64),
+        Value::Float(f) => hash_f64(*f),
+        Value::Char(c) => hash_u64(*c as u64),
+        Value::Text(s) => hash_bytes(s.as_bytes()),
+        Value::Bytes(b) => hash_bytes(&b.borrow()),
+        Value::Record { fields, .. } => {
+            let mut h = HASH_OFFSET;
+            for (_, f) in fields.borrow().iter() {
+                h = hash_mix(h, hash_value(f));
+            }
+            h
+        }
+        Value::Choice { tag, fields, .. } => {
+            let mut h = hash_mix(HASH_OFFSET, *tag as u64);
+            for (_, f) in fields.iter() {
+                h = hash_mix(h, hash_value(f));
+            }
+            h
+        }
+        Value::List(items) => {
+            let items = items.borrow();
+            let mut h = hash_mix(HASH_OFFSET, items.len() as u64);
+            for item in items.iter() {
+                h = hash_mix(h, hash_value(item));
+            }
+            h
+        }
+        Value::Boxed(inner) => hash_value(&inner.borrow()),
+        Value::Any { value, .. } => hash_value(value),
+        Value::Range(a, b) => hash_mix(hash_mix(HASH_OFFSET, *a as u64), *b as u64),
+        Value::Simd(_, lanes) => {
+            let mut h = HASH_OFFSET;
+            for lane in lanes {
+                h = hash_mix(h, hash_value(lane));
+            }
+            h
+        }
+        other => hash_u64(match other {
+            Value::Closure { .. } => 1,
+            Value::CaneRef(_) => 2,
+            Value::BuiltinRef(_) => 3,
+            Value::Task(_) => 4,
+            Value::Shared(_) => 5,
+            Value::Weak(_) => 6,
+            Value::CellRef(_) => 7,
+            Value::RefCellRef(_) => 8,
+            Value::ArenaRef(_) => 9,
+            Value::MapRef(_) => 10,
+            Value::SetRef(_) => 11,
+            Value::DequeRef(_) => 12,
+            _ => 0,
+        }),
+    }
 }
 
 #[derive(Clone)]
@@ -253,6 +563,8 @@ fn value_identity(v: &Value) -> Option<usize> {
         Value::Choice { fields, .. } => Some(Rc::as_ptr(fields) as usize),
         Value::List(items) => Some(Rc::as_ptr(items) as usize),
         Value::Boxed(inner) => Some(Rc::as_ptr(inner) as usize),
+        Value::MapRef(m) => Some(Rc::as_ptr(m) as usize),
+        Value::SetRef(s) => Some(Rc::as_ptr(s) as usize),
         _ => None,
     }
 }
@@ -272,6 +584,8 @@ fn deep_clone(v: &Value) -> Value {
         },
         Value::List(items) => Value::List(Rc::new(RefCell::new(items.borrow().iter().map(deep_clone).collect()))),
         Value::Boxed(v) => Value::Boxed(Rc::new(RefCell::new(deep_clone(&v.borrow())))),
+        Value::MapRef(m) => Value::MapRef(Rc::new(RefCell::new(m.borrow().clone_deep()))),
+        Value::SetRef(s) => Value::SetRef(Rc::new(RefCell::new(s.borrow().clone_deep()))),
         Value::Any { contract, value } => Value::Any { contract: contract.clone(), value: Box::new(deep_clone(value)) },
         other => other.clone(),
     }
@@ -422,6 +736,13 @@ impl<'a> Interp<'a> {
             Ty::Named(canon, args) if canon == "Prelude.Box" || canon == "Prelude.List" => {
                 args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
             }
+            Ty::Named(canon, args) if canon == "Prelude.Map" => {
+                args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
+                    || args.get(1).map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
+            }
+            Ty::Named(canon, args) if canon == "Prelude.Set" => {
+                args.first().map(|t| self.ty_needs_release_rec(t, seen)).unwrap_or(false)
+            }
             Ty::Named(canon, _) if canon == "Prelude.Array" => false,
             Ty::Named(canon, args) => {
                 if self.release_impl_exists(&real) {
@@ -534,6 +855,54 @@ impl<'a> Interp<'a> {
                 if self.ty_needs_release(&elem_ty) {
                     let v = inner.borrow().clone();
                     self.release_value(&v, &elem_ty, None, seen)?;
+                }
+            }
+            return Ok(());
+        }
+        if canon == "Prelude.Map" {
+            if let Value::MapRef(m) = val {
+                let key_ty = args.first().cloned().unwrap_or(Ty::Error);
+                let val_ty = args.get(1).cloned().unwrap_or(Ty::Error);
+                let entries = {
+                    let data = m.borrow();
+                    let mut out = Vec::with_capacity(data.len);
+                    let mut cur = data.head;
+                    while let Some(idx) = cur {
+                        let ent = data.entries[idx].as_ref().unwrap();
+                        out.push((ent.key.clone(), ent.value.clone()));
+                        cur = ent.next_order;
+                    }
+                    out
+                };
+                for (key, value) in entries {
+                    if self.ty_needs_release(&key_ty) {
+                        self.release_value(&key, &key_ty, None, seen)?;
+                    }
+                    if self.ty_needs_release(&val_ty) {
+                        self.release_value(&value, &val_ty, None, seen)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if canon == "Prelude.Set" {
+            if let Value::SetRef(s) = val {
+                let elem_ty = args.first().cloned().unwrap_or(Ty::Error);
+                let elems = {
+                    let data = s.borrow();
+                    let mut out = Vec::with_capacity(data.len());
+                    let mut cur = data.map.head;
+                    while let Some(idx) = cur {
+                        let ent = data.map.entries[idx].as_ref().unwrap();
+                        out.push(ent.key.clone());
+                        cur = ent.next_order;
+                    }
+                    out
+                };
+                for elem in elems {
+                    if self.ty_needs_release(&elem_ty) {
+                        self.release_value(&elem, &elem_ty, None, seen)?;
+                    }
                 }
             }
             return Ok(());
@@ -3566,21 +3935,13 @@ impl<'a> Interp<'a> {
                 _ => Err(Trap::Panic("simd-set-lane expects a SIMD vector".into())),
             },
             "map-new" | "Map" | "HashMap" | "OrderedMap" | "hash-map-new" | "ordered-map-new" => {
-                Ok(Value::MapRef(Rc::new(RefCell::new((Vec::new(), Vec::new())))))
+                Ok(Value::MapRef(Rc::new(RefCell::new(MapData::new()))))
             }
             "map-put!" => match vals.first() {
                 Some(Value::MapRef(m)) => {
                     let k = vals.get(1).cloned().unwrap_or(Value::Unit);
                     let v = vals.get(2).cloned().unwrap_or(Value::Unit);
-                    let mut b = m.borrow_mut();
-                    if let Some(i) = b.0.iter().position(|x| val_eq(x, &k)) {
-                        b.1[i] = deep_clone(&v);
-                        Ok(Value::Bool(true))
-                    } else {
-                        b.0.push(deep_clone(&k));
-                        b.1.push(deep_clone(&v));
-                        Ok(Value::Bool(false))
-                    }
+                    Ok(Value::Bool(m.borrow_mut().put(&k, &v)))
                 }
                 other => Err(Trap::Panic(format!("map-put! expects a Map, got {}", other.map(display_value).unwrap_or_default()))),
             },
@@ -3588,14 +3949,16 @@ impl<'a> Interp<'a> {
                 Some(Value::MapRef(m)) => {
                     let k = vals.get(1).cloned().unwrap_or(Value::Unit);
                     let b = m.borrow();
-                    let found = b.0.iter().position(|x| val_eq(x, &k));
+                    let hash = hash_value(&k);
+                    let found = b.find_slot(&k, hash);
                     if name == "map-get" {
                         if let Some(i) = found {
+                            let val = b.entries[i].as_ref().unwrap().value.clone();
                             Ok(Value::Choice {
                                 canon: "Prelude.Maybe".into(),
                                 case: "Some".into(),
                                 tag: 0,
-                                fields: Rc::new(vec![("value".into(), deep_clone(&b.1[i]))]),
+                                fields: Rc::new(vec![("value".into(), deep_clone(&val))]),
                             })
                         } else {
                             Ok(Value::Choice {
@@ -3606,7 +3969,8 @@ impl<'a> Interp<'a> {
                             })
                         }
                     } else if let Some(i) = found {
-                        Ok(deep_clone(&b.1[i]))
+                        let val = b.entries[i].as_ref().unwrap().value.clone();
+                        Ok(deep_clone(&val))
                     } else {
                         Ok(deep_clone(vals.get(2).unwrap_or(&Value::Unit)))
                     }
@@ -3617,85 +3981,75 @@ impl<'a> Interp<'a> {
                 Some(Value::MapRef(m)) => {
                     let k = vals.get(1).cloned().unwrap_or(Value::Unit);
                     let b = m.borrow();
-                    Ok(Value::Bool(b.0.iter().any(|x| val_eq(x, &k))))
+                    let hash = hash_value(&k);
+                    Ok(Value::Bool(b.find_slot(&k, hash).is_some()))
                 }
                 other => Err(Trap::Panic(format!("map-contains? expects a Map, got {}", other.map(display_value).unwrap_or_default()))),
             },
             "map-remove!" => match vals.first() {
                 Some(Value::MapRef(m)) => {
                     let k = vals.get(1).cloned().unwrap_or(Value::Unit);
-                    let mut b = m.borrow_mut();
-                    if let Some(i) = b.0.iter().position(|x| val_eq(x, &k)) {
-                        b.0.remove(i);
-                        b.1.remove(i);
-                        Ok(Value::Bool(true))
-                    } else {
-                        Ok(Value::Bool(false))
-                    }
+                    Ok(Value::Bool(m.borrow_mut().remove(&k)))
                 }
                 other => Err(Trap::Panic(format!("map-remove! expects a Map, got {}", other.map(display_value).unwrap_or_default()))),
             },
             "map-len" | "map-clear!" | "map-key-at" | "map-value-at" => match vals.first() {
                 Some(Value::MapRef(m)) => match name {
-                    "map-len" => Ok(Value::Int(m.borrow().0.len() as i64)),
+                    "map-len" => Ok(Value::Int(m.borrow().len as i64)),
                     "map-clear!" => {
-                        let mut b = m.borrow_mut();
-                        b.0.clear();
-                        b.1.clear();
+                        m.borrow_mut().clear();
                         Ok(Value::Unit)
                     }
                     "map-key-at" => {
                         let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
                         let b = m.borrow();
-                        if i < 0 || i as usize >= b.0.len() {
+                        if i < 0 {
                             return Err(Trap::Panic("map index out of bounds".into()));
                         }
-                        Ok(deep_clone(&b.0[i as usize]))
+                        let slot = match b.at(i as usize) {
+                            Some(s) => s,
+                            None => return Err(Trap::Panic("map index out of bounds".into())),
+                        };
+                        let key = b.entries[slot].as_ref().unwrap().key.clone();
+                        Ok(deep_clone(&key))
                     }
                     _ => {
                         let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
                         let b = m.borrow();
-                        if i < 0 || i as usize >= b.1.len() {
+                        if i < 0 {
                             return Err(Trap::Panic("map index out of bounds".into()));
                         }
-                        Ok(deep_clone(&b.1[i as usize]))
+                        let slot = match b.at(i as usize) {
+                            Some(s) => s,
+                            None => return Err(Trap::Panic("map index out of bounds".into())),
+                        };
+                        let val = b.entries[slot].as_ref().unwrap().value.clone();
+                        Ok(deep_clone(&val))
                     }
                 },
                 other => Err(Trap::Panic(format!("{} expects a Map, got {}", name, other.map(display_value).unwrap_or_default()))),
             },
             "set-new" | "Set" | "HashSet" | "OrderedSet" | "hash-set-new" | "ordered-set-new" => {
-                Ok(Value::SetRef(Rc::new(RefCell::new(Vec::new()))))
+                Ok(Value::SetRef(Rc::new(RefCell::new(SetData::new()))))
             }
             "set-insert!" => match vals.first() {
                 Some(Value::SetRef(s)) => {
                     let v = vals.get(1).cloned().unwrap_or(Value::Unit);
-                    let mut b = s.borrow_mut();
-                    if b.iter().any(|x| val_eq(x, &v)) {
-                        Ok(Value::Bool(true))
-                    } else {
-                        b.push(deep_clone(&v));
-                        Ok(Value::Bool(false))
-                    }
+                    Ok(Value::Bool(s.borrow_mut().insert(&v)))
                 }
                 other => Err(Trap::Panic(format!("set-insert! expects a Set, got {}", other.map(display_value).unwrap_or_default()))),
             },
             "set-contains?" => match vals.first() {
                 Some(Value::SetRef(s)) => {
                     let v = vals.get(1).cloned().unwrap_or(Value::Unit);
-                    Ok(Value::Bool(s.borrow().iter().any(|x| val_eq(x, &v))))
+                    Ok(Value::Bool(s.borrow().contains(&v)))
                 }
                 other => Err(Trap::Panic(format!("set-contains? expects a Set, got {}", other.map(display_value).unwrap_or_default()))),
             },
             "set-remove!" => match vals.first() {
                 Some(Value::SetRef(s)) => {
                     let v = vals.get(1).cloned().unwrap_or(Value::Unit);
-                    let mut b = s.borrow_mut();
-                    if let Some(i) = b.iter().position(|x| val_eq(x, &v)) {
-                        b.remove(i);
-                        Ok(Value::Bool(true))
-                    } else {
-                        Ok(Value::Bool(false))
-                    }
+                    Ok(Value::Bool(s.borrow_mut().remove(&v)))
                 }
                 other => Err(Trap::Panic(format!("set-remove! expects a Set, got {}", other.map(display_value).unwrap_or_default()))),
             },
@@ -3709,10 +4063,13 @@ impl<'a> Interp<'a> {
                     _ => {
                         let i = self.as_int(vals.get(1).unwrap_or(&Value::Int(0)), name)? as i64;
                         let b = s.borrow();
-                        if i < 0 || i as usize >= b.len() {
+                        if i < 0 {
                             return Err(Trap::Panic("set index out of bounds".into()));
                         }
-                        Ok(deep_clone(&b[i as usize]))
+                        match b.at(i as usize) {
+                            Some(v) => Ok(deep_clone(&v)),
+                            None => Err(Trap::Panic("set index out of bounds".into())),
+                        }
                     }
                 },
                 other => Err(Trap::Panic(format!("{} expects a Set, got {}", name, other.map(display_value).unwrap_or_default()))),

@@ -933,31 +933,18 @@ impl<'a> Codegen<'a> {
             } else if canon == "Prelude.Map" {
                 let k = args.first().cloned().unwrap_or(Ty::Error);
                 let val = args.get(1).cloned().unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type2("Map", &k, &val);
-                let hk = self.ensure_drop_helper(&self.real(&k));
-                let hv = self.ensure_drop_helper(&self.real(&val));
-                let bp = format!("{}*", base);
-                body.push_str(&format!("if (v && *v) {{ {} __p = *v; *v = NULL; for (size_t __mi = 0; __mi < __p->len; __mi++) {{ ", bp));
-                if !hk.is_empty() {
-                    body.push_str(&format!("{}(&__p->keys[__mi]); ", hk));
-                }
-                if !hv.is_empty() {
-                    body.push_str(&format!("{}(&__p->vals[__mi]); ", hv));
-                }
-                body.push_str("} crips_xfree(__p->keys); crips_xfree(__p->vals); crips_xfree(__p); } ");
+                let base = self.ensure_map_ops(&k, &val);
+                body.push_str(&format!(
+                    "if (v && *v) {{ {}* __p = *v; *v = NULL; {}_clear(__p); crips_xfree(__p); }} ",
+                    base, base
+                ));
             } else if canon == "Prelude.Set" {
                 let elem = args.first().cloned().unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type("Set", &elem);
-                let h = self.ensure_drop_helper(&self.real(&elem));
-                let bp = format!("{}*", base);
-                body.push_str(&format!("if (v && *v) {{ {} __p = *v; *v = NULL; ", bp));
-                if !h.is_empty() {
-                    body.push_str(&format!(
-                        "for (size_t __si = 0; __si < __p->len; __si++) {{ {}(&__p->data[__si]); }} ",
-                        h
-                    ));
-                }
-                body.push_str("crips_xfree(__p->data); crips_xfree(__p); } ");
+                let base = self.ensure_set_ops(&elem);
+                body.push_str(&format!(
+                    "if (v && *v) {{ {}* __p = *v; *v = NULL; {}_clear(__p); crips_xfree(__p); }} ",
+                    base, base
+                ));
             } else if canon == "Prelude.Deque" {
                 let elem = args.first().cloned().unwrap_or(Ty::Error);
                 let base = self.ensure_builtin_type("Deque", &elem);
@@ -1105,13 +1092,14 @@ impl<'a> Codegen<'a> {
         let proto = match kind {
             "clone" => format!("static {} {}({} v);", cty, fname, cty),
             "eq" => format!("static inline __attribute__((always_inline)) bool {}({} a, {} b);", fname, cty, cty),
+            "hash" => format!("static inline __attribute__((always_inline)) uint64_t {}({} v);", fname, cty),
             "disp" => format!("static crips_str {}({} v);", fname, cty),
             _ => format!("static {} {}({} v);", cty, fname, cty),
         };
         self.helper_keys.insert(key.clone());
         self.helpers.push((key.clone(), proto, String::new()));
         let mut def = self.build_helper(kind, ty, &fname, &cty);
-        if kind == "eq" {
+        if kind == "eq" || kind == "hash" {
             def = def.replacen("static ", "static inline __attribute__((always_inline)) ", 1);
         }
         if let Some(h) = self.helpers.iter_mut().find(|(k, _, _)| k == &key) {
@@ -1166,22 +1154,24 @@ impl<'a> Codegen<'a> {
                     Ty::Named(canon, args) if canon == "Prelude.Map" => {
                         let k = args.first().cloned().unwrap_or(Ty::Error);
                         let val = args.get(1).cloned().unwrap_or(Ty::Error);
+                        let base = self.ensure_map_ops(&k, &val);
                         let hk = self.ensure_helper("clone", &k);
                         let hv = self.ensure_helper("clone", &val);
                         let kt = self.ctype(&k);
                         let vt = self.ctype(&val);
                         format!(
-                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->len; r->keys = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); r->vals = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) {{ r->keys[i] = {}(v->keys[i]); r->vals[i] = {}(v->vals[i]); }} return r;",
-                            cty, cty, kt, kt, vt, vt, hk, hv
+                            "if (!v) return 0; {}* r = ({}*)crips_xcalloc(1, sizeof(*r)); for ({}_node* n = v->head; n; n = n->next) {{ {} ck = {}(n->key); {} cv = {}(n->val); {}(r, ck, cv); }} return r;",
+                            base, base, base, kt, hk, vt, hv, format!("{}_put_owned", base)
                         )
                     }
                     Ty::Named(canon, args) if canon == "Prelude.Set" => {
                         let elem = args.first().cloned().unwrap_or(Ty::Error);
+                        let base = self.ensure_set_ops(&elem);
                         let h = self.ensure_helper("clone", &elem);
                         let e = self.ctype(&elem);
                         format!(
-                            "if (!v) return 0; {} r = ({} )crips_xmalloc(sizeof(*v)); r->len = v->len; r->cap = v->len; r->data = ({}*)crips_xmalloc((v->len ? v->len : 1) * sizeof({})); for (size_t i = 0; i < v->len; i++) r->data[i] = {}(v->data[i]); return r;",
-                            cty, cty, e, e, h
+                            "if (!v) return 0; {}* r = ({}*)crips_xcalloc(1, sizeof(*r)); for ({}_node* n = v->head; n; n = n->next) {{ {} cv = {}(n->value); (void){}_insert_owned(r, cv); }} return r;",
+                            base, base, base, e, h, base
                         )
                     }
                     Ty::Named(canon, args) if canon == "Prelude.Deque" => {
@@ -1205,6 +1195,7 @@ impl<'a> Codegen<'a> {
             "eq" => {
                 let body = match ty {
                     Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) | Ty::Never | Ty::Error => "return a == b;".to_string(),
+                    Ty::Range(_) => "return a.start == b.start && a.end == b.end;".to_string(),
                     Ty::Text => "return crips_str_eq(a, b);".to_string(),
                     Ty::Bytes => "if (a.len != b.len) return false; return a.len == 0 || memcmp(a.p, b.p, a.len) == 0;".to_string(),
                     Ty::Named(canon, args) if canon == "Prelude.List" => {
@@ -1227,9 +1218,14 @@ impl<'a> Codegen<'a> {
                         let h = self.ensure_helper("eq", &inner);
                         format!("if (a == b) return true; if (!a || !b) return false; return {}(*a, *b);", h)
                     }
+                    Ty::Cane(_, _) => "return a.fn == b.fn && a.env == b.env;".to_string(),
                     _ => "return a == b;".to_string(),
                 };
                 format!("static bool {}({} a, {} b) {{ {} }}", fname, cty, cty, body)
+            }
+            "hash" => {
+                let body = self.build_hash_body(ty);
+                format!("static uint64_t {}({} v) {{ {} }}", fname, cty, body)
             }
             "disp" => {
                 let body = match ty {
@@ -1383,6 +1379,359 @@ impl<'a> Codegen<'a> {
                 }
             }
         }
+    }
+
+    fn build_hash_body(&mut self, ty: &Ty) -> String {
+        match ty {
+            Ty::Unit => "return crips_h_u64(0ULL);".into(),
+            Ty::Bool => "return crips_h_u64(v ? 1ULL : 0ULL);".into(),
+            Ty::Char => "return crips_h_u64((uint64_t)v);".into(),
+            Ty::Int(_) => "return crips_h_u64((uint64_t)v);".into(),
+            Ty::Float(FloatWidth::F64) => "return crips_h_f64((double)v);".into(),
+            Ty::Float(FloatWidth::F32) => "return crips_h_f32((float)v);".into(),
+            Ty::Text => "return crips_h_str(v);".into(),
+            Ty::Bytes => "return crips_h_bytes(v.p, v.len);".into(),
+            Ty::Range(_) => "uint64_t h = 0xcbf29ce484222325ULL; h = crips_h_mix(h, (uint64_t)v.start); h = crips_h_mix(h, (uint64_t)v.end); return h;".into(),
+            Ty::View(t) | Ty::Edit(t) => {
+                let inner = (**t).clone();
+                let h = self.ensure_helper("hash", &inner);
+                format!("if (!v) return crips_h_u64(0ULL); return {}(*v);", h)
+            }
+            Ty::Task(_) => "return crips_h_u64((uint64_t)(uintptr_t)v);".into(),
+            Ty::Cane(_, _) => {
+                "return crips_h_mix(crips_h_u64((uint64_t)(uintptr_t)v.fn), (uint64_t)(uintptr_t)v.env);".into()
+            }
+            Ty::Named(canon, args) if canon == "Prelude.List" => {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_helper("hash", &elem);
+                format!(
+                    "uint64_t h = crips_h_mix(0xcbf29ce484222325ULL, (uint64_t)v.len); for (size_t i = 0; i < v.len; i++) {{ h = crips_h_mix(h, {}(v.data[i])); }} return h;",
+                    h
+                )
+            }
+            Ty::Named(canon, args) if canon == "Prelude.Box" => {
+                let elem = args.first().cloned().unwrap_or(Ty::Error);
+                let h = self.ensure_helper("hash", &elem);
+                format!("if (!v) return crips_h_u64(0ULL); return {}(*v);", h)
+            }
+            Ty::Named(canon, _) if canon == "Prelude.RawPtr" || canon == "Prelude.Ptr" => {
+                "return crips_h_u64((uint64_t)v);".into()
+            }
+            Ty::Named(canon, _) if is_simd_canon(canon) => {
+                "return crips_h_bytes((const uint8_t*)&v, sizeof(v));".into()
+            }
+            Ty::Named(canon, args) => {
+                let bp = match self.prog.blueprints.get(canon).cloned() {
+                    Some(b) => b,
+                    None => return "return crips_h_u64(0ULL);".into(),
+                };
+                let mut map = HashMap::new();
+                for (i, tp) in bp.type_params.iter().enumerate() {
+                    map.insert(tp.clone(), args.get(i).cloned().unwrap_or(Ty::Error));
+                }
+                match &bp.kind {
+                    BlueprintKindInfo::Record(fields) => {
+                        let mut s = String::from("uint64_t h = 0xcbf29ce484222325ULL; ");
+                        for f in fields {
+                            let ft = subst_ty(&f.ty, &map);
+                            let fh = self.ensure_helper("hash", &ft);
+                            s.push_str(&format!(
+                                "h = crips_h_mix(h, {}(v.f_{})); ",
+                                fh,
+                                sanitize(&f.name)
+                            ));
+                        }
+                        s.push_str("return h;");
+                        s
+                    }
+                    BlueprintKindInfo::Choice(cases) => {
+                        let mut s = String::from("switch (v.tag) { ");
+                        for c in cases {
+                            s.push_str(&format!(
+                                "case {}: {{ uint64_t h = crips_h_mix(0xcbf29ce484222325ULL, (uint64_t){}); ",
+                                c.tag, c.tag
+                            ));
+                            for f in &c.fields {
+                                let ft = subst_ty(&f.ty, &map);
+                                let fh = self.ensure_helper("hash", &ft);
+                                s.push_str(&format!(
+                                    "h = crips_h_mix(h, {}(v.u.c_{}.f_{})); ",
+                                    fh,
+                                    sanitize(&c.name),
+                                    sanitize(&f.name)
+                                ));
+                            }
+                            s.push_str("return h; } ");
+                        }
+                        s.push_str("} return crips_h_u64(0ULL);");
+                        s
+                    }
+                }
+            }
+            _ => "return crips_h_u64((uint64_t)(uintptr_t)&v);".into(),
+        }
+    }
+
+    fn ensure_map_ops(&mut self, k: &Ty, val: &Ty) -> String {
+        let base = self.ensure_builtin_type2("Map", k, val);
+        let key = format!("mapops_{}", base);
+        if self.helper_keys.contains(&key) {
+            return base;
+        }
+        self.helper_keys.insert(key.clone());
+        let kt = self.ctype(k);
+        let vt = self.ctype(val);
+        let node = format!("{}_node", base);
+        let hk = self.ensure_helper("hash", k);
+        let eqk = self.ensure_helper("eq", k);
+        let dk = self.ensure_drop_helper(k);
+        let dv = self.ensure_drop_helper(val);
+        let drop_new_key = if dk.is_empty() { String::new() } else { format!("{}(&key);", dk) };
+        let drop_node_key = if dk.is_empty() { String::new() } else { format!("{}(&n->key);", dk) };
+        let drop_node_val = if dv.is_empty() { String::new() } else { format!("{}(&n->val);", dv) };
+        let protos = vec![
+            format!("static bool {}_put_owned({}* p, {} key, {} val);", base, base, kt, vt),
+            format!("static bool {}_remove({}* p, {} key);", base, base, kt),
+            format!("static void {}_clear({}* p);", base, base),
+            format!("static {}* {}_lookup(const {}* p, {} key);", node, base, base, kt),
+            format!("static {}* {}_at(const {}* p, int64_t i);", node, base, base),
+        ];
+        let tmpl = r#"
+static void $BASE_grow($BASE* p, size_t min_cap) {
+    size_t nc = 8;
+    while (nc < min_cap) nc <<= 1;
+    $NODE** nb = ($NODE**)crips_xcalloc(nc, sizeof($NODE*));
+    for ($NODE* n = p->head; n; n = n->next) {
+        size_t bi = (size_t)(n->hash & (uint64_t)(nc - 1));
+        n->next_bucket = nb[bi];
+        nb[bi] = n;
+    }
+    crips_xfree(p->buckets);
+    p->buckets = nb;
+    p->bucket_cap = nc;
+}
+static $NODE* $BASE_lookup(const $BASE* p, $KT key) {
+    if (!p || p->bucket_cap == 0) return NULL;
+    uint64_t h = $HK(key);
+    size_t bi = (size_t)(h & (uint64_t)(p->bucket_cap - 1));
+    for ($NODE* n = p->buckets[bi]; n; n = n->next_bucket) {
+        if (n->hash == h && $EQ(n->key, key)) return n;
+    }
+    return NULL;
+}
+static bool $BASE_put_owned($BASE* p, $KT key, $VT val) {
+    if (!p) crips_panic("null Map");
+    uint64_t h = $HK(key);
+    size_t bi = 0;
+    if (p->bucket_cap) {
+        bi = (size_t)(h & (uint64_t)(p->bucket_cap - 1));
+        for ($NODE* n = p->buckets[bi]; n; n = n->next_bucket) {
+            if (n->hash == h && $EQ(n->key, key)) {
+                $DROP_NODE_VAL
+                n->val = val;
+                $DROP_NEW_KEY
+                return true;
+            }
+        }
+    }
+    if (p->bucket_cap == 0 || (p->len + 1) * 4 > p->bucket_cap * 3) {
+        $BASE_grow(p, p->bucket_cap ? p->bucket_cap * 2 : 8);
+        bi = (size_t)(h & (uint64_t)(p->bucket_cap - 1));
+    }
+    $NODE* nn = ($NODE*)crips_xmalloc(sizeof($NODE));
+    nn->key = key;
+    nn->val = val;
+    nn->hash = h;
+    nn->next_bucket = p->buckets[bi];
+    p->buckets[bi] = nn;
+    nn->prev = p->tail;
+    nn->next = NULL;
+    if (p->tail) p->tail->next = nn; else p->head = nn;
+    p->tail = nn;
+    p->len++;
+    return false;
+}
+static bool $BASE_remove($BASE* p, $KT key) {
+    if (!p) crips_panic("null Map");
+    $NODE* n = $BASE_lookup(p, key);
+    if (!n) return false;
+    size_t bi = (size_t)(n->hash & (uint64_t)(p->bucket_cap - 1));
+    $NODE** pp = &p->buckets[bi];
+    while (*pp && *pp != n) pp = &(*pp)->next_bucket;
+    if (*pp == n) *pp = n->next_bucket;
+    if (n->prev) n->prev->next = n->next; else p->head = n->next;
+    if (n->next) n->next->prev = n->prev; else p->tail = n->prev;
+    $DROP_NODE_KEY
+    $DROP_NODE_VAL
+    crips_xfree(n);
+    p->len--;
+    return true;
+}
+static void $BASE_clear($BASE* p) {
+    if (!p) return;
+    $NODE* n = p->head;
+    while (n) {
+        $NODE* nx = n->next;
+        $DROP_NODE_KEY
+        $DROP_NODE_VAL
+        crips_xfree(n);
+        n = nx;
+    }
+    crips_xfree(p->buckets);
+    p->buckets = NULL;
+    p->bucket_cap = 0;
+    p->len = 0;
+    p->head = NULL;
+    p->tail = NULL;
+}
+static $NODE* $BASE_at(const $BASE* p, int64_t i) {
+    if (!p || i < 0) return NULL;
+    $NODE* n = p->head;
+    while (n && i > 0) { n = n->next; i--; }
+    return n;
+}
+"#;
+        let def = tmpl
+            .replace("$BASE", &base)
+            .replace("$NODE", &node)
+            .replace("$KT", &kt)
+            .replace("$VT", &vt)
+            .replace("$HK", &hk)
+            .replace("$EQ", &eqk)
+            .replace("$DROP_NEW_KEY", &drop_new_key)
+            .replace("$DROP_NODE_KEY", &drop_node_key)
+            .replace("$DROP_NODE_VAL", &drop_node_val);
+        for (i, proto) in protos.into_iter().enumerate() {
+            self.helpers.push((format!("{}_sig{}", key, i), proto, String::new()));
+        }
+        self.helpers.push((format!("{}_def", key), String::new(), def));
+        base
+    }
+
+    fn ensure_set_ops(&mut self, elem: &Ty) -> String {
+        let base = self.ensure_builtin_type("Set", elem);
+        let key = format!("setops_{}", base);
+        if self.helper_keys.contains(&key) {
+            return base;
+        }
+        self.helper_keys.insert(key.clone());
+        let et = self.ctype(elem);
+        let node = format!("{}_node", base);
+        let h = self.ensure_helper("hash", elem);
+        let eq = self.ensure_helper("eq", elem);
+        let d = self.ensure_drop_helper(elem);
+        let drop_new = if d.is_empty() { String::new() } else { format!("{}(&val);", d) };
+        let drop_node = if d.is_empty() { String::new() } else { format!("{}(&n->value);", d) };
+        let protos = vec![
+            format!("static bool {}_insert_owned({}* p, {} val);", base, base, et),
+            format!("static bool {}_remove({}* p, {} val);", base, base, et),
+            format!("static void {}_clear({}* p);", base, base),
+            format!("static {}* {}_lookup(const {}* p, {} val);", node, base, base, et),
+            format!("static {}* {}_at(const {}* p, int64_t i);", node, base, base),
+        ];
+        let tmpl = r#"
+static void $BASE_grow($BASE* p, size_t min_cap) {
+    size_t nc = 8;
+    while (nc < min_cap) nc <<= 1;
+    $NODE** nb = ($NODE**)crips_xcalloc(nc, sizeof($NODE*));
+    for ($NODE* n = p->head; n; n = n->next) {
+        size_t bi = (size_t)(n->hash & (uint64_t)(nc - 1));
+        n->next_bucket = nb[bi];
+        nb[bi] = n;
+    }
+    crips_xfree(p->buckets);
+    p->buckets = nb;
+    p->bucket_cap = nc;
+}
+static $NODE* $BASE_lookup(const $BASE* p, $ET val) {
+    if (!p || p->bucket_cap == 0) return NULL;
+    uint64_t h = $HK(val);
+    size_t bi = (size_t)(h & (uint64_t)(p->bucket_cap - 1));
+    for ($NODE* n = p->buckets[bi]; n; n = n->next_bucket) {
+        if (n->hash == h && $EQ(n->value, val)) return n;
+    }
+    return NULL;
+}
+static bool $BASE_insert_owned($BASE* p, $ET val) {
+    if (!p) crips_panic("null Set");
+    uint64_t h = $HK(val);
+    size_t bi = 0;
+    if (p->bucket_cap) {
+        bi = (size_t)(h & (uint64_t)(p->bucket_cap - 1));
+        for ($NODE* n = p->buckets[bi]; n; n = n->next_bucket) {
+            if (n->hash == h && $EQ(n->value, val)) {
+                $DROP_NEW
+                return true;
+            }
+        }
+    }
+    if (p->bucket_cap == 0 || (p->len + 1) * 4 > p->bucket_cap * 3) {
+        $BASE_grow(p, p->bucket_cap ? p->bucket_cap * 2 : 8);
+        bi = (size_t)(h & (uint64_t)(p->bucket_cap - 1));
+    }
+    $NODE* nn = ($NODE*)crips_xmalloc(sizeof($NODE));
+    nn->value = val;
+    nn->hash = h;
+    nn->next_bucket = p->buckets[bi];
+    p->buckets[bi] = nn;
+    nn->prev = p->tail;
+    nn->next = NULL;
+    if (p->tail) p->tail->next = nn; else p->head = nn;
+    p->tail = nn;
+    p->len++;
+    return false;
+}
+static bool $BASE_remove($BASE* p, $ET val) {
+    if (!p) crips_panic("null Set");
+    $NODE* n = $BASE_lookup(p, val);
+    if (!n) return false;
+    size_t bi = (size_t)(n->hash & (uint64_t)(p->bucket_cap - 1));
+    $NODE** pp = &p->buckets[bi];
+    while (*pp && *pp != n) pp = &(*pp)->next_bucket;
+    if (*pp == n) *pp = n->next_bucket;
+    if (n->prev) n->prev->next = n->next; else p->head = n->next;
+    if (n->next) n->next->prev = n->prev; else p->tail = n->prev;
+    $DROP_NODE
+    crips_xfree(n);
+    p->len--;
+    return true;
+}
+static void $BASE_clear($BASE* p) {
+    if (!p) return;
+    $NODE* n = p->head;
+    while (n) {
+        $NODE* nx = n->next;
+        $DROP_NODE
+        crips_xfree(n);
+        n = nx;
+    }
+    crips_xfree(p->buckets);
+    p->buckets = NULL;
+    p->bucket_cap = 0;
+    p->len = 0;
+    p->head = NULL;
+    p->tail = NULL;
+}
+static $NODE* $BASE_at(const $BASE* p, int64_t i) {
+    if (!p || i < 0) return NULL;
+    $NODE* n = p->head;
+    while (n && i > 0) { n = n->next; i--; }
+    return n;
+}
+"#;
+        let def = tmpl
+            .replace("$BASE", &base)
+            .replace("$NODE", &node)
+            .replace("$ET", &et)
+            .replace("$HK", &h)
+            .replace("$EQ", &eq)
+            .replace("$DROP_NEW", &drop_new)
+            .replace("$DROP_NODE", &drop_node);
+        for (i, proto) in protos.into_iter().enumerate() {
+            self.helpers.push((format!("{}_sig{}", key, i), proto, String::new()));
+        }
+        self.helpers.push((format!("{}_def", key), String::new(), def));
+        base
     }
 
     fn ensure_list_ops(&mut self, elem: &Ty) {
@@ -4471,14 +4820,14 @@ impl<'a> Codegen<'a> {
                 let v = cs.get(1).cloned().unwrap_or(Ty::Error);
                 let base = self.ensure_builtin_type2("Map", &k, &v);
                 let bp = format!("{}*", base);
-                format!("({{ {} __p = ({} )crips_xmalloc(sizeof(*__p)); __p->keys = NULL; __p->vals = NULL; __p->len = 0; __p->cap = 0; __p; }})", bp, bp)
+                format!("({{ {} __p = ({}*)crips_xcalloc(1, sizeof(*__p)); __p; }})", bp, base)
             }
             "set-new" | "Set" | "HashSet" | "OrderedSet" | "hash-set-new" | "ordered-set-new" => {
                 let rt = self.real(&self.prog.expr_type(call.id));
                 let elem = container_inner(&rt, "Set").unwrap_or(Ty::Error);
                 let base = self.ensure_builtin_type("Set", &elem);
                 let bp = format!("{}*", base);
-                format!("({{ {} __p = ({} )crips_xmalloc(sizeof(*__p)); __p->data = NULL; __p->len = 0; __p->cap = 0; __p; }})", bp, bp)
+                format!("({{ {} __p = ({}*)crips_xcalloc(1, sizeof(*__p)); __p; }})", bp, base)
             }
             "deque-new" | "Deque" => {
                 let rt = self.real(&self.prog.expr_type(call.id));
@@ -4492,26 +4841,21 @@ impl<'a> Codegen<'a> {
                 let cs = container_args(&t, "Map").unwrap_or_default();
                 let k = cs.first().cloned().unwrap_or(Ty::Error);
                 let v = cs.get(1).cloned().unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let base = self.ensure_map_ops(&k, &v);
                 let bp = format!("{}*", base);
                 let kt = self.ctype(&k);
                 let vt = self.ctype(&v);
                 let hk = self.ensure_helper("clone", &k);
                 let hv = self.ensure_helper("clone", &v);
-                let eq = self.ensure_helper("eq", &k);
-                let dk = self.ensure_drop_helper(&k);
-                let dv = self.ensure_drop_helper(&v);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let key = self.build_val(&args[1]);
                 let val = self.build_val(&args[2]);
                 let nk = self.walk_wrap(&k, &format!("{}({})", hk, key), false, false);
                 let nv = self.walk_wrap(&v, &format!("{}({})", hv, val), false, false);
-                let drop_old_v = if dv.is_empty() { String::new() } else { format!("{}(&__p->vals[__i]); ", dv) };
-                let drop_nk = if dk.is_empty() { String::new() } else { format!("{}(&__nk); ", dk) };
                 format!(
-                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __nk = {}; {} __nv = {}; size_t __i = 0; int __found = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __nk)) {{ __found = 1; break; }} }} bool __res; if (__found) {{ {}__p->vals[__i] = __nv; {}(&__nk); __res = true; }} else {{ if (__p->len == __p->cap) {{ size_t __nc = __p->cap ? __p->cap * 2 : 8; __p->keys = ({}*)crips_xrealloc(__p->keys, __nc * sizeof({})); __p->vals = ({}*)crips_xrealloc(__p->vals, __nc * sizeof({})); __p->cap = __nc; }} __p->keys[__p->len] = __nk; __p->vals[__p->len] = __nv; __p->len++; __res = false; }} __res; }})",
-                    bp, bp, mv, kt, nk, vt, nv, eq, drop_old_v, drop_nk, kt, kt, vt, vt
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __nk = {}; {} __nv = {}; {}_put_owned(__p, __nk, __nv); }})",
+                    bp, bp, mv, kt, nk, vt, nv, base
                 )
             }
             "map-get" | "map-get-or" => {
@@ -4519,12 +4863,12 @@ impl<'a> Codegen<'a> {
                 let cs = container_args(&t, "Map").unwrap_or_default();
                 let k = cs.first().cloned().unwrap_or(Ty::Error);
                 let v = cs.get(1).cloned().unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let base = self.ensure_map_ops(&k, &v);
                 let bp = format!("{}*", base);
+                let node = format!("{}_node", base);
                 let kt = self.ctype(&k);
                 let vt = self.ctype(&v);
                 let hv = self.ensure_helper("clone", &v);
-                let eq = self.ensure_helper("eq", &k);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let key = self.build_val(&args[1]);
@@ -4533,14 +4877,14 @@ impl<'a> Codegen<'a> {
                     let rt = self.real(&self.prog.expr_type(call.id));
                     let mct = self.ctype(&rt);
                     format!(
-                        "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; int __found = 0; size_t __i = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} {} __r = {{0}}; if (__found) {{ __r.tag = {}; __r.u.c_Some.f_value = {}(__p->vals[__i]); }} else {{ __r.tag = {}; }} __r; }})",
-                        bp, bp, mv, kt, key, eq, mct, some_tag, hv, none_tag
+                        "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; {}* __n = {}_lookup(__p, __k); {} __r = {{0}}; if (__n) {{ __r.tag = {}; __r.u.c_Some.f_value = {}(__n->val); }} else {{ __r.tag = {}; }} __r; }})",
+                        bp, bp, mv, kt, key, node, base, mct, some_tag, hv, none_tag
                     )
                 } else {
                     let defv = self.build_val(&args[2]);
                     format!(
-                        "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; {} __d = {}; int __found = 0; size_t __i = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} __found ? {}(__p->vals[__i]) : {}(__d); }})",
-                        bp, bp, mv, kt, key, vt, defv, eq, hv, hv
+                        "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; {} __d = {}; {}* __n = {}_lookup(__p, __k); __n ? {}(__n->val) : {}(__d); }})",
+                        bp, bp, mv, kt, key, vt, defv, node, base, hv, hv
                     )
                 }
             }
@@ -4549,16 +4893,16 @@ impl<'a> Codegen<'a> {
                 let cs = container_args(&t, "Map").unwrap_or_default();
                 let k = cs.first().cloned().unwrap_or(Ty::Error);
                 let v = cs.get(1).cloned().unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let base = self.ensure_map_ops(&k, &v);
                 let bp = format!("{}*", base);
+                let node = format!("{}_node", base);
                 let kt = self.ctype(&k);
-                let eq = self.ensure_helper("eq", &k);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let key = self.build_val(&args[1]);
                 format!(
-                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; int __found = 0; for (size_t __i = 0; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} __found != 0; }})",
-                    bp, bp, mv, kt, key, eq
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; {}* __n = {}_lookup(__p, __k); __n != NULL; }})",
+                    bp, bp, mv, kt, key, node, base
                 )
             }
             "map-remove!" => {
@@ -4566,31 +4910,16 @@ impl<'a> Codegen<'a> {
                 let cs = container_args(&t, "Map").unwrap_or_default();
                 let k = cs.first().cloned().unwrap_or(Ty::Error);
                 let v = cs.get(1).cloned().unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let base = self.ensure_map_ops(&k, &v);
                 let bp = format!("{}*", base);
                 let kt = self.ctype(&k);
-                let vt = self.ctype(&v);
-                let eq = self.ensure_helper("eq", &k);
-                let dk = self.ensure_drop_helper(&k);
-                let dv = self.ensure_drop_helper(&v);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let key = self.build_val(&args[1]);
-                let mut body = format!(
-                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; size_t __i = 0; int __found = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->keys[__i], __k)) {{ __found = 1; break; }} }} if (__found) {{ ",
-                    bp, bp, mv, kt, key, eq
-                );
-                if !dk.is_empty() {
-                    body.push_str(&format!("{}(&__p->keys[__i]); ", dk));
-                }
-                if !dv.is_empty() {
-                    body.push_str(&format!("{}(&__p->vals[__i]); ", dv));
-                }
-                body.push_str(&format!(
-                    "if (__i + 1 < __p->len) {{ memmove(&__p->keys[__i], &__p->keys[__i + 1], (__p->len - __i - 1) * sizeof({})); memmove(&__p->vals[__i], &__p->vals[__i + 1], (__p->len - __i - 1) * sizeof({})); }} __p->len--; }} __found != 0; }})",
-                    kt, vt
-                ));
-                body
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Map\"); {} __k = {}; {}_remove(__p, __k); }})",
+                    bp, bp, mv, kt, key, base
+                )
             }
             "map-len" | "map-clear!" => {
                 let t = arg_ty(self, 0);
@@ -4604,17 +4933,8 @@ impl<'a> Codegen<'a> {
                 if name == "map-len" {
                     format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, mv)
                 } else {
-                    let dk = self.ensure_drop_helper(&k);
-                    let dv = self.ensure_drop_helper(&v);
-                    let mut body = format!("({{ {} __p = ({})({}); if (__p) {{ for (size_t __i = 0; __i < __p->len; __i++) {{ ", bp, bp, mv);
-                    if !dk.is_empty() {
-                        body.push_str(&format!("{}(&__p->keys[__i]); ", dk));
-                    }
-                    if !dv.is_empty() {
-                        body.push_str(&format!("{}(&__p->vals[__i]); ", dv));
-                    }
-                    body.push_str("} __p->len = 0; } (int64_t)0; })");
-                    body
+                    let ops = self.ensure_map_ops(&k, &v);
+                    format!("({{ {} __p = ({})({}); if (__p) {}_clear(__p); (int64_t)0; }})", bp, bp, mv, ops)
                 }
             }
             "map-key-at" | "map-value-at" => {
@@ -4622,76 +4942,64 @@ impl<'a> Codegen<'a> {
                 let cs = container_args(&t, "Map").unwrap_or_default();
                 let k = cs.first().cloned().unwrap_or(Ty::Error);
                 let v = cs.get(1).cloned().unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type2("Map", &k, &v);
+                let base = self.ensure_map_ops(&k, &v);
                 let bp = format!("{}*", base);
+                let node = format!("{}_node", base);
                 let elem = if name == "map-key-at" { k } else { v };
                 let h = self.ensure_helper("clone", &elem);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let idx = self.build_expr(&args[1]);
-                let field = if name == "map-key-at" { "keys" } else { "vals" };
+                let field = if name == "map-key-at" { "key" } else { "val" };
                 format!(
-                    "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"map index out of bounds\"); {}(__p->{}[__i]); }})",
-                    bp, bp, mv, idx, h, field
+                    "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); {}* __n = {}_at(__p, __i); if (!__n) crips_panic(\"map index out of bounds\"); {}(__n->{}); }})",
+                    bp, bp, mv, idx, node, base, h, field
                 )
             }
             "set-insert!" => {
                 let t = arg_ty(self, 0);
                 let elem = container_inner(&t, "Set").unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type("Set", &elem);
+                let base = self.ensure_set_ops(&elem);
                 let bp = format!("{}*", base);
                 let et = self.ctype(&elem);
                 let h = self.ensure_helper("clone", &elem);
-                let eq = self.ensure_helper("eq", &elem);
-                let d = self.ensure_drop_helper(&elem);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let v = self.build_val(&args[1]);
                 let nv = self.walk_wrap(&elem, &format!("{}({})", h, v), false, false);
-                let drop_dup = if d.is_empty() { String::new() } else { format!("{}(&__nv); ", d) };
                 format!(
-                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; int __found = 0; for (size_t __i = 0; __i < __p->len; __i++) {{ if ({}(__p->data[__i], __nv)) {{ __found = 1; break; }} }} bool __res; if (__found) {{ {}__res = true; }} else {{ if (__p->len == __p->cap) {{ size_t __nc = __p->cap ? __p->cap * 2 : 8; __p->data = ({}*)crips_xrealloc(__p->data, __nc * sizeof({})); __p->cap = __nc; }} __p->data[__p->len++] = __nv; __res = false; }} __res; }})",
-                    bp, bp, mv, et, nv, eq, drop_dup, et, et
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; {}_insert_owned(__p, __nv); }})",
+                    bp, bp, mv, et, nv, base
                 )
             }
             "set-contains?" => {
                 let t = arg_ty(self, 0);
                 let elem = container_inner(&t, "Set").unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type("Set", &elem);
+                let base = self.ensure_set_ops(&elem);
                 let bp = format!("{}*", base);
+                let node = format!("{}_node", base);
                 let et = self.ctype(&elem);
-                let eq = self.ensure_helper("eq", &elem);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let v = self.build_val(&args[1]);
                 format!(
-                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; int __found = 0; for (size_t __i = 0; __i < __p->len; __i++) {{ if ({}(__p->data[__i], __nv)) {{ __found = 1; break; }} }} __found != 0; }})",
-                    bp, bp, mv, et, v, eq
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; {}* __n = {}_lookup(__p, __nv); __n != NULL; }})",
+                    bp, bp, mv, et, v, node, base
                 )
             }
             "set-remove!" => {
                 let t = arg_ty(self, 0);
                 let elem = container_inner(&t, "Set").unwrap_or(Ty::Error);
-                let base = self.ensure_builtin_type("Set", &elem);
+                let base = self.ensure_set_ops(&elem);
                 let bp = format!("{}*", base);
                 let et = self.ctype(&elem);
-                let eq = self.ensure_helper("eq", &elem);
-                let d = self.ensure_drop_helper(&elem);
                 let ma = self.build_expr(&args[0]);
                 let mv = self.load(&ma, &t);
                 let v = self.build_val(&args[1]);
-                let mut body = format!(
-                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; size_t __i = 0; int __found = 0; for (; __i < __p->len; __i++) {{ if ({}(__p->data[__i], __nv)) {{ __found = 1; break; }} }} if (__found) {{ ",
-                    bp, bp, mv, et, v, eq
-                );
-                if !d.is_empty() {
-                    body.push_str(&format!("{}(&__p->data[__i]); ", d));
-                }
-                body.push_str(&format!(
-                    "if (__i + 1 < __p->len) {{ memmove(&__p->data[__i], &__p->data[__i + 1], (__p->len - __i - 1) * sizeof({})); }} __p->len--; }} __found != 0; }})",
-                    et
-                ));
-                body
+                format!(
+                    "({{ {} __p = ({})({}); if (!__p) crips_panic(\"null Set\"); {} __nv = {}; {}_remove(__p, __nv); }})",
+                    bp, bp, mv, et, v, base
+                )
             }
             "set-len" | "set-clear!" | "set-at" => {
                 let t = arg_ty(self, 0);
@@ -4703,20 +5011,17 @@ impl<'a> Codegen<'a> {
                 match name {
                     "set-len" => format!("({{ {} __p = ({})({}); __p ? (int64_t)__p->len : (int64_t)0; }})", bp, bp, mv),
                     "set-clear!" => {
-                        let d = self.ensure_drop_helper(&elem);
-                        let mut body = format!("({{ {} __p = ({})({}); if (__p) {{ ", bp, bp, mv);
-                        if !d.is_empty() {
-                            body.push_str(&format!("for (size_t __i = 0; __i < __p->len; __i++) {}(&__p->data[__i]); ", d));
-                        }
-                        body.push_str("__p->len = 0; } (int64_t)0; })");
-                        body
+                        let ops = self.ensure_set_ops(&elem);
+                        format!("({{ {} __p = ({})({}); if (__p) {}_clear(__p); (int64_t)0; }})", bp, bp, mv, ops)
                     }
                     _ => {
+                        let ops = self.ensure_set_ops(&elem);
+                        let node = format!("{}_node", ops);
                         let idx = self.build_expr(&args[1]);
                         let h = self.ensure_helper("clone", &elem);
                         format!(
-                            "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); if (!__p || __i < 0 || (size_t)__i >= __p->len) crips_panic(\"set index out of bounds\"); {}(__p->data[__i]); }})",
-                            bp, bp, mv, idx, h
+                            "({{ {} __p = ({})({}); int64_t __i = (int64_t)({}); {}* __n = {}_at(__p, __i); if (!__n) crips_panic(\"set index out of bounds\"); {}(__n->value); }})",
+                            bp, bp, mv, idx, node, ops, h
                         )
                     }
                 }
@@ -5205,15 +5510,19 @@ impl<'a> Codegen<'a> {
                 "Map" => {
                     let kt = self.ctype(&inst.elem);
                     let vt = self.ctype(&inst.elem2);
+                    let node = format!("{}_node", inst.c_name);
                     format!(
-                        "struct {} {{ {}* keys; {}* vals; size_t len; size_t cap; }};\n",
-                        inst.c_name, kt, vt
+                        "typedef struct {node} {{ {kt} key; {vt} val; uint64_t hash; struct {node}* next_bucket; struct {node}* prev; struct {node}* next; }} {node};\nstruct {} {{ {node}** buckets; size_t bucket_cap; size_t len; {node}* head; {node}* tail; }};\n",
+                        inst.c_name, node = node, kt = kt, vt = vt
                     )
                 }
-                "Set" => format!(
-                    "struct {} {{ {}* data; size_t len; size_t cap; }};\n",
-                    inst.c_name, ect
-                ),
+                "Set" => {
+                    let node = format!("{}_node", inst.c_name);
+                    format!(
+                        "typedef struct {node} {{ {et} value; uint64_t hash; struct {node}* next_bucket; struct {node}* prev; struct {node}* next; }} {node};\nstruct {} {{ {node}** buckets; size_t bucket_cap; size_t len; {node}* head; {node}* tail; }};\n",
+                        inst.c_name, node = node, et = ect
+                    )
+                }
                 "Deque" => format!(
                     "struct {} {{ {}* data; size_t len; size_t cap; size_t head; }};\n",
                     inst.c_name, ect
@@ -5256,6 +5565,11 @@ impl<'a> Codegen<'a> {
             c.push_str(e);
             c.push('\n');
         }
+        // deterministic drop/Release helper prototypes (needed by container helpers)
+        for p in &self.drop_protos {
+            c.push_str(p);
+            c.push('\n');
+        }
         // helper prototypes then definitions
         for (_, proto, _) in &self.helpers {
             if !proto.is_empty() {
@@ -5277,10 +5591,6 @@ impl<'a> Codegen<'a> {
             c.push('\n');
         }
         // deterministic drop/Release lowering helpers
-        for p in &self.drop_protos {
-            c.push_str(p);
-            c.push('\n');
-        }
         for d in &self.drop_defs {
             c.push_str(d);
             c.push('\n');

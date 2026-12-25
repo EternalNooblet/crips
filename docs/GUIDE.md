@@ -235,7 +235,7 @@ implementing `Iterator` can be consumed with `for`:
   `weak-strong-count`, `weak-weak-count`; `cell-new`/`cell-get`/`cell-set!`;
   `refcell-new`/`refcell-get`/`refcell-set!` plus borrow/release canes; `arena-new`,
   `arena-push!`, `arena-get`, `arena-set!`, `arena-len`, `arena-clear!`.
-- Ordered insertion-order `Map`/`HashMap`/`OrderedMap` (`map-new`/`Map`, `map-put!`, `map-get`,
+- Insertion-order bucketed hash `Map`/`HashMap`/`OrderedMap` (`map-new`/`Map`, `map-put!`, `map-get`,
   `map-get-or`, `map-contains?`, `map-remove!`, `map-len`, `map-clear!`, `map-key-at`,
   `map-value-at`), `Set`/`HashSet`/`OrderedSet` (`set-new`/`Set`, `set-insert!`, `set-contains?`,
   `set-remove!`, `set-len`, `set-clear!`, `set-at`) and `Deque` (`deque-new`/`Deque`,
@@ -303,6 +303,6 @@ Additional checks: `bash tests/run_native_tests.sh`, `bash selfhost/build.sh`,
 - Deterministic `Release`/container cleanup covers owned locals, `take` parameters, returns, `put!`, records/choices, `List`/`Box`/`Bytes`/`Text`, compiler-native containers, and refcounted closure environments. Scope temp frames release unadopted temporaries at territorial/block scope.
 - Dynamic dispatch carries an optional writeback origin only for direct mutable places; a handle that escapes through containers/lists beyond return/closure clearing falls back to copy semantics. Generic dynamic dispatch enumerates concrete program types at compile time.
 - Structured task auto-join, shared task cores, stackful coroutine suspend/resume, and a work-stealing worker pool are implemented. Async file/TCP/UDP/DNS job handles run over a lazy helper pool with cancellation/deadlines, and released async slot tables shrink.
-- `Map`/`Set` use deterministic insertion-order linear associative storage (ordered semantics, not bucketed hash tables yet); `Array<T, N>` remains minimal. SIMD covers the listed 128-bit and 256-bit families and literal `asm` templates do not take operand constraints.
+- `Map`/`Set` are bucketed hash tables with structural hashing/equality matching `==` and deterministic insertion-order key/value/at indexing; `Array<T, N>` remains minimal. SIMD covers the listed 128-bit and 256-bit families and literal `asm` templates do not take operand constraints.
 - Macros are pure, compile-time, and fuel-limited (no filesystem/network/clock/randomness).
 - Native backend emits C11 compiled by clang/LLVM. Self-hosting is complete: the crips-written compiler compiles crips and its own source to a fixed point.
