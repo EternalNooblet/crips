@@ -1,0 +1,3 @@
+tls12=h2,200,echo:hello http2,yes,200,second,server=1
+tls13=h2,200,tls13:hello13,yes,server=1
+convenience=200,convenient,1

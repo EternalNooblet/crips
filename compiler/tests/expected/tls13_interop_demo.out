@@ -1,0 +1,6 @@
+c2s_ec=true
+c2s_rsa=true
+s2c_ec=true
+s2c_rsa=true
+downgrade=true,true
+cleanup=true

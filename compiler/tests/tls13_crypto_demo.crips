@@ -1,0 +1,139 @@
+(set Tls13CryptoDemo
+  (export main)
+  (use Crypto (sha-256-bytes hmac-sha256 hkdf-extract hkdf-expand hkdf-expand-label
+                      Transcript transcript-new transcript-update! transcript-digest))
+  (use Aes (aes128-gcm-encrypt aes128-gcm-decrypt))
+  (use Ecc (x25519 x25519-public x25519-shared))
+  (use Rsa (mgf1-sha256 rsa-sign-pss-sha256 rsa-verify-pss-sha256 rsa-modulus-bytes))
+  (use X509 (RsaPrivateKey x509-parse-rsa-private-key))
+
+  (cane hv ((c Int)) -> Int
+    (if (and (>= c 48) (<= c 57)) (- c 48)
+        (if (and (>= c 97) (<= c 102)) (+ (- c 97) 10)
+            (if (and (>= c 65) (<= c 70)) (+ (- c 65) 10) 0))))
+
+  (cane hb ((s (view Text))) -> (List Int)
+    (var out (list))
+    (var i 0)
+    (while (< i (text-len s))
+      (push! out (+ (* 16 (hv (char-code (at s i))))
+                    (hv (char-code (at s (+ i 1))))))
+      (put! i (+ i 2)))
+    out)
+
+  (cane eq ((a (view (List Int))) (b (view (List Int)))) -> Bool
+    (if (not (== (len a) (len b)))
+        false
+        (do
+          (var ok true)
+          (var i 0)
+          (while (< i (len a))
+            (if (not (== (at a i) (at b i))) (put! ok false) ())
+            (put! i (+ i 1)))
+          ok)))
+
+  (cane load-bytes ((path (view Text))) -> (List Int)
+    (match (read-file path)
+      ((Ok t) (text-to-bytes t))
+      ((Err e) (list))))
+
+  (cane main () -> ()
+    ; RFC 7748 X25519 vectors (public keys, Diffie-Hellman, direct scalar mult).
+    (let ka (hb "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))
+    (let kb (hb "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))
+    (let puba (x25519-public ka))
+    (let pubb (x25519-public kb))
+    (let sh1 (x25519-shared ka pubb))
+    (let sh2 (x25519-shared kb puba))
+    (let exp-sh (hb "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"))
+    (let k2 (hb "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"))
+    (let u2 (hb "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"))
+    (let out2 (x25519 k2 u2))
+    (println (format "x25519=~a,~a,~a"
+                     (and (eq puba (hb "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"))
+                          (eq pubb (hb "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")))
+                     (and (eq sh1 exp-sh) (eq sh2 exp-sh))
+                     (eq out2 (hb "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"))))
+
+    ; AES-128-GCM NIST vector 1 (empty PT) and vector 2 (16 zero byte PT).
+    (let zkey (hb "00000000000000000000000000000000"))
+    (let ziv (hb "000000000000000000000000"))
+    (let empty (list))
+    (let enc1 (aes128-gcm-encrypt zkey ziv empty empty))
+    (let pt2 (hb "00000000000000000000000000000000"))
+    (let enc2 (aes128-gcm-encrypt zkey ziv empty pt2))
+    (let dec2-ok (match (aes128-gcm-decrypt zkey ziv empty enc2)
+      ((Ok d) (eq d pt2))
+      ((Err e) false)))
+    (let aad-ok (match (aes128-gcm-decrypt zkey ziv (hb "0001") enc2)
+      ((Ok d) false)
+      ((Err e) true)))
+    (let rd-pt (hb "00112233445566778899aabbccddeeff0011"))
+    (let rd-aad (hb "aabbcc"))
+    (let rd-ct (aes128-gcm-encrypt zkey ziv rd-aad rd-pt))
+    (let rd-ok (match (aes128-gcm-decrypt zkey ziv rd-aad rd-ct)
+      ((Ok d) (eq d rd-pt))
+      ((Err e) false)))
+    (println (format "gcm=~a,~a,~a,~a,~a"
+                     (eq enc1 (hb "58e2fccefa7e3061367f1d57a4e7455a"))
+                     (eq enc2 (hb "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"))
+                     dec2-ok aad-ok rd-ok))
+
+    ; HKDF RFC 5869 test case 1 and TLS 1.3 HKDF-Expand-Label vector.
+    (let ikm (hb "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"))
+    (let salt (hb "000102030405060708090a0b0c"))
+    (let info (hb "f0f1f2f3f4f5f6f7f8f9"))
+    (let prk (hkdf-extract salt ikm))
+    (let okm (hkdf-expand prk info 42))
+    (let secret (hb "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
+    (let lbl (hkdf-expand-label secret "test" empty 32))
+    (println (format "hkdf=~a,~a,~a"
+                     (eq prk (hb "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"))
+                     (eq okm (hb "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"))
+                     (eq lbl (hb "14872d9bea6f7eb90d1c81b8846a7910166762a3b9961197216022ec7898836a"))))
+
+    ; Transcript hashing across updates.
+    (var tr (transcript-new))
+    (transcript-update! tr (hb "616263"))
+    (transcript-update! tr (hb "64"))
+    (println (format "transcript=~a"
+                     (eq (transcript-digest tr)
+                         (sha-256-bytes (hb "61626364")))))
+
+    ; MGF1-SHA256 vector: SHA256("abc"||0^32) || SHA256("abc"||1)[0..16].
+    (let mgf (mgf1-sha256 (hb "616263") 48))
+    (println (format "mgf1=~a"
+                     (eq mgf (hb "cf2db1ac9867debdf8ce91f99f141e5544bf26ca36b3fd4f8e4035eec42cab0d46c386ebccef82ba0bb0b095aaa5548b"))))
+
+    ; RSA-PSS SHA-256 with 32-byte salt, cross-checked against OpenSSL both ways.
+    (let setup-rc (system "rm -rf .work/tls/crypto && mkdir -p .work/tls/crypto && openssl genrsa -out .work/tls/crypto/rsa.key 2048 >/dev/null 2>&1 && openssl rsa -in .work/tls/crypto/rsa.key -traditional -outform DER -out .work/tls/crypto/rsa.key.der >/dev/null 2>&1 && openssl rsa -in .work/tls/crypto/rsa.key -pubout -out .work/tls/crypto/pub.pem >/dev/null 2>&1 && printf hello > .work/tls/crypto/msg.txt && openssl dgst -sha256 -sign .work/tls/crypto/rsa.key -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32 -out .work/tls/crypto/openssl.sig .work/tls/crypto/msg.txt >/dev/null 2>&1"))
+    (var pss-self false)
+    (var pss-bad false)
+    (var pss-openssl false)
+    (var pss-our-verified false)
+    (if (== setup-rc 0)
+        (do
+          (let keyder (load-bytes ".work/tls/crypto/rsa.key.der"))
+          (match (x509-parse-rsa-private-key keyder)
+            ((Ok k)
+              (do
+                (let n (get k n))
+                (let e (get k e))
+                (let d (get k d))
+                (let keylen (rsa-modulus-bytes n))
+                (let hash (sha-256-bytes (text-to-bytes "hello")))
+                (let sig (rsa-sign-pss-sha256 n d keylen hash (text-to-bytes "tls13-test-seed")))
+                (put! pss-self (rsa-verify-pss-sha256 n e sig hash))
+                (put! pss-bad (not (rsa-verify-pss-sha256 n e sig (sha-256-bytes (text-to-bytes "hellx")))))
+                (let w (write-file ".work/tls/crypto/our.sig" (text-from-bytes sig)))
+                (let ossl-sig (load-bytes ".work/tls/crypto/openssl.sig"))
+                (put! pss-openssl (rsa-verify-pss-sha256 n e ossl-sig hash))
+                (let vrc (system "openssl dgst -sha256 -verify .work/tls/crypto/pub.pem -signature .work/tls/crypto/our.sig -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32 .work/tls/crypto/msg.txt > .work/tls/crypto/verify.out 2>&1"))
+                (match (read-file ".work/tls/crypto/verify.out")
+                  ((Ok t) (if (and (== vrc 0) (text-contains t "Verified OK")) (put! pss-our-verified true) ()))
+                  ((Err err) ()))))
+            ((Err err) ())))
+        ())
+    (let clean-rc (system "rm -rf .work/tls/crypto"))
+    (println (format "rsa_pss=~a,~a,~a,~a" pss-self pss-bad pss-openssl pss-our-verified)))
+)

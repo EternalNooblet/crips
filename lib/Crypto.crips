@@ -1,5 +1,7 @@
 (set Crypto
-  (export sha-256 sha-256-bytes hmac-sha256 constant-time-equal?)
+  (export sha-256 sha-256-bytes hmac-sha256 constant-time-equal?
+          hkdf-extract hkdf-expand hkdf-expand-label
+          Transcript transcript-new transcript-update! transcript-digest)
 
   (cane text-bytes ((s (view Text))) -> (List Int)
     (var out (list))
@@ -198,4 +200,75 @@
           (while (< i (text-len a))
             (put! diff (| diff (^ (char-code (at a i)) (char-code (at b i)))))
             (put! i (+ i 1)))
-          (== diff 0)))))
+          (== diff 0))))
+
+  (cane bytes-slice ((src (view (List Int))) (start Int) (end Int)) -> (List Int)
+    (var out (list))
+    (var i start)
+    (while (< i end)
+      (push! out (at src i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane bytes-concat ((a (view (List Int))) (b (view (List Int)))) -> (List Int)
+    (var out (list))
+    (append-all out a)
+    (append-all out b)
+    out)
+
+  (cane hkdf-extract ((salt (view (List Int))) (ikm (view (List Int)))) -> (List Int)
+    (var key (list))
+    (if (== (len salt) 0)
+        (do
+          (var i 0)
+          (while (< i 32)
+            (push! key 0)
+            (put! i (+ i 1))))
+        (append-all key salt))
+    (hmac-sha256 key ikm))
+
+  (cane hkdf-expand ((prk (view (List Int))) (info (view (List Int))) (need Int)) -> (List Int)
+    (var out (list))
+    (var prev (list))
+    (var counter 1)
+    (while (< (len out) need)
+      (var input (list))
+      (append-all input prev)
+      (append-all input info)
+      (push! input (& counter 255))
+      (let block (hmac-sha256 prk input))
+      (put! prev block)
+      (append-all out prev)
+      (put! counter (+ counter 1)))
+    (if (> (len out) need)
+        (bytes-slice out 0 need)
+        out))
+
+  (cane hkdf-expand-label ((secret (view (List Int))) (label (view Text))
+                          (context (view (List Int))) (need Int)) -> (List Int)
+    (var info (list))
+    (push! info (& (>> need 8) 255))
+    (push! info (& need 255))
+    (let lb (text-bytes label))
+    (push! info (& (+ 6 (len lb)) 255))
+    (append-all info (text-bytes "tls13 "))
+    (append-all info lb)
+    (push! info (& (len context) 255))
+    (append-all info context)
+    (hkdf-expand secret info need))
+
+  (blueprint Transcript
+    (data (List Int)))
+
+  (cane transcript-new () -> Transcript
+    (Transcript (list)))
+
+  (cane transcript-update! ((t (edit Transcript)) (msg (view (List Int)))) -> ()
+    (let cur (get t data))
+    (var out (list))
+    (append-all out cur)
+    (append-all out msg)
+    (put! t data out))
+
+  (cane transcript-digest ((t (view Transcript))) -> (List Int)
+    (sha-256-bytes (get t data))))

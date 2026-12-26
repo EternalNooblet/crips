@@ -1,6 +1,6 @@
-; Blood comparison kernel (equivalent to benchmarks/bench_startup.crips).
-(set BenchStartup
-  (export main)
+// Blood comparison kernel (equivalent to benchmarks/bench_startup.crips).
+namespace bench.startup
 
-  (cane main () -> ()
-    (println "ok")))
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("ok\n")?
+}

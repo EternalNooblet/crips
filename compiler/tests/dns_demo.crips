@@ -1,0 +1,417 @@
+(set DnsDemo
+  (export main)
+  (use Dns
+    (DnsCache DnsConfig DnsMessage DnsRecord DnsHeader DnsQuestion
+     TYPE-A TYPE-AAAA TYPE-NS
+     config-new config-default resolve-a resolve-aaaa resolve-type
+     resolve-cached cache-new cache-entry-count cache-lookup
+     record-ipv4 record-ipv6 format-ipv6 parse-message parse-header
+     encode-query-a encode-query-aaaa rcode-name names-equal?))
+  (use Async
+    (dns-resolve dns-resolve-timeout dns-resolve-start dns-resolve-start-timeout
+     job-status job-done? job-try-await job-await job-await-timeout
+     job-result-text job-error job-cancel! job-release!))
+
+  (cane append-u16 ((out (edit (List Int))) (v Int)) -> ()
+    (push! out (& (>> v 8) 255))
+    (push! out (& v 255))
+    ())
+
+  (cane append-u32 ((out (edit (List Int))) (v Int)) -> ()
+    (push! out (& (>> v 24) 255))
+    (push! out (& (>> v 16) 255))
+    (push! out (& (>> v 8) 255))
+    (push! out (& v 255))
+    ())
+
+  (cane write-or-panic ((path (view Text)) (content (view Text))) -> ()
+    (match (write-file path content)
+      ((Ok _) ())
+      ((Err e) (panic (text-concat "write failed: " (get e message))))))
+
+  (cane check-parse-error ((label (view Text)) (bs (view (List Int)))
+                           (want (view Text))) -> ()
+    (match (parse-message bs)
+      ((Ok _) (panic (text-concat "expected parse error: " label)))
+      ((Err e)
+        (assert (== (get e message) want))
+        (println (format "bad-~a=~a" label (get e message))))))
+
+  (cane sample-response () -> (List Int)
+    (var b (list))
+    (append-u16 b 0x1234)
+    (append-u16 b 0x8180)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (push! b 3) (push! b 119) (push! b 119) (push! b 119)
+    (push! b 5) (push! b 99) (push! b 114) (push! b 105) (push! b 112) (push! b 115)
+    (push! b 0)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (push! b 0xC0) (push! b 0x0C)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (append-u32 b 300)
+    (append-u16 b 4)
+    (push! b 192) (push! b 0) (push! b 2) (push! b 10)
+    (push! b 0xC0) (push! b 0x0C)
+    (append-u16 b 2)
+    (append-u16 b 1)
+    (append-u32 b 600)
+    (append-u16 b 10)
+    (push! b 2) (push! b 110) (push! b 115)
+    (push! b 5) (push! b 99) (push! b 114) (push! b 105) (push! b 112) (push! b 115)
+    (push! b 0)
+    (push! b 0xC0) (push! b 0x0C)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (append-u32 b 60)
+    (append-u16 b 4)
+    (push! b 203) (push! b 0) (push! b 113) (push! b 5)
+    b)
+
+  (cane malformed-a-response ((rdlen Int) (extra Int)) -> (List Int)
+    (var b (list))
+    (append-u16 b 0x2222)
+    (append-u16 b 0x8180)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (append-u16 b 0)
+    (append-u16 b 0)
+    (push! b 1) (push! b 97) (push! b 0)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (push! b 0xC0) (push! b 0x0C)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (append-u32 b 300)
+    (append-u16 b rdlen)
+    (var i 0)
+    (while (< i extra)
+      (push! b 0)
+      (put! i (+ i 1)))
+    b)
+
+  (cane malformed-cname-response () -> (List Int)
+    (var b (list))
+    (append-u16 b 0x2323)
+    (append-u16 b 0x8180)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (append-u16 b 0)
+    (append-u16 b 0)
+    (push! b 1) (push! b 97) (push! b 0)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (push! b 0xC0) (push! b 0x0C)
+    (append-u16 b 5)
+    (append-u16 b 1)
+    (append-u32 b 300)
+    (append-u16 b 2)
+    (push! b 0) (push! b 0)
+    b)
+
+  (cane check-parser () -> ()
+    (match (encode-query-a 0x1234 "www.crips")
+      ((Ok bs)
+        (println (format "enc-a=~a" (len bs)))
+        (match (parse-message bs)
+          ((Ok msg)
+            (let q (at (get msg questions) 0))
+            (println (format "query=~a,~a,~a,~a"
+                             (get q name) (get q qtype) (get q qclass)
+                             (get (get msg header) qdcount))))
+          ((Err e) (panic (get e message)))))
+      ((Err e) (panic (get e message))))
+    (match (encode-query-aaaa 0x1234 "v6.crips")
+      ((Ok bs)
+        (match (parse-message bs)
+          ((Ok msg)
+            (println (format "enc-aaaa=~a,~a,~a"
+                             (get (at (get msg questions) 0) qtype)
+                             (len bs)
+                             (get (get msg header) rcode))))
+          ((Err e) (panic (get e message)))))
+      ((Err e) (panic (get e message))))
+    (match (encode-query-a 1 "") ((Err e) (println (format "bad-empty=~a" (get e message)))) ((Ok _) (panic "empty name accepted")))
+    (match (encode-query-a 1 "a..b") ((Err e) (println (format "bad-label=~a" (get e message)))) ((Ok _) (panic "empty label accepted")))
+    (match (parse-message (sample-response))
+      ((Ok msg)
+        (let h (get msg header))
+        (let ans (at (get msg answers) 0))
+        (let ns (at (get msg authorities) 0))
+        (let add (at (get msg additionals) 0))
+        (assert (get h qr))
+        (assert (not (get h aa)))
+        (assert (not (get h tc)))
+        (println (format "resp=~a,~a,~a,~a,~a,~a,~a,~a,~a,~a,~a"
+                         (get h id) (get h rcode) (get h ancount)
+                         (get ans name) (get ans rtype) (get ans ttl)
+                         (record-ipv4 ans)
+                         (get ns rtype) (get ns target)
+                         (get add ttl) (record-ipv4 add))))
+      ((Err e) (panic (get e message))))
+    (check-parse-error "header" (list 0 1 2) "truncated dns header")
+    (check-parse-error "loop"
+                       (list 0 0 0 0 0 1 0 0 0 0 0 0 0xC0 0x0C)
+                       "compression pointer loop")
+    (check-parse-error "ptr-range"
+                       (list 0 0 0 0 0 1 0 0 0 0 0 0 0xC0 0xFF)
+                       "compression pointer out of range")
+    (check-parse-error "label-type"
+                       (list 0 0 0 0 0 1 0 0 0 0 0 0 0x40)
+                       "invalid label type")
+    (check-parse-error "trunc-label"
+                       (list 0 0 0 0 0 1 0 0 0 0 0 0 5 97 98)
+                       "truncated label")
+    (check-parse-error "a-rdlen" (malformed-a-response 3 3) "malformed A record")
+    (check-parse-error "trunc-rdata" (malformed-a-response 4 2) "truncated rdata")
+    (check-parse-error "cname-rdata" (malformed-cname-response) "malformed name rdata"))
+
+  (cane write-fixtures () -> ()
+    (let root-zone
+      (text-concat
+        "$ORIGIN .\n$TTL 3600\n"
+        "@ IN SOA root.crips. hostmaster.crips. 1 3600 600 86400 60\n"
+        "@ IN NS ns.root.crips.\n"
+        "ns.root.crips. IN A 127.0.0.1\n"
+        "crips. IN NS ns.crips.\n"
+        "ns.crips. IN A 127.0.0.2\n"
+        "other. IN NS ns.other.\n"
+        "ns.other. IN A 127.0.0.2\n"
+        "big. IN NS ns.crips.\n"
+        "noglue. IN NS ns2.crips.\n"))
+    (let crips-zone
+      (text-concat
+        "$ORIGIN crips.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 2 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "ns IN A 127.0.0.2\n"
+        "ns2 IN A 127.0.0.2\n"
+        "www IN A 192.0.2.10\n"
+        "v6 IN AAAA 2001:db8::10\n"
+        "alias IN CNAME www.other.\n"
+        "chain IN CNAME mid.crips.\n"
+        "mid IN CNAME www.other.\n"
+        "loop1 IN CNAME loop2.crips.\n"
+        "loop2 IN CNAME loop1.crips.\n"))
+    (let other-zone
+      (text-concat
+        "$ORIGIN other.\n$TTL 300\n"
+        "@ IN SOA ns.other. hostmaster.other. 1 3600 600 86400 60\n"
+        "@ IN NS ns.other.\n"
+        "ns IN A 127.0.0.2\n"
+        "www IN A 198.51.100.7\n"))
+    (let noglue-zone
+      (text-concat
+        "$ORIGIN noglue.\n$TTL 120\n"
+        "@ IN SOA ns2.crips. hostmaster.crips. 1 3600 600 86400 60\n"
+        "@ IN NS ns2.crips.\n"
+        "www IN A 203.0.113.9\n"))
+    (var big-zone
+      (text-concat
+        "$ORIGIN big.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 1 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "www IN A 192.0.2.100\n"))
+    (var i 1)
+    (while (<= i 40)
+      (put! big-zone
+            (text-concat big-zone
+                         (format "b IN A 198.51.100.~a\n" i)))
+      (put! i (+ i 1)))
+    (let root-conf
+      (text-concat
+        "server:\n"
+        "  interface: 127.0.0.1\n"
+        "  port: 25353\n"
+        "  verbosity: 0\n"
+        "  username: \"\"\n"
+        "  chroot: \"\"\n"
+        "  directory: \".\"\n"
+        "  pidfile: \"\"\n"
+        "  use-syslog: no\n"
+        "  logfile: \"\"\n"
+        "  access-control: 127.0.0.0/8 allow\n\n"
+        "auth-zone:\n"
+        "  name: \".\"\n"
+        "  zonefile: \".work/dns/demo/root.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n"))
+    (let auth-conf
+      (text-concat
+        "server:\n"
+        "  interface: 127.0.0.2\n"
+        "  port: 25353\n"
+        "  verbosity: 0\n"
+        "  username: \"\"\n"
+        "  chroot: \"\"\n"
+        "  directory: \".\"\n"
+        "  pidfile: \"\"\n"
+        "  use-syslog: no\n"
+        "  logfile: \"\"\n"
+        "  access-control: 127.0.0.0/8 allow\n\n"
+        "auth-zone:\n"
+        "  name: \"crips.\"\n"
+        "  zonefile: \".work/dns/demo/crips.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"other.\"\n"
+        "  zonefile: \".work/dns/demo/other.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"noglue.\"\n"
+        "  zonefile: \".work/dns/demo/noglue.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"big.\"\n"
+        "  zonefile: \".work/dns/demo/big.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n"))
+    (write-or-panic ".work/dns/demo/root.zone" root-zone)
+    (write-or-panic ".work/dns/demo/crips.zone" crips-zone)
+    (write-or-panic ".work/dns/demo/other.zone" other-zone)
+    (write-or-panic ".work/dns/demo/noglue.zone" noglue-zone)
+    (write-or-panic ".work/dns/demo/big.zone" big-zone)
+    (write-or-panic ".work/dns/demo/root.conf" root-conf)
+    (write-or-panic ".work/dns/demo/auth.conf" auth-conf)
+    ())
+
+  (cane show-resolve-a ((label (view Text)) (cfg (view DnsConfig))
+                        (cache (edit DnsCache)) (name (view Text))) -> ()
+    (match (resolve-a cfg cache name)
+      ((Ok recs)
+        (println (format "~a=~a" label (record-ipv4 (at recs 0)))))
+      ((Err e)
+        (println (format "~a=err:~a" label (get e message))))))
+
+  (cane run-parent ((self (view Text))) -> ()
+    (let rc0 (system "mkdir -p .work/dns/demo && rm -f .work/dns/demo/*.pid .work/dns/demo/child.out .work/dns/demo/*.log"))
+    (write-fixtures)
+    (system "timeout 5 unbound -d -c .work/dns/demo/root.conf > .work/dns/demo/root.log 2>&1 & echo $! > .work/dns/demo/root.pid")
+    (system "timeout 5 unbound -d -c .work/dns/demo/auth.conf > .work/dns/demo/auth.log 2>&1 & echo $! > .work/dns/demo/auth.pid")
+    (sleep-ms 300)
+    (check-parser)
+    (match (dns-resolve "localhost")
+      ((Ok ip) (assert (== ip "127.0.0.1")))
+      ((Err e) (panic (get e message))))
+    (match (dns-resolve "192.0.2.55")
+      ((Ok ip) (assert (== ip "192.0.2.55")))
+      ((Err e) (panic (get e message))))
+    (match (dns-resolve-timeout "localhost" 0)
+      ((Ok ip) (assert (== ip "127.0.0.1")))
+      ((Err e) (panic (get e message))))
+    (println "fast=ok")
+    (let cfg (config-new (list "127.0.0.1:25353") 25353 3000 1 16))
+    (var cache (cache-new))
+    (show-resolve-a "www" cfg cache "www.crips")
+    (show-resolve-a "alias" cfg cache "alias.crips")
+    (show-resolve-a "chain" cfg cache "chain.crips")
+    (show-resolve-a "noglue" cfg cache "www.noglue")
+    (show-resolve-a "loop" cfg cache "loop1.crips")
+    (show-resolve-a "nxdomain" cfg cache "missing.crips")
+    (show-resolve-a "nodata" cfg cache "v6.crips")
+    (match (resolve-aaaa cfg cache "v6.crips")
+      ((Ok recs) (println (format "v6=~a" (record-ipv6 (at recs 0)))))
+      ((Err e) (println (format "v6=err:~a" (get e message)))))
+    (match (resolve-a cfg cache "b.big")
+      ((Ok recs) (println (format "big=~a" (len recs))))
+      ((Err e) (println (format "big=err:~a" (get e message)))))
+    (let dead (config-new (list "127.0.0.1:1") 1 120 1 16))
+    (var cache2 (cache-new))
+    (match (resolve-a cfg cache2 "www.crips")
+      ((Ok recs)
+        (println (format "cache-first=~a" (record-ipv4 (at recs 0)))))
+      ((Err e) (panic (get e message))))
+    (match (cache-lookup cache2 "www.crips" TYPE-A (monotonic-ms))
+      ((Some e) (println (format "cache-hit=~a" (len (get e records)))))
+      ((None) (println "cache-hit=none")))
+    (match (cache-lookup cache2 "www.crips" TYPE-A (+ (monotonic-ms) 10000000))
+      ((Some _) (println "cache-expired=some"))
+      ((None) (println "cache-expired=none")))
+    (match (resolve-cached dead cache2 "www.crips" TYPE-A)
+      ((Ok recs)
+        (println (format "cache-reuse=~a" (record-ipv4 (at recs 0)))))
+      ((Err e) (println (format "cache-reuse=err:~a" (get e message)))))
+    (match (resolve-a cfg cache2 "missing.crips")
+      ((Ok _) (println "cache-neg=ok"))
+      ((Err e) (println (format "cache-neg=~a" (get e message)))))
+    (match (resolve-cached dead cache2 "missing.crips" TYPE-A)
+      ((Ok _) (println "cache-neg-reuse=ok"))
+      ((Err e) (println (format "cache-neg-reuse=~a" (get e message)))))
+    (var cache3 (cache-new))
+    (match (resolve-a dead cache3 "www.crips")
+      ((Ok _) (println "timeout=ok"))
+      ((Err e) (println (format "timeout=~a" (get e message)))))
+    (let child-cmd
+      (text-concat
+        "CRIPS_DNS_ROOTS=127.0.0.1:25353 CRIPS_DNS_PORT=25353 "
+        "CRIPS_DNS_TIMEOUT_MS=2000 timeout 3 "
+        self " child > .work/dns/demo/child.out 2>&1"))
+    (let child-rc (system child-cmd))
+    (assert (== child-rc 0))
+    (let child-out (match (read-file ".work/dns/demo/child.out")
+      ((Ok t) t)
+      ((Err e) (panic (get e message)))))
+    (assert (text-contains child-out "child-www=192.0.2.10"))
+    (assert (text-contains child-out "child-alias=198.51.100.7"))
+    (assert (text-contains child-out "child-noglue=203.0.113.9"))
+    (assert (text-contains child-out "child-v6=2001:db8::10"))
+    (assert (text-contains child-out "child-missing=err:nxdomain"))
+    (assert (text-contains child-out "child-start=192.0.2.10"))
+    (assert (text-contains child-out "child-start-timeout=192.0.2.10"))
+    (assert (text-contains child-out "child-timeout=err:timeout"))
+    (assert (text-contains child-out "child-fast=127.0.0.1"))
+    (println "child=ok")
+    (system "kill $(cat .work/dns/demo/root.pid) $(cat .work/dns/demo/auth.pid) 2>/dev/null; rm -f .work/dns/demo/*.pid; true")
+    (sleep-ms 20)
+    (println "cleanup=ok"))
+
+  (cane run-child () -> ()
+    (match (dns-resolve "www.crips")
+      ((Ok ip) (println (format "child-www=~a" ip)))
+      ((Err e) (println (format "child-www=err:~a" (get e message)))))
+    (match (dns-resolve "alias.crips")
+      ((Ok ip) (println (format "child-alias=~a" ip)))
+      ((Err e) (println (format "child-alias=err:~a" (get e message)))))
+    (match (dns-resolve "www.noglue")
+      ((Ok ip) (println (format "child-noglue=~a" ip)))
+      ((Err e) (println (format "child-noglue=err:~a" (get e message)))))
+    (match (dns-resolve "v6.crips")
+      ((Ok ip) (println (format "child-v6=~a" ip)))
+      ((Err e) (println (format "child-v6=err:~a" (get e message)))))
+    (match (dns-resolve "missing.crips")
+      ((Ok ip) (println (format "child-missing=~a" ip)))
+      ((Err e) (println (format "child-missing=err:~a" (get e message)))))
+    (let j (dns-resolve-start "www.crips"))
+    (match (job-await j)
+      ((Ok _) (match (job-result-text j)
+                ((Ok v) (println (format "child-start=~a" v)))
+                ((Err e) (println (format "child-start=err:~a" (get e message))))))
+      ((Err e) (println (format "child-start=await-err:~a" (get e message)))))
+    (job-release! j)
+    (let j2 (dns-resolve-start-timeout "www.crips" 1500))
+    (match (job-await-timeout j2 1500)
+      ((Ok _) (match (job-result-text j2)
+                ((Ok v) (println (format "child-start-timeout=~a" v)))
+                ((Err e) (println (format "child-start-timeout=err:~a" (get e message))))))
+      ((Err e) (println (format "child-start-timeout=await-err:~a" (get e message)))))
+    (job-release! j2)
+    (match (dns-resolve-timeout "www.crips" 0)
+      ((Ok ip) (println (format "child-timeout=~a" ip)))
+      ((Err e) (println (format "child-timeout=err:~a" (get e message)))))
+    (match (dns-resolve-timeout "localhost" 0)
+      ((Ok ip) (println (format "child-fast=~a" ip)))
+      ((Err e) (println (format "child-fast=err:~a" (get e message)))))
+    ())
+
+  (cane main () -> ()
+    (let argv (args))
+    (if (and (>= (len argv) 2) (== (at argv 1) "child"))
+        (run-child)
+        (run-parent (at argv 0)))))

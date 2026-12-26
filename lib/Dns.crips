@@ -1,0 +1,1688 @@
+(set Dns
+  (use Prelude (CancellationToken cancel-new cancel-request! cancel-requested?))
+
+  (export TYPE-A TYPE-NS TYPE-CNAME TYPE-SOA TYPE-PTR TYPE-MX TYPE-TXT TYPE-AAAA
+          TYPE-SRV TYPE-OPT CLASS-IN
+          RCODE-NOERROR RCODE-FORMERR RCODE-SERVFAIL RCODE-NXDOMAIN
+          RCODE-NOTIMP RCODE-REFUSED
+          DnsHeader DnsQuestion DnsRecord DnsMessage DnsName
+          DnsServer DnsConfig DnsCacheEntry DnsCache
+          normalize-name names-equal? name-in-zone rcode-name
+          parse-header parse-name parse-message parse-record
+          encode-query encode-query-flags encode-query-a encode-query-aaaa
+          format-ipv4 format-ipv6 record-ipv4 record-ipv6
+          default-root-hints config-default config-new config-make
+          config-with-port config-with-timeout config-with-query-timeout
+          config-with-retries config-with-depth config-with-cname
+          cache-new cache-lookup cache-put-record! cache-put-negative!
+          cache-clear-expired! cache-entry-count cache-clear!
+          fast-address
+          resolve-default resolve-default-timeout resolve-default-cancel
+          resolve-type resolve-records resolve-a resolve-aaaa
+          resolve-cached resolve-address resolve-address-timeout)
+
+  (const TYPE-A 1)
+  (const TYPE-NS 2)
+  (const TYPE-CNAME 5)
+  (const TYPE-SOA 6)
+  (const TYPE-PTR 12)
+  (const TYPE-MX 15)
+  (const TYPE-TXT 16)
+  (const TYPE-AAAA 28)
+  (const TYPE-SRV 33)
+  (const TYPE-OPT 41)
+  (const CLASS-IN 1)
+  (const RCODE-NOERROR 0)
+  (const RCODE-FORMERR 1)
+  (const RCODE-SERVFAIL 2)
+  (const RCODE-NXDOMAIN 3)
+  (const RCODE-NOTIMP 4)
+  (const RCODE-REFUSED 5)
+
+  (blueprint DnsHeader
+    (id Int)
+    (flags Int)
+    (qdcount Int)
+    (ancount Int)
+    (nscount Int)
+    (arcount Int)
+    (qr Bool)
+    (aa Bool)
+    (tc Bool)
+    (rd Bool)
+    (ra Bool)
+    (rcode Int))
+
+  (blueprint DnsQuestion
+    (name Text)
+    (qtype Int)
+    (qclass Int))
+
+  (blueprint DnsRecord
+    (name Text)
+    (rtype Int)
+    (rclass Int)
+    (ttl Int)
+    (rdata (List Int))
+    (target Text)
+    (mname Text)
+    (rname Text)
+    (serial Int)
+    (refresh Int)
+    (retry Int)
+    (expire Int)
+    (minimum Int)
+    (preference Int))
+
+  (blueprint DnsMessage
+    (header DnsHeader)
+    (questions (List DnsQuestion))
+    (answers (List DnsRecord))
+    (authorities (List DnsRecord))
+    (additionals (List DnsRecord)))
+
+  (blueprint DnsName
+    (name Text)
+    (next Int))
+
+  (blueprint DnsSection
+    (records (List DnsRecord))
+    (next Int))
+
+  (blueprint DnsParsedRecord
+    (record DnsRecord)
+    (next Int))
+
+  (blueprint DnsServer
+    (host Text)
+    (port Int))
+
+  (blueprint DnsConfig
+    (roots (List Text))
+    (default-port Int)
+    (timeout-ms Int)
+    (query-timeout-ms Int)
+    (retries Int)
+    (max-depth Int)
+    (max-cname Int))
+
+  (blueprint DnsCacheEntry
+    (name Text)
+    (rtype Int)
+    (negative Bool)
+    (rcode Int)
+    (records (List DnsRecord))
+    (expires-at Int))
+
+  (blueprint DnsCache
+    (entries (List DnsCacheEntry)))
+
+  (blueprint DnsReferral
+    (zone Text)
+    (ns-names (List Text)))
+
+  (blueprint DnsResolveCtx
+    (config DnsConfig)
+    (max-cname Int)
+    (deadline Int)
+    (cancel CancellationToken)
+    (completed (List Text)))
+
+  (cane ascii-lower-byte ((b Int)) -> Int
+    (if (and (>= b 65) (<= b 90))
+        (+ b 32)
+        b))
+
+  (cane int-in-list ((xs (view (List Int))) (want Int)) -> Bool
+    (var found false)
+    (var i 0)
+    (while (and (< i (len xs)) (not found))
+      (if (== (at xs i) want) (put! found true) ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane text-in-list ((xs (view (List Text))) (want (view Text))) -> Bool
+    (var found false)
+    (var i 0)
+    (while (and (< i (len xs)) (not found))
+      (if (== (at xs i) want) (put! found true) ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane normalize-name ((name (view Text))) -> Text
+    (let raw (text-trim name))
+    (let bs (text-to-bytes raw))
+    (var end (len bs))
+    (while (and (> end 0) (== (at bs (- end 1)) 46))
+      (put! end (- end 1)))
+    (if (== end 0)
+        "."
+        (do
+          (var out (list))
+          (var i 0)
+          (while (< i end)
+            (push! out (ascii-lower-byte (at bs i)))
+            (put! i (+ i 1)))
+          (text-from-bytes out))))
+
+  (cane names-equal? ((a (view Text)) (b (view Text))) -> Bool
+    (== (normalize-name a) (normalize-name b)))
+
+  (cane name-in-zone ((name (view Text)) (zone (view Text))) -> Bool
+    (let n (normalize-name name))
+    (let z (normalize-name zone))
+    (if (== z ".")
+        true
+        (if (== n z)
+            true
+            (and (> (text-len n) (text-len z))
+                 (text-ends-with n (text-concat "." z))))))
+
+  (cane rcode-name ((rcode Int)) -> Text
+    (if (== rcode RCODE-NOERROR)
+        "noerror"
+        (if (== rcode RCODE-FORMERR)
+            "formerr"
+            (if (== rcode RCODE-SERVFAIL)
+                "servfail"
+                (if (== rcode RCODE-NXDOMAIN)
+                    "nxdomain"
+                    (if (== rcode RCODE-NOTIMP)
+                        "notimp"
+                        (if (== rcode RCODE-REFUSED)
+                            "refused"
+                            (text-concat "rcode-" (int->text rcode)))))))))
+
+  (cane copy-int-list ((xs (view (List Int)))) -> (List Int)
+    (var out (list))
+    (var i 0)
+    (while (< i (len xs))
+      (push! out (at xs i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane copy-text-list ((xs (view (List Text)))) -> (List Text)
+    (var out (list))
+    (var i 0)
+    (while (< i (len xs))
+      (push! out (at xs i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane slice-bytes ((bs (view (List Int))) (start Int) (end Int)) -> (List Int)
+    (var out (list))
+    (var i start)
+    (while (< i end)
+      (push! out (at bs i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane append-bytes ((dst (edit (List Int))) (src (view (List Int)))) -> ()
+    (var i 0)
+    (while (< i (len src))
+      (push! dst (at src i))
+      (put! i (+ i 1)))
+    ())
+
+  (cane bytes-equal? ((a (view (List Int))) (b (view (List Int)))) -> Bool
+    (if (not (== (len a) (len b)))
+        false
+        (do
+          (var ok true)
+          (var i 0)
+          (while (and (< i (len a)) ok)
+            (if (not (== (at a i) (at b i))) (put! ok false) ())
+            (put! i (+ i 1)))
+          ok)))
+
+  (cane bytes-u16 ((bs (view (List Int))) (pos Int)) -> Int
+    (+ (<< (at bs pos) 8) (at bs (+ pos 1))))
+
+  (cane bytes-u32 ((bs (view (List Int))) (pos Int)) -> Int
+    (| (<< (at bs pos) 24)
+       (| (<< (at bs (+ pos 1)) 16)
+          (| (<< (at bs (+ pos 2)) 8)
+             (at bs (+ pos 3))))))
+
+  (cane append-u16 ((out (edit (List Int))) (v Int)) -> ()
+    (push! out (& (>> v 8) 255))
+    (push! out (& v 255))
+    ())
+
+  (cane append-u32 ((out (edit (List Int))) (v Int)) -> ()
+    (push! out (& (>> v 24) 255))
+    (push! out (& (>> v 16) 255))
+    (push! out (& (>> v 8) 255))
+    (push! out (& v 255))
+    ())
+
+  (cane parse-header ((bs (view (List Int)))) -> (Outcome DnsHeader Problem)
+    (if (< (len bs) 12)
+        (Err (problem "truncated dns header"))
+        (do
+          (let id (bytes-u16 bs 0))
+          (let flags (bytes-u16 bs 2))
+          (Ok (DnsHeader id flags
+                         (bytes-u16 bs 4) (bytes-u16 bs 6)
+                         (bytes-u16 bs 8) (bytes-u16 bs 10)
+                         (not (== (& flags 0x8000) 0))
+                         (not (== (& flags 0x0400) 0))
+                         (not (== (& flags 0x0200) 0))
+                         (not (== (& flags 0x0100) 0))
+                         (not (== (& flags 0x0080) 0))
+                         (& flags 15))))))
+
+  (cane parse-name ((msg (view (List Int))) (start Int)) -> (Outcome DnsName Problem)
+    (if (or (< start 0) (>= start (len msg)))
+        (Err (problem "truncated dns name"))
+        (do
+          (var pos start)
+          (var next -1)
+          (var out "")
+          (var err "")
+          (var seen (list))
+          (var jumps 0)
+          (var wire-len 0)
+          (var done false)
+          (while (and (not done) (empty? err))
+            (if (or (< pos 0) (>= pos (len msg)))
+                (put! err "truncated dns name")
+                (do
+                  (let b (at msg pos))
+                  (if (== b 0)
+                      (do
+                        (if (< next 0) (put! next (+ pos 1)) ())
+                        (put! done true))
+                      ())
+                  (if (and (empty? err) (== (& b 0xC0) 0xC0))
+                      (do
+                        (if (>= (+ pos 1) (len msg))
+                            (put! err "truncated compression pointer")
+                            (do
+                              (let target (+ (<< (& b 0x3F) 8) (at msg (+ pos 1))))
+                              (if (< next 0) (put! next (+ pos 2)) ())
+                              (if (or (< target 0) (>= target (len msg)))
+                                  (put! err "compression pointer out of range")
+                                  (if (int-in-list seen target)
+                                      (put! err "compression pointer loop")
+                                      (if (>= jumps 64)
+                                          (put! err "too many compression pointers")
+                                          (do
+                                            (push! seen target)
+                                            (put! jumps (+ jumps 1))
+                                            (put! pos target))))))))
+                      ())
+                  (if (and (empty? err) (not (== b 0)) (== (& b 0xC0) 0))
+                      (do
+                        (let lblen b)
+                        (if (> (+ pos 1 lblen) (len msg))
+                            (put! err "truncated label")
+                            (do
+                              (put! wire-len (+ wire-len 1 lblen))
+                              (if (> (+ wire-len 1) 255)
+                                  (put! err "name too long")
+                                  (do
+                                    (var label-bs (list))
+                                    (var j 0)
+                                    (while (< j lblen)
+                                      (push! label-bs (ascii-lower-byte (at msg (+ pos 1 j))))
+                                      (put! j (+ j 1)))
+                                    (let label (text-from-bytes label-bs))
+                                    (if (empty? out)
+                                        (put! out label)
+                                        (put! out (text-concat out "." label)))
+                                    (put! pos (+ pos 1 lblen)))))))
+                      ())
+                  (if (and (empty? err)
+                           (not (== b 0))
+                           (not (== (& b 0xC0) 0))
+                           (not (== (& b 0xC0) 0xC0)))
+                      (put! err "invalid label type")
+                      ()))))
+          (if (empty? err)
+              (Ok (DnsName (if (empty? out) "." out) next))
+              (Err (problem err))))))
+
+  (cane parse-record ((msg (view (List Int))) (off Int)) -> (Outcome DnsParsedRecord Problem)
+    (match (parse-name msg off)
+      ((Err e) (Err e))
+      ((Ok nm)
+        (do
+          (let name (get nm name))
+          (let p (get nm next))
+          (if (> (+ p 10) (len msg))
+            (Err (problem "truncated resource record"))
+            (do
+              (let rtype (bytes-u16 msg p))
+              (let rclass (bytes-u16 msg (+ p 2)))
+              (let ttl (bytes-u32 msg (+ p 4)))
+              (let rdlen (bytes-u16 msg (+ p 8)))
+              (let rstart (+ p 10))
+              (let rend (+ rstart rdlen))
+              (if (> rend (len msg))
+                  (Err (problem "truncated rdata"))
+                  (do
+                    (let rdata (slice-bytes msg rstart rend))
+                    (var target "")
+                    (var mname "")
+                    (var rname "")
+                    (var serial 0)
+                    (var refresh 0)
+                    (var retry 0)
+                    (var expire 0)
+                    (var minimum 0)
+                    (var preference 0)
+                    (var err "")
+                    (if (and (empty? err) (== rtype TYPE-A) (not (== rdlen 4)))
+                        (put! err "malformed A record")
+                        ())
+                    (if (and (empty? err) (== rtype TYPE-AAAA) (not (== rdlen 16)))
+                        (put! err "malformed AAAA record")
+                        ())
+                    (if (and (empty? err)
+                             (or (== rtype TYPE-NS) (== rtype TYPE-CNAME) (== rtype TYPE-PTR)))
+                        (match (parse-name msg rstart)
+                          ((Ok pn)
+                            (if (== (get pn next) rend)
+                                (put! target (get pn name))
+                                (put! err "malformed name rdata")))
+                          ((Err e) (put! err (get e message))))
+                        ())
+                    (if (and (empty? err) (== rtype TYPE-SOA))
+                        (match (parse-name msg rstart)
+                          ((Err e) (put! err (get e message)))
+                          ((Ok mn)
+                            (match (parse-name msg (get mn next))
+                              ((Err e) (put! err (get e message)))
+                              ((Ok rn)
+                                (let p2 (get rn next))
+                                (if (not (== (+ p2 20) rend))
+                                    (put! err "malformed SOA record")
+                                    (do
+                                      (put! mname (get mn name))
+                                      (put! rname (get rn name))
+                                      (put! serial (bytes-u32 msg p2))
+                                      (put! refresh (bytes-u32 msg (+ p2 4)))
+                                      (put! retry (bytes-u32 msg (+ p2 8)))
+                                      (put! expire (bytes-u32 msg (+ p2 12)))
+                                      (put! minimum (bytes-u32 msg (+ p2 16)))))))))
+                        ())
+                    (if (and (empty? err) (== rtype TYPE-MX))
+                        (if (< rdlen 3)
+                            (put! err "malformed MX record")
+                            (do
+                              (put! preference (bytes-u16 msg rstart))
+                              (match (parse-name msg (+ rstart 2))
+                                ((Ok pn)
+                                  (if (== (get pn next) rend)
+                                      (put! target (get pn name))
+                                      (put! err "malformed MX record")))
+                                ((Err e) (put! err (get e message))))))
+                        ())
+                    (if (empty? err)
+                        (Ok (DnsParsedRecord
+                              (DnsRecord name rtype rclass ttl rdata target
+                                         mname rname serial refresh retry
+                                         expire minimum preference)
+                              rend))
+                        (Err (problem err)))))))))))
+
+  (cane parse-section ((msg (view (List Int))) (off Int) (count Int)) -> (Outcome DnsSection Problem)
+    (var records (list))
+    (var pos off)
+    (var err "")
+    (var i 0)
+    (while (and (< i count) (empty? err))
+      (if (>= pos (len msg))
+          (put! err "truncated dns section")
+          (match (parse-record msg pos)
+            ((Ok pr)
+              (push! records (get pr record))
+              (put! pos (get pr next)))
+            ((Err e) (put! err (get e message)))))
+      (put! i (+ i 1)))
+    (if (empty? err)
+        (Ok (DnsSection records pos))
+        (Err (problem err))))
+
+  (cane parse-message ((bs (view (List Int)))) -> (Outcome DnsMessage Problem)
+    (match (parse-header bs)
+      ((Err e) (Err e))
+      ((Ok header)
+        (do
+          (var questions (list))
+          (var pos 12)
+          (var err "")
+          (var i 0)
+          (let qd (get header qdcount))
+          (while (and (< i qd) (empty? err))
+            (match (parse-name bs pos)
+              ((Err e) (put! err (get e message)))
+              ((Ok nm)
+                (let p (get nm next))
+                (if (> (+ p 4) (len bs))
+                    (put! err "truncated question")
+                    (do
+                      (push! questions
+                             (DnsQuestion (get nm name)
+                                          (bytes-u16 bs p)
+                                          (bytes-u16 bs (+ p 2))))
+                      (put! pos (+ p 4))))))
+            (put! i (+ i 1)))
+          (if (not (empty? err))
+              (Err (problem err))
+              (match (parse-section bs pos (get header ancount))
+                ((Err e) (Err e))
+                ((Ok an)
+                  (match (parse-section bs (get an next) (get header nscount))
+                    ((Err e) (Err e))
+                    ((Ok ns)
+                      (match (parse-section bs (get ns next) (get header arcount))
+                        ((Err e) (Err e))
+                        ((Ok ar)
+                          (Ok (DnsMessage header questions
+                                          (get an records)
+                                          (get ns records)
+                                          (get ar records))))))))))))))
+
+  (cane encode-name-into ((name (view Text)) (out (edit (List Int)))) -> (Outcome () Problem)
+    (let trimmed (text-trim name))
+    (if (empty? trimmed)
+        (Err (problem "empty dns name"))
+        (do
+          (let n (normalize-name trimmed))
+          (if (== n ".")
+              (do
+                (push! out 0)
+                (Ok ()))
+              (do
+                (let bs (text-to-bytes n))
+                (var err "")
+                (var pos 0)
+                (var total 1)
+                (while (and (< pos (len bs)) (empty? err))
+                  (var end pos)
+                  (while (and (< end (len bs)) (not (== (at bs end) 46)))
+                    (put! end (+ end 1)))
+                  (let lblen (- end pos))
+                  (if (== lblen 0)
+                      (put! err "empty dns label")
+                      (if (> lblen 63)
+                          (put! err "dns label too long")
+                          (do
+                            (put! total (+ total 1 lblen))
+                            (if (> total 255)
+                                (put! err "dns name too long")
+                                (do
+                                  (push! out lblen)
+                                  (var j pos)
+                                  (while (< j end)
+                                    (push! out (at bs j))
+                                    (put! j (+ j 1))))))))
+                  (put! pos (+ end 1)))
+                (if (empty? err)
+                    (do
+                      (push! out 0)
+                      (Ok ()))
+                    (Err (problem err))))))))
+
+  (cane encode-query-flags ((id Int) (name (view Text)) (qtype Int) (flags Int)) -> (Outcome (List Int) Problem)
+    (if (empty? (text-trim name))
+        (Err (problem "empty dns name"))
+        (do
+          (var out (list))
+          (append-u16 out (& id 0xffff))
+          (append-u16 out (& flags 0xffff))
+          (append-u16 out 1)
+          (append-u16 out 0)
+          (append-u16 out 0)
+          (append-u16 out 0)
+          (match (encode-name-into name out)
+            ((Err e) (Err e))
+            ((Ok _)
+              (append-u16 out (& qtype 0xffff))
+              (append-u16 out CLASS-IN)
+              (Ok out))))))
+
+  (cane encode-query ((id Int) (name (view Text)) (qtype Int)) -> (Outcome (List Int) Problem)
+    (encode-query-flags id name qtype 0x0100))
+
+  (cane encode-query-a ((id Int) (name (view Text))) -> (Outcome (List Int) Problem)
+    (encode-query id name TYPE-A))
+
+  (cane encode-query-aaaa ((id Int) (name (view Text))) -> (Outcome (List Int) Problem)
+    (encode-query id name TYPE-AAAA))
+
+  (cane format-ipv4 ((bs (view (List Int)))) -> Text
+    (if (not (== (len bs) 4))
+        ""
+        (text-concat (int->text (at bs 0)) "."
+                     (int->text (at bs 1)) "."
+                     (int->text (at bs 2)) "."
+                     (int->text (at bs 3)))))
+
+  (cane hex-digit-text ((v Int)) -> Text
+    (let digits "0123456789abcdef")
+    (text-slice digits v (+ v 1)))
+
+  (cane hex-group ((v Int)) -> Text
+    (if (== v 0)
+        "0"
+        (do
+          (var out "")
+          (var started false)
+          (var shift 12)
+          (while (>= shift 0)
+            (let d (& (>> v shift) 15))
+            (if (or started (not (== d 0)))
+                (do
+                  (put! out (text-concat out (hex-digit-text d)))
+                  (put! started true))
+                ())
+            (put! shift (- shift 4)))
+          out)))
+
+  (cane format-ipv6 ((bs (view (List Int)))) -> Text
+    (if (not (== (len bs) 16))
+        ""
+        (do
+          (var groups (list))
+          (var i 0)
+          (while (< i 8)
+            (push! groups (+ (<< (at bs (* i 2)) 8)
+                             (at bs (+ (* i 2) 1))))
+            (put! i (+ i 1)))
+          (var best-start -1)
+          (var best-len 0)
+          (var cur-start -1)
+          (var cur-len 0)
+          (put! i 0)
+          (while (< i 8)
+            (if (== (at groups i) 0)
+                (do
+                  (if (< cur-start 0) (put! cur-start i) ())
+                  (put! cur-len (+ cur-len 1)))
+                (do
+                  (if (and (>= cur-len 2) (> cur-len best-len))
+                      (do
+                        (put! best-start cur-start)
+                        (put! best-len cur-len))
+                      ())
+                  (put! cur-start -1)
+                  (put! cur-len 0)))
+            (put! i (+ i 1)))
+          (if (and (>= cur-len 2) (> cur-len best-len))
+              (do
+                (put! best-start cur-start)
+                (put! best-len cur-len))
+              ())
+          (var out "")
+          (put! i 0)
+          (while (< i 8)
+            (if (and (>= best-start 0) (== i best-start))
+                (do
+                  (put! out (text-concat out "::"))
+                  (put! i (+ i best-len)))
+                (do
+                  (if (and (> (text-len out) 0) (not (text-ends-with out ":")))
+                      (put! out (text-concat out ":"))
+                      ())
+                  (put! out (text-concat out (hex-group (at groups i))))
+                  (put! i (+ i 1)))))
+          out)))
+
+  (cane record-ipv4 ((r (view DnsRecord))) -> Text
+    (format-ipv4 (get r rdata)))
+
+  (cane record-ipv6 ((r (view DnsRecord))) -> Text
+    (format-ipv6 (get r rdata)))
+
+  (cane default-root-hints () -> (List Text)
+    (list "198.41.0.4"
+          "170.247.170.2"
+          "192.33.4.12"
+          "199.7.91.13"
+          "192.203.230.10"
+          "192.5.5.241"
+          "192.112.36.4"
+          "198.97.190.53"
+          "192.36.148.17"
+          "192.58.128.30"
+          "193.0.14.129"
+          "199.7.83.42"
+          "202.12.27.33"))
+
+  (cane env-int ((name (view Text)) (fallback Int)) -> Int
+    (let raw (env-get name))
+    (if (empty? (text-trim raw))
+        fallback
+        (match (parse-int (text-trim raw))
+          ((Ok n) n)
+          ((Err _) fallback))))
+
+  (cane env-roots ((default (view (List Text)))) -> (List Text)
+    (var raw (env-get "CRIPS_DNS_ROOTS"))
+    (if (empty? (text-trim raw))
+        (put! raw (env-get "CRIPS_DNS_ROOT_HINTS"))
+        ())
+    (if (empty? (text-trim raw))
+        (put! raw (env-get "CRIPS_DNS_ROOT"))
+        ())
+    (if (empty? (text-trim raw))
+        (copy-text-list default)
+        (do
+          (let parts (text-split raw ","))
+          (var out (list))
+          (var i 0)
+          (while (< i (len parts))
+            (let p (text-trim (at parts i)))
+            (if (not (empty? p))
+                (push! out (text-slice p 0 (text-len p)))
+                ())
+            (put! i (+ i 1)))
+          (if (empty? out) (copy-text-list default) out))))
+
+  (cane config-default () -> DnsConfig
+    (let roots (env-roots (default-root-hints)))
+    (let port (env-int "CRIPS_DNS_PORT" 53))
+    (let timeout (env-int "CRIPS_DNS_TIMEOUT_MS" 5000))
+    (let qtimeout (env-int "CRIPS_DNS_QUERY_TIMEOUT_MS" (min 1000 timeout)))
+    (let retries (env-int "CRIPS_DNS_RETRIES" 2))
+    (let depth (env-int "CRIPS_DNS_MAX_DEPTH" 16))
+    (let cname (env-int "CRIPS_DNS_MAX_CNAME" 8))
+    (DnsConfig roots port timeout qtimeout retries depth cname))
+
+  (cane config-make ((roots (view (List Text))) (default-port Int)
+                     (timeout-ms Int) (query-timeout-ms Int)
+                     (retries Int) (max-depth Int) (max-cname Int)) -> DnsConfig
+    (DnsConfig (copy-text-list roots) default-port
+               (max 1 timeout-ms)
+               (max 1 (min query-timeout-ms timeout-ms))
+               (max 0 retries)
+               (max 1 max-depth)
+               (max 0 max-cname)))
+
+  (cane config-new ((roots (view (List Text))) (default-port Int)
+                    (timeout-ms Int) (retries Int) (max-depth Int)) -> DnsConfig
+    (config-make roots default-port timeout-ms (min 1000 timeout-ms)
+                 retries max-depth 8))
+
+  (cane config-with-port ((cfg (view DnsConfig)) (port Int)) -> DnsConfig
+    (config-make (get cfg roots) port (get cfg timeout-ms)
+                 (get cfg query-timeout-ms) (get cfg retries)
+                 (get cfg max-depth) (get cfg max-cname)))
+
+  (cane config-with-timeout ((cfg (view DnsConfig)) (timeout-ms Int)) -> DnsConfig
+    (config-make (get cfg roots) (get cfg default-port) timeout-ms
+                 (min (get cfg query-timeout-ms) timeout-ms)
+                 (get cfg retries) (get cfg max-depth) (get cfg max-cname)))
+
+  (cane config-with-query-timeout ((cfg (view DnsConfig)) (timeout-ms Int)) -> DnsConfig
+    (config-make (get cfg roots) (get cfg default-port) (get cfg timeout-ms)
+                 timeout-ms (get cfg retries) (get cfg max-depth)
+                 (get cfg max-cname)))
+
+  (cane config-with-retries ((cfg (view DnsConfig)) (retries Int)) -> DnsConfig
+    (config-make (get cfg roots) (get cfg default-port)
+                 (get cfg timeout-ms) (get cfg query-timeout-ms)
+                 retries (get cfg max-depth) (get cfg max-cname)))
+
+  (cane config-with-depth ((cfg (view DnsConfig)) (depth Int)) -> DnsConfig
+    (config-make (get cfg roots) (get cfg default-port)
+                 (get cfg timeout-ms) (get cfg query-timeout-ms)
+                 (get cfg retries) depth (get cfg max-cname)))
+
+  (cane config-with-cname ((cfg (view DnsConfig)) (max-cname Int)) -> DnsConfig
+    (config-make (get cfg roots) (get cfg default-port)
+                 (get cfg timeout-ms) (get cfg query-timeout-ms)
+                 (get cfg retries) (get cfg max-depth) max-cname))
+
+  (cane copy-record-ttl ((r (view DnsRecord)) (ttl Int)) -> DnsRecord
+    (DnsRecord (get r name) (get r rtype) (get r rclass) ttl
+               (copy-int-list (get r rdata))
+               (get r target) (get r mname) (get r rname)
+               (get r serial) (get r refresh) (get r retry)
+               (get r expire) (get r minimum) (get r preference)))
+
+  (cane copy-record-list ((rs (view (List DnsRecord)))) -> (List DnsRecord)
+    (var out (list))
+    (var i 0)
+    (while (< i (len rs))
+      (let r (at rs i))
+      (push! out (copy-record-ttl r (get r ttl)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane clone-cache-entry ((e (view DnsCacheEntry))) -> DnsCacheEntry
+    (DnsCacheEntry (get e name) (get e rtype) (get e negative) (get e rcode)
+                   (copy-record-list (get e records))
+                   (get e expires-at)))
+
+  (cane cache-new () -> DnsCache
+    (DnsCache (list)))
+
+  (cane cache-lookup ((cache (view DnsCache)) (name (view Text))
+                      (rtype Int) (now Int)) -> (Maybe DnsCacheEntry)
+    (let n (normalize-name name))
+    (let entries (get cache entries))
+    (var found false)
+    (var result (DnsCacheEntry n rtype false 0 (list) 0))
+    (var i 0)
+    (while (and (< i (len entries)) (not found))
+      (let e (at entries i))
+      (if (and (== (get e name) n) (== (get e rtype) rtype))
+          (if (> (get e expires-at) now)
+              (do
+                (put! found true)
+                (if (get e negative)
+                    (put! result
+                           (DnsCacheEntry (get e name) (get e rtype) true
+                                          (get e rcode) (list)
+                                          (get e expires-at)))
+                    (do
+                      (let rem-sec (/ (- (get e expires-at) now) 1000))
+                      (let old (get e records))
+                      (var recs (list))
+                      (var j 0)
+                      (while (< j (len old))
+                        (let r (at old j))
+                        (let rt (get r ttl))
+                        (let adj (if (< rt rem-sec) rt rem-sec))
+                        (push! recs (copy-record-ttl r (max 0 adj)))
+                        (put! j (+ j 1)))
+                      (put! result
+                             (DnsCacheEntry (get e name) (get e rtype) false 0
+                                            recs (get e expires-at))))))
+              ())
+          ())
+      (put! i (+ i 1)))
+    (if found (Some result) (None)))
+
+  (cane cache-put-record! ((cache (edit DnsCache)) (rec (view DnsRecord)) (now Int)) -> ()
+    (let ttl (min (get rec ttl) 86400))
+    (if (<= ttl 0)
+        ()
+        (do
+          (let rname (normalize-name (get rec name)))
+          (let rtype (get rec rtype))
+          (let new-exp (+ now (* ttl 1000)))
+          (var out (list))
+          (var replaced false)
+          (var i 0)
+          (let old (get cache entries))
+          (while (< i (len old))
+            (let e (at old i))
+            (if (> (get e expires-at) now)
+                (if (and (== (get e name) rname) (== (get e rtype) rtype))
+                    (if (not replaced)
+                        (do
+                          (put! replaced true)
+                          (if (get e negative)
+                              ()
+                              (do
+                                (var recs (copy-record-list (get e records)))
+                                (push! recs (copy-record-ttl rec ttl))
+                                (let exp (if (< (get e expires-at) new-exp)
+                                             (get e expires-at)
+                                             new-exp))
+                                (push! out
+                                       (DnsCacheEntry rname rtype false 0 recs exp)))))
+                        ())
+                    (push! out (clone-cache-entry e)))
+                ())
+            (put! i (+ i 1)))
+          (if (not replaced)
+              (push! out
+                     (DnsCacheEntry rname rtype false 0
+                                    (list (copy-record-ttl rec ttl)) new-exp))
+              ())
+          (put! cache entries out)
+          ())))
+
+  (cane cache-put-negative! ((cache (edit DnsCache)) (name (view Text))
+                             (rtype Int) (rcode Int) (ttl Int) (now Int)) -> ()
+    (let capped (min ttl 86400))
+    (if (<= capped 0)
+        ()
+        (do
+          (let n (normalize-name name))
+          (let new-exp (+ now (* capped 1000)))
+          (var out (list))
+          (var i 0)
+          (let old (get cache entries))
+          (while (< i (len old))
+            (let e (at old i))
+            (if (and (> (get e expires-at) now)
+                     (not (and (== (get e name) n) (== (get e rtype) rtype))))
+                (push! out (clone-cache-entry e))
+                ())
+            (put! i (+ i 1)))
+          (push! out (DnsCacheEntry n rtype true rcode (list) new-exp))
+          (put! cache entries out)
+          ())))
+
+  (cane cache-clear-expired! ((cache (edit DnsCache)) (now Int)) -> ()
+    (var out (list))
+    (var i 0)
+    (let old (get cache entries))
+    (while (< i (len old))
+      (let e (at old i))
+      (if (> (get e expires-at) now)
+          (push! out (clone-cache-entry e))
+          ())
+      (put! i (+ i 1)))
+    (put! cache entries out)
+    ())
+
+  (cane cache-entry-count ((cache (view DnsCache))) -> Int
+    (len (get cache entries)))
+
+  (cane cache-clear! ((cache (edit DnsCache))) -> ()
+    (put! cache entries (list))
+    ())
+
+  (extern "c" crips_async_udp_bind ((port Int)) -> Int)
+  (extern "c" crips_async_udp_close ((handle Int)) -> Bool)
+  (extern "c" crips_async_udp_send_to ((handle Int) (host Text) (port Int) (data Text)) -> Int)
+  (extern "c" crips_async_udp_recv_from ((handle Int) (max-bytes Int)) -> Int)
+  (extern "c" crips_async_tcp_connect ((host Text) (port Int)) -> Int)
+  (extern "c" crips_async_tcp_send ((stream Int) (data Text)) -> Int)
+  (extern "c" crips_async_tcp_recv ((stream Int) (max-bytes Int)) -> Int)
+  (extern "c" crips_tcp_close ((handle Int)) -> Bool)
+  (extern "c" crips_async_try_await ((handle Int)) -> Int)
+  (extern "c" crips_async_result_text ((handle Int)) -> Text)
+  (extern "c" crips_async_error ((handle Int)) -> Text)
+  (extern "c" crips_async_take_fd ((handle Int)) -> Int)
+  (extern "c" crips_async_cancel ((handle Int)) -> Bool)
+  (extern "c" crips_async_release ((handle Int)) -> Bool)
+
+  (cane poll-job ((j Int) (deadline Int) (cancel (view CancellationToken))) -> Int
+    (var code 4)
+    (var done false)
+    (while (and (not done) (< (monotonic-ms) deadline) (not (cancel-requested? cancel)))
+      (let rc (unsafe (crips_async_try_await j)))
+      (if (== rc 1)
+          (do (put! code 0) (put! done true))
+          (if (== rc 2)
+              (do (put! code 1) (put! done true))
+              (if (== rc 0)
+                  (sleep-ms 1)
+                  (do (put! code 4) (put! done true))))))
+    (if (not done)
+        (if (cancel-requested? cancel)
+            (do
+              (unsafe (crips_async_cancel j))
+              (put! code 3))
+            (do
+              (unsafe (crips_async_cancel j))
+              (put! code 2)))
+        ())
+    code)
+
+  (cane wait-job-ok ((j Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome () Problem)
+    (let code (poll-job j deadline cancel))
+    (if (== code 0)
+        (do
+          (unsafe (crips_async_release j))
+          (Ok ()))
+        (if (== code 1)
+            (do
+              (let msg (unsafe (crips_async_error j)))
+              (unsafe (crips_async_release j))
+              (Err (problem msg)))
+            (do
+              (unsafe (crips_async_release j))
+              (if (== code 3)
+                  (Err (problem "cancelled"))
+                  (if (== code 2)
+                      (Err (problem "timeout"))
+                      (Err (problem "invalid async job handle"))))))))
+
+  (cane wait-job-text ((j Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome Text Problem)
+    (let code (poll-job j deadline cancel))
+    (if (== code 0)
+        (do
+          (let txt (unsafe (crips_async_result_text j)))
+          (unsafe (crips_async_release j))
+          (Ok txt))
+        (if (== code 1)
+            (do
+              (let msg (unsafe (crips_async_error j)))
+              (unsafe (crips_async_release j))
+              (Err (problem msg)))
+            (do
+              (unsafe (crips_async_release j))
+              (if (== code 3)
+                  (Err (problem "cancelled"))
+                  (if (== code 2)
+                      (Err (problem "timeout"))
+                      (Err (problem "invalid async job handle"))))))))
+
+  (cane wait-job-fd ((j Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome Int Problem)
+    (let code (poll-job j deadline cancel))
+    (if (== code 0)
+        (do
+          (let fd (unsafe (crips_async_take_fd j)))
+          (unsafe (crips_async_release j))
+          (if (>= fd 0) (Ok fd) (Err (problem "connect failed"))))
+        (if (== code 1)
+            (do
+              (let msg (unsafe (crips_async_error j)))
+              (unsafe (crips_async_release j))
+              (Err (problem msg)))
+            (do
+              (unsafe (crips_async_release j))
+              (if (== code 3)
+                  (Err (problem "cancelled"))
+                  (if (== code 2)
+                      (Err (problem "timeout"))
+                      (Err (problem "invalid async job handle"))))))))
+
+  (cane parse-server-string ((s (view Text)) (default-port Int)) -> DnsServer
+    (let trimmed (text-trim s))
+    (var colon -1)
+    (var i 0)
+    (while (and (< i (text-len trimmed)) (< colon 0))
+      (if (== (char-code (at trimmed i)) 58) (put! colon i) ())
+      (put! i (+ i 1)))
+    (if (< colon 0)
+        (DnsServer (text-slice trimmed 0 (text-len trimmed)) default-port)
+        (do
+          (let host (text-trim (text-slice trimmed 0 colon)))
+          (let ptext (text-trim (text-slice trimmed (+ colon 1) (text-len trimmed))))
+          (let port (match (parse-int ptext)
+                      ((Ok n) n)
+                      ((Err _) default-port)))
+          (DnsServer (if (empty? host) trimmed host) port))))
+
+  (cane root-servers ((cfg (view DnsConfig))) -> (List DnsServer)
+    (var out (list))
+    (let roots (get cfg roots))
+    (let port (get cfg default-port))
+    (var i 0)
+    (while (< i (len roots))
+      (let raw (text-trim (at roots i)))
+      (if (not (empty? raw))
+          (push! out (parse-server-string raw port))
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane make-query-id ((qname (view Text)) (qtype Int) (attempt Int) (si Int)) -> Int
+    (let bs (text-to-bytes (normalize-name qname)))
+    (var h 17)
+    (var i 0)
+    (while (< i (len bs))
+      (put! h (& (+ (* h 33) (at bs i)) 65535))
+      (put! i (+ i 1)))
+    (& (^ h (^ (monotonic-us) (^ (* attempt 997) (^ (* si 313) (* qtype 17)))))
+       0xffff))
+
+  (cane validate-response ((msg (view DnsMessage)) (qid Int)
+                           (qname (view Text)) (qtype Int)) -> Bool
+    (let h (get msg header))
+    (if (not (== (get h id) qid))
+        false
+        (if (not (get h qr))
+            false
+            (do
+              (let qs (get msg questions))
+              (if (< (len qs) 1)
+                  false
+                  (do
+                    (let q (at qs 0))
+                    (and (names-equal? (get q name) qname)
+                         (== (get q qtype) qtype)
+                         (== (get q qclass) CLASS-IN))))))))
+
+  (cane attempt-deadline ((cfg (view DnsConfig)) (deadline Int)) -> Int
+    (min deadline (+ (monotonic-ms) (get cfg query-timeout-ms))))
+
+  (cane exchange-udp ((cfg (view DnsConfig)) (srv (view DnsServer))
+                       (query-text (view Text)) (qname (view Text))
+                       (qtype Int) (qid Int) (deadline Int)
+                       (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)
+    (let fd (unsafe (crips_async_udp_bind 0)))
+    (if (< fd 0)
+        (return (Err (problem "udp bind failed")))
+        (do
+          (let attempt-end (attempt-deadline cfg deadline))
+          (let sj (unsafe (crips_async_udp_send_to fd (get srv host) (get srv port) query-text)))
+          (match (wait-job-ok sj attempt-end cancel)
+            ((Err e)
+              (do
+                (unsafe (crips_async_udp_close fd))
+                (Err e)))
+            ((Ok _)
+              (do
+                (var found false)
+                (var result (Outcome DnsMessage Problem) (Err (problem "timeout")))
+                (var last "timeout")
+                (var done false)
+                (while (and (not done) (< (monotonic-ms) attempt-end)
+                            (not (cancel-requested? cancel)))
+                  (let rj (unsafe (crips_async_udp_recv_from fd 4096)))
+                  (match (wait-job-text rj attempt-end cancel)
+                    ((Err e)
+                      (let m (get e message))
+                      (if (== m "timeout")
+                          (if (== last "timeout") () (put! done true))
+                          (do
+                            (if (not (== m "cancelled")) (put! last m) ())
+                            (put! done true))))
+                    ((Ok data)
+                      (let raw (text-to-bytes data))
+                      (if (empty? raw)
+                          (put! last "malformed dns response")
+                          (match (parse-message raw)
+                            ((Ok msg)
+                              (if (validate-response msg qid qname qtype)
+                                  (do
+                                    (put! found true)
+                                    (put! result (Ok msg))
+                                    (put! done true))
+                                  (if (and (get (get msg header) tc)
+                                           (== (get (get msg header) id) qid)
+                                           (get (get msg header) qr))
+                                      (do
+                                        (put! found true)
+                                        (put! result (Ok msg))
+                                        (put! done true))
+                                      (put! last "mismatched dns response"))))
+                            ((Err _)
+                              (if (< (len raw) 12)
+                                  (put! last "malformed dns response")
+                                  (match (parse-header raw)
+                                    ((Err _) (put! last "malformed dns response"))
+                                    ((Ok h)
+                                      (if (and (get h tc)
+                                               (== (get h id) qid)
+                                               (get h qr))
+                                          (do
+                                            (put! found true)
+                                            (put! result
+                                                   (Ok (DnsMessage h (list) (list) (list) (list))))
+                                            (put! done true))
+                                          (put! last "malformed dns response")))))))))))
+                (unsafe (crips_async_udp_close fd))
+                (if (cancel-requested? cancel)
+                    (Err (problem "cancelled"))
+                    (if found
+                        (match result
+                          ((Ok om) (Ok om))
+                          ((Err e) (Err e)))
+                        (Err (problem last))))))))))
+
+  (cane tcp-read-exact ((fd Int) (need Int) (deadline Int)
+                        (cancel (view CancellationToken))) -> (Outcome (List Int) Problem)
+    (var out (list))
+    (var err "")
+    (var done false)
+    (while (and (not done) (empty? err))
+      (if (>= (len out) need)
+          (put! done true)
+          (if (cancel-requested? cancel)
+              (put! err "cancelled")
+              (if (>= (monotonic-ms) deadline)
+                  (put! err "timeout")
+                  (do
+                    (let want (- need (len out)))
+                    (let rj (unsafe (crips_async_tcp_recv fd want)))
+                    (match (wait-job-text rj deadline cancel)
+                      ((Err e) (put! err (get e message)))
+                      ((Ok chunk)
+                        (let bs (text-to-bytes chunk))
+                        (if (empty? bs)
+                            (put! err "tcp eof")
+                            (do
+                              (var j 0)
+                              (while (< j (len bs))
+                                (push! out (at bs j))
+                                (put! j (+ j 1))))))))))))
+    (if (empty? err)
+        (Ok out)
+        (Err (problem err))))
+
+  (cane exchange-tcp ((cfg (view DnsConfig)) (srv (view DnsServer))
+                       (qbytes (view (List Int))) (qname (view Text))
+                       (qtype Int) (qid Int) (deadline Int)
+                       (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)
+    (let attempt-end (attempt-deadline cfg deadline))
+    (let cj (unsafe (crips_async_tcp_connect (get srv host) (get srv port))))
+    (match (wait-job-fd cj attempt-end cancel)
+      ((Err e) (Err e))
+      ((Ok fd)
+        (do
+          (var out (list))
+          (append-u16 out (len qbytes))
+          (append-bytes out qbytes)
+          (let sj (unsafe (crips_async_tcp_send fd (text-from-bytes out))))
+          (match (wait-job-ok sj attempt-end cancel)
+            ((Err e)
+              (do
+                (unsafe (crips_tcp_close fd))
+                (Err e)))
+            ((Ok _)
+              (match (tcp-read-exact fd 2 attempt-end cancel)
+                ((Err e)
+                  (do
+                    (unsafe (crips_tcp_close fd))
+                    (Err e)))
+                ((Ok lb)
+                  (let msglen (+ (<< (at lb 0) 8) (at lb 1)))
+                  (match (tcp-read-exact fd msglen attempt-end cancel)
+                    ((Err e)
+                      (do
+                        (unsafe (crips_tcp_close fd))
+                        (Err e)))
+                    ((Ok body)
+                      (do
+                        (unsafe (crips_tcp_close fd))
+                        (if (< msglen 12)
+                            (Err (problem "truncated dns tcp message"))
+                            (match (parse-message body)
+                              ((Err _) (Err (problem "malformed dns response")))
+                              ((Ok msg)
+                                (if (validate-response msg qid qname qtype)
+                                    (if (get (get msg header) tc)
+                                        (Err (problem "truncated dns response"))
+                                        (Ok msg))
+                                    (Err (problem "mismatched dns response")))))))))))))))))
+
+  (cane query-servers ((cfg (view DnsConfig)) (servers (view (List DnsServer)))
+                       (qname (view Text)) (qtype Int) (deadline Int)
+                       (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)
+    (if (empty? servers)
+        (return (Err (problem "no nameservers")))
+        ())
+    (var result (Outcome DnsMessage Problem) (Err (problem "timeout")))
+    (var last "timeout")
+    (var done false)
+    (var attempt 0)
+    (let retries (get cfg retries))
+    (while (and (not done) (<= attempt retries))
+      (var si 0)
+      (while (and (not done) (< si (len servers)))
+        (if (>= (monotonic-ms) deadline)
+            (do
+              (put! last "timeout")
+              (put! result (Err (problem last)))
+              (put! done true))
+            ())
+        (if (and (not done) (cancel-requested? cancel))
+            (do
+              (put! last "cancelled")
+              (put! result (Err (problem last)))
+              (put! done true))
+            ())
+        (if (not done)
+            (do
+              (let srv (at servers si))
+              (let qid (make-query-id qname qtype attempt si))
+              (match (encode-query qid qname qtype)
+                ((Err e)
+                  (do
+                    (put! result (Err e))
+                    (put! done true)))
+                ((Ok qbytes)
+                  (do
+                    (let qtext (text-from-bytes qbytes))
+                    (match (exchange-udp cfg srv qtext qname qtype qid deadline cancel)
+                      ((Ok msg0)
+                        (if (get (get msg0 header) tc)
+                            (match (exchange-tcp cfg srv qbytes qname qtype qid deadline cancel)
+                              ((Ok msg1)
+                                (do
+                                  (let rc1 (get (get msg1 header) rcode))
+                                  (if (or (== rc1 RCODE-NOERROR) (== rc1 RCODE-NXDOMAIN))
+                                      (do (put! result (Ok msg1)) (put! done true))
+                                      (do
+                                        (put! last (rcode-name rc1))
+                                        (put! result (Err (problem last)))))))
+                              ((Err e)
+                                (do
+                                  (let m (get e message))
+                                  (put! last m)
+                                  (put! result (Err e))
+                                  (if (== m "cancelled") (put! done true) ()))))
+                            (do
+                              (let rc0 (get (get msg0 header) rcode))
+                              (if (or (== rc0 RCODE-NOERROR) (== rc0 RCODE-NXDOMAIN))
+                                  (do (put! result (Ok msg0)) (put! done true))
+                                  (do
+                                    (put! last (rcode-name rc0))
+                                    (put! result (Err (problem last))))))))
+                      ((Err e)
+                        (do
+                          (let m (get e message))
+                          (put! last m)
+                          (put! result (Err e))
+                          (if (== m "cancelled") (put! done true) ()))))))))
+              (put! si (+ si 1)))
+            ())
+        (if done () ())
+      (put! attempt (+ attempt 1)))
+    result)
+
+  (cane cache-save-records! ((cache (edit DnsCache))
+                             (recs (view (List DnsRecord))) (now Int)) -> ()
+    (var i 0)
+    (while (< i (len recs))
+      (let r (at recs i))
+      (cache-put-record! cache r now)
+      (put! i (+ i 1)))
+    ())
+
+  (cane soa-negative-ttl ((msg (view DnsMessage)) (qname (view Text))
+                          (zone (view Text))) -> Int
+    (var ttl 0)
+    (var found false)
+    (let auths (get msg authorities))
+    (var i 0)
+    (while (and (< i (len auths)) (not found))
+      (let r (at auths i))
+      (if (and (== (get r rtype) TYPE-SOA)
+               (== (get r rclass) CLASS-IN)
+               (name-in-zone (get r name) zone)
+               (name-in-zone qname (get r name)))
+          (do
+            (put! found true)
+            (let t1 (get r ttl))
+            (let t2 (get r minimum))
+            (put! ttl (if (< t1 t2) t1 t2)))
+          ())
+      (put! i (+ i 1)))
+    ttl)
+
+  (cane find-referral ((msg (view DnsMessage)) (qname (view Text))
+                        (zone (view Text))) -> (Maybe DnsReferral)
+    (let auths (get msg authorities))
+    (let z (normalize-name zone))
+    (var best-zone "")
+    (var i 0)
+    (while (< i (len auths))
+      (let r (at auths i))
+      (if (and (== (get r rtype) TYPE-NS) (== (get r rclass) CLASS-IN))
+          (do
+            (let owner (normalize-name (get r name)))
+            (if (and (name-in-zone owner z)
+                     (not (== owner z))
+                     (name-in-zone qname owner))
+                (if (or (empty? best-zone)
+                        (> (text-len owner) (text-len best-zone)))
+                    (put! best-zone owner)
+                    ())
+                ()))
+          ())
+      (put! i (+ i 1)))
+    (if (empty? best-zone)
+        (None)
+        (do
+          (var names (list))
+          (var j 0)
+          (while (< j (len auths))
+            (let r (at auths j))
+            (if (and (== (get r rtype) TYPE-NS)
+                     (== (get r rclass) CLASS-IN)
+                     (== (normalize-name (get r name)) best-zone))
+                (do
+                  (let target-name (normalize-name (get r target)))
+                  (if (and (not (empty? target-name))
+                           (not (== target-name "."))
+                           (not (text-in-list names target-name)))
+                      (push! names target-name)
+                      ()))
+                ())
+            (put! j (+ j 1)))
+          (if (empty? names)
+              (None)
+              (Some (DnsReferral best-zone names))))))
+
+  (cane glue-servers ((msg (view DnsMessage)) (zone (view Text))
+                       (ns-names (view (List Text)))
+                       (default-port Int)) -> (List DnsServer)
+    (var out (List DnsServer) (list))
+    (let adds (get msg additionals))
+    (var i 0)
+    (while (< i (len adds))
+      (let r (at adds i))
+      (if (and (== (get r rtype) TYPE-A)
+               (== (get r rclass) CLASS-IN)
+               (== (len (get r rdata)) 4))
+          (do
+            (let owner (normalize-name (get r name)))
+            (if (and (text-in-list ns-names owner) (name-in-zone owner zone))
+                (do
+                  (let host (format-ipv4 (get r rdata)))
+                  (var dup false)
+                  (var j 0)
+                  (while (< j (len out))
+                    (let s (at out j))
+                    (if (and (== (get s host) host) (== (get s port) default-port))
+                        (put! dup true)
+                        ())
+                    (put! j (+ j 1)))
+                  (if (not dup) (push! out (DnsServer host default-port)) ()))
+                ()))
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane filter-records ((records (view (List DnsRecord))) (owner (view Text))
+                        (rtype Int) (zone (view Text))) -> (List DnsRecord)
+    (var out (list))
+    (var i 0)
+    (while (< i (len records))
+      (let r (at records i))
+      (if (and (== (get r rtype) rtype)
+               (== (get r rclass) CLASS-IN)
+               (names-equal? (get r name) owner)
+               (name-in-zone (get r name) zone))
+          (push! out (copy-record-ttl r (get r ttl)))
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane add-visited ((visited (view (List Text))) (name (view Text))) -> (List Text)
+    (var out (copy-text-list visited))
+    (push! out (normalize-name name))
+    out)
+
+  (cane resolve-name ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                       (name (view Text)) (qtype Int) (deadline Int)
+                       (depth Int) (visited (view (List Text)))
+                       (cancel (view CancellationToken))) -> (Outcome (List DnsRecord) Problem)
+    (if (cancel-requested? cancel)
+        (return (Err (problem "cancelled")))
+        ())
+    (if (> depth (get cfg max-depth))
+        (return (Err (problem "max depth exceeded")))
+        ())
+    (let qname (normalize-name name))
+    (if (text-in-list visited qname)
+        (return (Err (problem "cname loop")))
+        ())
+    (if (> (len visited) (get cfg max-cname))
+        (return (Err (problem "cname loop")))
+        ())
+    (let now (monotonic-ms))
+    (if (>= now deadline)
+        (return (Err (problem "timeout")))
+        ())
+    (match (cache-lookup cache qname qtype now)
+      ((Some entry)
+        (if (get entry negative)
+            (if (== (get entry rcode) RCODE-NXDOMAIN)
+                (return (Err (problem "nxdomain")))
+                (return (Err (problem "nodata"))))
+            (return (Ok (get entry records)))))
+      ((None) ()))
+    (if (not (== qtype TYPE-CNAME))
+        (match (cache-lookup cache qname TYPE-CNAME now)
+          ((Some ce)
+            (if (not (get ce negative))
+                (do
+                  (let recs (get ce records))
+                  (if (> (len recs) 0)
+                      (do
+                        (let target (get (at recs 0) target))
+                        (if (or (empty? target) (== target "."))
+                            (return (Err (problem "malformed cached cname")))
+                            (return (resolve-name cfg cache target qtype
+                                                   deadline (+ depth 1)
+                                                   (add-visited visited qname) cancel))))
+                      ()))
+                ()))
+          ((None) ()))
+        ())
+    (let servers (root-servers cfg))
+    (iterate-name cfg cache qname qtype servers "." deadline depth
+                  (add-visited visited qname) cancel))
+
+  (cane iterate-name ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                      (qname (view Text)) (qtype Int)
+                      (servers (view (List DnsServer))) (zone (view Text))
+                      (deadline Int) (depth Int) (visited (view (List Text)))
+                      (cancel (view CancellationToken))) -> (Outcome (List DnsRecord) Problem)
+    (if (cancel-requested? cancel)
+        (return (Err (problem "cancelled")))
+        ())
+    (if (> depth (get cfg max-depth))
+        (return (Err (problem "max depth exceeded")))
+        ())
+    (if (>= (monotonic-ms) deadline)
+        (return (Err (problem "timeout")))
+        ())
+    (match (query-servers cfg servers qname qtype deadline cancel)
+      ((Err e) (return (Err e)))
+      ((Ok msg)
+        (do
+          (let hdr (get msg header))
+          (let rc (get hdr rcode))
+          (if (== rc RCODE-NXDOMAIN)
+              (do
+                (let now (monotonic-ms))
+                (let nttl (soa-negative-ttl msg qname zone))
+                (if (> nttl 0)
+                    (cache-put-negative! cache qname qtype rc nttl now)
+                    ())
+                (return (Err (problem "nxdomain"))))
+              ())
+          (if (not (== rc RCODE-NOERROR))
+              (return (Err (problem (rcode-name rc))))
+              ())
+          (var target (normalize-name qname))
+          (var chain-visited (copy-text-list visited))
+          (var found-records (list))
+          (var found false)
+          (var need-recursive false)
+          (var recursive-target "")
+          (var chain-err "")
+          (var cname-steps 0)
+          (var chain-done false)
+          (while (and (not chain-done) (empty? chain-err))
+            (let matches (filter-records (get msg answers) target qtype zone))
+            (if (> (len matches) 0)
+                (do
+                  (put! found-records matches)
+                  (put! found true)
+                  (put! chain-done true))
+                (do
+                  (let cnames (filter-records (get msg answers) target TYPE-CNAME zone))
+                  (if (> (len cnames) 0)
+                      (do
+                        (let cr (at cnames 0))
+                        (let nxt (normalize-name (get cr target)))
+                        (if (or (empty? nxt) (== nxt "."))
+                            (put! chain-err "malformed cname")
+                            (do
+                              (if (not (text-in-list chain-visited target))
+                                  (push! chain-visited target)
+                                  ())
+                              (if (text-in-list chain-visited nxt)
+                                  (put! chain-err "cname loop")
+                                  (do
+                                    (cache-put-record! cache cr (monotonic-ms))
+                                    (put! cname-steps (+ cname-steps 1))
+                                    (if (> cname-steps (get cfg max-cname))
+                                        (put! chain-err "cname loop")
+                                        (put! target nxt)))))))
+                      (do
+                        (put! chain-done true)
+                        (if (not (== target qname))
+                            (do
+                              (put! need-recursive true)
+                              (put! recursive-target target))
+                            ()))))))
+          (if (not (empty? chain-err))
+              (return (Err (problem chain-err)))
+              ())
+          (let now2 (monotonic-ms))
+          (if found
+              (do
+                (cache-save-records! cache found-records now2)
+                (return (Ok found-records)))
+              ())
+          (if need-recursive
+              (return (resolve-name cfg cache recursive-target qtype
+                                    deadline (+ depth 1) chain-visited cancel))
+              ())
+          (match (find-referral msg qname zone)
+            ((Some ref)
+              (do
+                (let rzone (get ref zone))
+                (let nsnames (get ref ns-names))
+                (var next-servers (glue-servers msg zone nsnames (get cfg default-port)))
+                (if (empty? next-servers)
+                    (do
+                      (var ni 0)
+                      (while (and (< ni (len nsnames)) (empty? next-servers))
+                        (let nsname (at nsnames ni))
+                        (match (resolve-name cfg cache nsname TYPE-A
+                                             deadline (+ depth 1) (list) cancel)
+                          ((Ok recs)
+                            (var ri 0)
+                            (while (< ri (len recs))
+                              (let rr (at recs ri))
+                              (if (and (== (get rr rtype) TYPE-A)
+                                       (== (len (get rr rdata)) 4))
+                                  (push! next-servers
+                                         (DnsServer (record-ipv4 rr)
+                                                    (get cfg default-port)))
+                                  ())
+                              (put! ri (+ ri 1))))
+                          ((Err _) ()))
+                        (put! ni (+ ni 1)))
+                      ())
+                    ())
+                (if (empty? next-servers)
+                    (return (Err (problem "no nameserver address")))
+                    (return (iterate-name cfg cache qname qtype next-servers
+                                          rzone deadline (+ depth 1) visited cancel)))))
+            ((None)
+              (do
+                (let nttl (soa-negative-ttl msg qname zone))
+                (if (> nttl 0)
+                    (cache-put-negative! cache qname qtype RCODE-NOERROR nttl now2)
+                    ())
+                (return (Err (problem "nodata"))))))))))
+
+  (cane resolve-type ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                       (host (view Text)) (qtype Int)) -> (Outcome (List DnsRecord) Problem)
+    (let cancel (cancel-new))
+    (let deadline (+ (monotonic-ms) (get cfg timeout-ms)))
+    (resolve-name cfg cache host qtype deadline 0 (list) cancel))
+
+  (cane resolve-records ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                          (host (view Text)) (qtype Int)) -> (Outcome (List DnsRecord) Problem)
+    (resolve-type cfg cache host qtype))
+
+  (cane resolve-cached ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                         (host (view Text)) (qtype Int)) -> (Outcome (List DnsRecord) Problem)
+    (resolve-type cfg cache host qtype))
+
+  (cane resolve-a ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                    (host (view Text))) -> (Outcome (List DnsRecord) Problem)
+    (resolve-type cfg cache host TYPE-A))
+
+  (cane resolve-aaaa ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                       (host (view Text))) -> (Outcome (List DnsRecord) Problem)
+    (resolve-type cfg cache host TYPE-AAAA))
+
+  (cane is-digit-byte ((b Int)) -> Bool
+    (and (>= b 48) (<= b 57)))
+
+  (cane ipv4-literal-valid ((s (view Text))) -> Bool
+    (let parts (text-split s "."))
+    (if (not (== (len parts) 4))
+        false
+        (do
+          (var ok true)
+          (var i 0)
+          (while (and (< i 4) ok)
+            (let p (at parts i))
+            (if (empty? p)
+                (put! ok false)
+                (do
+                  (let bs (text-to-bytes p))
+                  (if (> (len bs) 3)
+                      (put! ok false)
+                      (do
+                        (var val 0)
+                        (var j 0)
+                        (var dig-ok true)
+                        (while (< j (len bs))
+                          (let b (at bs j))
+                          (if (not (is-digit-byte b))
+                              (put! dig-ok false)
+                              (put! val (+ (* val 10) (- b 48))))
+                          (put! j (+ j 1)))
+                        (if (or (not dig-ok) (> val 255))
+                            (put! ok false)
+                            ())))))
+            (put! i (+ i 1)))
+          ok)))
+
+  (cane fast-address ((host (view Text))) -> (Maybe Text)
+    (let trimmed (text-trim host))
+    (if (names-equal? trimmed "localhost")
+        (Some "127.0.0.1")
+        (if (ipv4-literal-valid trimmed)
+            (Some trimmed)
+            (None))))
+
+  (cane resolve-address-with ((cfg (view DnsConfig)) (cache (edit DnsCache))
+                               (host (view Text))
+                               (cancel (view CancellationToken))) -> (Outcome Text Problem)
+    (let deadline (+ (monotonic-ms) (get cfg timeout-ms)))
+    (match (resolve-name cfg cache host TYPE-A deadline 0 (list) cancel)
+      ((Ok recs)
+        (if (> (len recs) 0)
+            (do
+              (let ip (record-ipv4 (at recs 0)))
+              (if (empty? ip)
+                  (Err (problem "no A record"))
+                  (Ok ip)))
+            (Err (problem "nodata"))))
+      ((Err e)
+        (if (== (get e message) "nodata")
+            (match (resolve-name cfg cache host TYPE-AAAA deadline 0 (list) cancel)
+              ((Ok recs)
+                (if (> (len recs) 0)
+                    (do
+                      (let ip6 (record-ipv6 (at recs 0)))
+                      (if (empty? ip6)
+                          (Err (problem "no AAAA record"))
+                          (Ok ip6)))
+                    (Err (problem "nodata"))))
+              ((Err e2) (Err e2)))
+            (Err e)))))
+
+  (cane resolve-default-cancel ((host (view Text)) (timeout-ms Int)
+                                 (cancel (view CancellationToken))) -> (Outcome Text Problem)
+    (match (fast-address host)
+      ((Some ip) (Ok ip))
+      ((None)
+        (if (cancel-requested? cancel)
+            (Err (problem "cancelled"))
+            (if (<= timeout-ms 0)
+                (Err (problem "timeout"))
+                (do
+                  (let cfg0 (config-default))
+                  (let cfg (config-with-timeout cfg0 timeout-ms))
+                  (var cache (DnsCache (list)))
+                  (resolve-address-with cfg cache host cancel)))))))
+
+  (cane resolve-default ((host (view Text))) -> (Outcome Text Problem)
+    (let cfg (config-default))
+    (resolve-default-cancel host (get cfg timeout-ms) (cancel-new)))
+
+  (cane resolve-default-timeout ((host (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
+    (resolve-default-cancel host timeout-ms (cancel-new)))
+
+  (cane resolve-address ((host (view Text))) -> (Outcome Text Problem)
+    (resolve-default host))
+
+  (cane resolve-address-timeout ((host (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
+    (resolve-default-timeout host timeout-ms))
+  )

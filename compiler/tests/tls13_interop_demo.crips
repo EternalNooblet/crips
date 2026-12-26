@@ -1,0 +1,180 @@
+(set Tls13InteropDemo
+  (export main)
+  (use Concurrency (TcpListener TcpStream tcp-listen tcp-local-port tcp-accept tcp-connect tcp-close!))
+  (use Tls (Tls13Connection tls13-client tls13-server tls13-write tls13-read tls13-close tls13-alpn))
+  (use X509 (x509-parse-ec-private-key x509-parse-rsa-private-key))
+  (use Time (sleep))
+
+  (cane load-bytes ((path (view Text))) -> (List Int)
+    (match (read-file path)
+      ((Ok t) (text-to-bytes t))
+      ((Err e) (list))))
+
+  (cane read-text ((path (view Text))) -> Text
+    (match (read-file path)
+      ((Ok t) t)
+      ((Err e) "")))
+
+  (cane stop-server ((pidfile (view Text))) -> ()
+    (let rc (system (format "if [ -f ~a ]; then kill $(cat ~a) 2>/dev/null; rm -f ~a; fi"
+                            pidfile pidfile pidfile)))
+    ())
+
+  (cane client-to-openssl ((port Int) (cert (view Text)) (key (view Text))
+                           (pidfile (view Text)) (log (view Text))) -> Bool
+    (let launch (system (format "timeout 4 openssl s_server -accept ~a -cert ~a -key ~a -tls1_3 -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 -alpn http/1.1 -www > ~a 2>&1 & echo $! > ~a"
+                                port cert key log pidfile)))
+    (sleep 220)
+    (let stream (tcp-connect "127.0.0.1" port))
+    (var ok false)
+    (match (tls13-client stream "localhost" (list "http/1.1"))
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (let alpn (tls13-alpn conn))
+          (let w (tls13-write conn "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"))
+          (let reply (match (tls13-read conn 4096)
+            ((Ok t) t)
+            ((Err e) "")))
+          (let closed (tls13-close conn))
+          (tcp-close! stream)
+          (if (and (== launch 0)
+                   (== alpn "http/1.1")
+                   (text-contains reply "HTTP/1.0 200 ok"))
+              (put! ok true)
+              ())))
+      ((Err e)
+        (do
+          (tcp-close! stream)
+          ())))
+    (stop-server pidfile)
+    ok)
+
+  (cane openssl-to-server ((kind Int) (cert-bytes (view (List Int)))
+                           (priv (view (List Int))) (cert-pem (view Text))
+                           (tag (view Text))) -> Bool
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let outfile (format ".work/tls/interop/sclient_out_~a" tag))
+    (let errfile (format ".work/tls/interop/sclient_err_~a" tag))
+    (let job (spawn (cane () -> Int
+      (system (format "printf 'ping' | timeout 4 openssl s_client -connect 127.0.0.1:~a -tls1_3 -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 -alpn http/1.1 -CAfile ~a -verify_return_error -verify_hostname localhost -quiet > ~a 2> ~a"
+                      port cert-pem outfile errfile)))))
+    (let stream (tcp-accept listener))
+    (var ok false)
+    (var server-alpn "")
+    (match (tls13-server stream cert-bytes kind priv (list "http/1.1"))
+      ((Ok sconn)
+        (do
+          (var conn sconn)
+          (put! server-alpn (tls13-alpn conn))
+          (let got (match (tls13-read conn 64)
+            ((Ok t) t)
+            ((Err e) "")))
+          (let w (tls13-write conn (text-concat "pong:" got)))
+          (let closed (tls13-close conn))
+          (tcp-close! stream)
+          (let rc (await job))
+          (let sout (read-text outfile))
+          (if (and (== rc 0)
+                   (== server-alpn "http/1.1")
+                   (== got "ping")
+                   (text-contains sout "pong:ping"))
+              (put! ok true)
+              ())))
+      ((Err e)
+        (do
+          (tcp-close! stream)
+          (let rc (await job))
+          ())))
+    ok)
+
+  (cane downgrade-client-check ((port Int) (cert (view Text)) (key (view Text))
+                                (pidfile (view Text)) (log (view Text))) -> Bool
+    (let launch (system (format "timeout 3 openssl s_server -accept ~a -cert ~a -key ~a -tls1_2 -cipher ECDHE-ECDSA-AES128-SHA256 > ~a 2>&1 & echo $! > ~a"
+                                port cert key log pidfile)))
+    (sleep 200)
+    (let stream (tcp-connect "127.0.0.1" port))
+    (var rejected false)
+    (match (tls13-client stream "localhost" (list "http/1.1"))
+      ((Ok cconn)
+        (do
+          (tcp-close! stream)))
+      ((Err e)
+        (do
+          (put! rejected true)
+          (tcp-close! stream))))
+    (stop-server pidfile)
+    (and (== launch 0) rejected))
+
+  (cane downgrade-server-check ((cert-bytes (view (List Int)))
+                                (priv (view (List Int)))) -> Bool
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let outfile ".work/tls/interop/downgrade_out")
+    (let errfile ".work/tls/interop/downgrade_err")
+    (let job (spawn (cane () -> Int
+      (system (format "printf 'ping' | timeout 2 openssl s_client -connect 127.0.0.1:~a -tls1_2 -cipher ECDHE-ECDSA-AES128-SHA256 -quiet > ~a 2> ~a"
+                      port outfile errfile)))))
+    (let stream (tcp-accept listener))
+    (var rejected false)
+    (match (tls13-server stream cert-bytes 2 priv (list))
+      ((Ok sconn)
+        (do
+          (tcp-close! stream)))
+      ((Err e)
+        (do
+          (put! rejected true)
+          (tcp-close! stream))))
+    (let rc (await job))
+    rejected)
+
+  (cane main () -> ()
+    (let setup (system "rm -rf .work/tls/interop && mkdir -p .work/tls/interop && openssl ecparam -name prime256v1 -genkey -noout -out .work/tls/interop/ec.key >/dev/null 2>&1 && openssl req -new -x509 -key .work/tls/interop/ec.key -out .work/tls/interop/ec.pem -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1 && openssl x509 -in .work/tls/interop/ec.pem -outform DER -out .work/tls/interop/ec.der >/dev/null 2>&1 && openssl ec -in .work/tls/interop/ec.key -outform DER -out .work/tls/interop/ec.key.der >/dev/null 2>&1 && openssl genrsa -out .work/tls/interop/rsa.key 2048 >/dev/null 2>&1 && openssl req -new -x509 -key .work/tls/interop/rsa.key -out .work/tls/interop/rsa.pem -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1 && openssl x509 -in .work/tls/interop/rsa.pem -outform DER -out .work/tls/interop/rsa.der >/dev/null 2>&1 && openssl rsa -in .work/tls/interop/rsa.key -traditional -outform DER -out .work/tls/interop/rsa.key.der >/dev/null 2>&1"))
+    (var c2s-ec false)
+    (var c2s-rsa false)
+    (var s2c-ec false)
+    (var s2c-rsa false)
+    (var downgrade-client false)
+    (var downgrade-server false)
+    (var cleanup false)
+    (if (== setup 0)
+        (do
+          (let ec-cert (load-bytes ".work/tls/interop/ec.der"))
+          (let ec-keyder (load-bytes ".work/tls/interop/ec.key.der"))
+          (let ec-priv (match (x509-parse-ec-private-key ec-keyder)
+            ((Ok k) k)
+            ((Err e) (list))))
+          (let rsa-cert (load-bytes ".work/tls/interop/rsa.der"))
+          (let rsa-keyder (load-bytes ".work/tls/interop/rsa.key.der"))
+          (let rsa-priv (match (x509-parse-rsa-private-key rsa-keyder)
+            ((Ok k) (get k d))
+            ((Err e) (list))))
+
+          (put! c2s-ec (client-to-openssl 18513
+                          ".work/tls/interop/ec.pem" ".work/tls/interop/ec.key"
+                          ".work/tls/interop/srv_ec.pid" ".work/tls/interop/srv_ec.log"))
+          (put! c2s-rsa (client-to-openssl 18523
+                           ".work/tls/interop/rsa.pem" ".work/tls/interop/rsa.key"
+                           ".work/tls/interop/srv_rsa.pid" ".work/tls/interop/srv_rsa.log"))
+
+          (put! s2c-ec (openssl-to-server 2 ec-cert ec-priv
+                          ".work/tls/interop/ec.pem" "ec"))
+          (put! s2c-rsa (openssl-to-server 1 rsa-cert rsa-priv
+                           ".work/tls/interop/rsa.pem" "rsa"))
+
+          (put! downgrade-client (downgrade-client-check 18533
+                                   ".work/tls/interop/ec.pem" ".work/tls/interop/ec.key"
+                                   ".work/tls/interop/srv_down.pid" ".work/tls/interop/srv_down.log"))
+          (put! downgrade-server (downgrade-server-check ec-cert ec-priv)))
+        ())
+    (let kill-rc (system "for p in .work/tls/interop/*.pid; do if [ -f \"$p\" ]; then kill $(cat \"$p\") 2>/dev/null; fi; done"))
+    (let rm-rc (system "rm -rf .work/tls/interop"))
+    (put! cleanup (== rm-rc 0))
+    (println (format "c2s_ec=~a" c2s-ec))
+    (println (format "c2s_rsa=~a" c2s-rsa))
+    (println (format "s2c_ec=~a" s2c-ec))
+    (println (format "s2c_rsa=~a" s2c-rsa))
+    (println (format "downgrade=~a,~a" downgrade-client downgrade-server))
+    (println (format "cleanup=~a" cleanup)))
+)

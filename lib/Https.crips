@@ -1,13 +1,2067 @@
 (set Https
   (export https-psk-request https-psk-get https-psk-post
           https12-request https12-request-on https12-get https12-post
-          https12-get-follow)
+          https12-get-follow
+          HpackContext HpackInt HpackString
+          hpack-context-new hpack-set-max-size!
+          hpack-context-size hpack-context-count hpack-dynamic-entry
+          hpack-encode-integer hpack-decode-integer
+          hpack-huffman-encode hpack-huffman-decode
+          hpack-encode-string hpack-encode-headers hpack-decode-headers
+          hpack-static-table
+          Http2FrameHeader Http2Frame Http2Io Http2Connection Http2Request
+          http2-frame-header-encode http2-frame-header-decode
+          http2-frame-encode http2-frame-decode
+          http2-client-new http2-server-new
+          http2-client-handshake http2-server-handshake
+          http2-pump-frame http2-send-frame
+          http2-pump-frame-io http2-send-frame-io
+          http2-client-handshake-io http2-server-handshake-io
+          http2-request-io http2-server-next-request-io http2-server-respond-io
+          http2-request-on http2-client-request
+          http2-server-next-request http2-server-respond
+          http2-pump-frame-13 http2-send-frame-13
+          http2-client-handshake-13 http2-server-handshake-13
+          http2-request-on-13 http2-client-request-13
+          http2-server-next-request-13 http2-server-respond-13
+          https2-request https2-get https2-post
+          https2-request-13 https2-get-13 https2-post-13)
 
   (use Concurrency (TcpStream tcp-connect))
-  (use Tls (TlsConnection Tls12Connection tls-psk-client tls-write tls-read tls-close
-            tls12-client tls12-write tls12-read tls12-close))
-  (use Http (Response parse-response header-value keep-alive? redirect? location
+  (use Tls (TlsConnection Tls12Connection Tls13Connection tls-psk-client tls-write tls-read tls-close
+            tls12-client tls12-write tls12-read tls12-close tls12-alpn
+            tls13-client tls13-write tls13-read tls13-close tls13-alpn))
+  (use Http (Header Response parse-response header-value keep-alive? redirect? location
              chunked? decode-chunked))
+
+  (blueprint HpackContext
+    (dynamic (List Header))
+    (size Int)
+    (max-size Int)
+    (limit-size Int)
+    (pending-min Int)
+    (pending-final Int))
+
+  (blueprint HpackInt
+    (value Int)
+    (next Int))
+
+  (blueprint HpackString
+    (value Text)
+    (next Int))
+
+  (cane h2-clone-text ((s (view Text))) -> Text
+    (text-slice s 0 (text-len s)))
+
+  (cane h2-append-bytes ((dst (edit (List Int))) (src (view (List Int)))) -> ()
+    (var i 0)
+    (while (< i (len src))
+      (push! dst (at src i))
+      (put! i (+ i 1)))
+    ())
+
+  (cane h2-copy-bytes ((src (view (List Int)))) -> (List Int)
+    (var out (List Int) (list))
+    (h2-append-bytes out src)
+    out)
+
+  (cane h2-slice-bytes ((src (view (List Int))) (start Int) (end Int)) -> (List Int)
+    (var out (List Int) (list))
+    (var i start)
+    (while (< i end)
+      (push! out (at src i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane h2-bytes-equal? ((a (view (List Int))) (b (view (List Int)))) -> Bool
+    (if (not (== (len a) (len b)))
+        false
+        (do
+          (var ok true)
+          (var i 0)
+          (while (and (< i (len a)) ok)
+            (if (not (== (at a i) (at b i))) (put! ok false) ())
+            (put! i (+ i 1)))
+          ok)))
+
+  (cane h2-read-u16 ((bs (view (List Int))) (off Int)) -> Int
+    (| (<< (at bs off) 8) (at bs (+ off 1))))
+
+  (cane h2-append-u16 ((dst (edit (List Int))) (v Int)) -> ()
+    (push! dst (& (>> v 8) 255))
+    (push! dst (& v 255))
+    ())
+
+  (cane h2-read-u24 ((bs (view (List Int))) (off Int)) -> Int
+    (| (<< (at bs off) 16)
+       (| (<< (at bs (+ off 1)) 8) (at bs (+ off 2)))))
+
+  (cane h2-append-u24 ((dst (edit (List Int))) (v Int)) -> ()
+    (push! dst (& (>> v 16) 255))
+    (push! dst (& (>> v 8) 255))
+    (push! dst (& v 255))
+    ())
+
+  (cane h2-read-u32 ((bs (view (List Int))) (off Int)) -> Int
+    (| (<< (at bs off) 24)
+       (| (<< (at bs (+ off 1)) 16)
+          (| (<< (at bs (+ off 2)) 8) (at bs (+ off 3))))))
+
+  (cane h2-append-u32 ((dst (edit (List Int))) (v Int)) -> ()
+    (push! dst (& (>> v 24) 255))
+    (push! dst (& (>> v 16) 255))
+    (push! dst (& (>> v 8) 255))
+    (push! dst (& v 255))
+    ())
+
+  (cane h2-ascii-lower ((c Int)) -> Int
+    (if (and (>= c 65) (<= c 90)) (+ c 32) c))
+
+  (cane h2-lower-text ((s (view Text))) -> Text
+    (let bs (text-to-bytes s))
+    (var out (List Int) (list))
+    (var i 0)
+    (while (< i (len bs))
+      (push! out (h2-ascii-lower (at bs i)))
+      (put! i (+ i 1)))
+    (text-from-bytes out))
+
+  (cane hpack-context-new () -> HpackContext
+    (HpackContext (list) 0 4096 4096 -1 -1))
+
+  (cane hpack-entry-size ((h (view Header))) -> Int
+    (+ (+ (text-len (get h name)) (text-len (get h value))) 32))
+
+  (cane hpack-clone-header ((h (view Header))) -> Header
+    (Header (h2-clone-text (get h name)) (h2-clone-text (get h value))))
+
+  (cane hpack-drop-oldest! ((ctx (edit HpackContext))) -> ()
+    (let n (len (get ctx dynamic)))
+    (if (<= n 0)
+        ()
+        (do
+          (var out (List Header) (list))
+          (var i 0)
+          (while (< i (- n 1))
+            (push! out (at (get ctx dynamic) i))
+            (put! i (+ i 1)))
+          (let old (at (get ctx dynamic) (- n 1)))
+          (let new-size (- (get ctx size) (hpack-entry-size old)))
+          (put! ctx dynamic out)
+          (put! ctx size new-size))))
+
+  (cane hpack-evict! ((ctx (edit HpackContext))) -> ()
+    (var done false)
+    (while (and (not done) (> (get ctx size) (get ctx max-size)))
+      (if (<= (len (get ctx dynamic)) 0)
+          (put! done true)
+          (hpack-drop-oldest! ctx)))
+    ())
+
+  (cane hpack-apply-size-update! ((ctx (edit HpackContext)) (new-size Int)) -> ()
+    (put! ctx max-size new-size)
+    (hpack-evict! ctx))
+
+  (cane hpack-set-max-size! ((ctx (edit HpackContext)) (new-size Int)) -> ()
+    (let old (get ctx max-size))
+    (put! ctx max-size new-size)
+    (if (> new-size (get ctx limit-size))
+        (put! ctx limit-size new-size)
+        ())
+    (let pmin (get ctx pending-min))
+    (if (< pmin 0)
+        (put! ctx pending-min new-size)
+        (if (< new-size pmin) (put! ctx pending-min new-size) ()))
+    (put! ctx pending-final new-size)
+    (hpack-evict! ctx))
+
+  (cane hpack-insert! ((ctx (edit HpackContext)) (name (view Text)) (value (view Text))) -> ()
+    (let entry-size (+ (+ (text-len name) (text-len value)) 32))
+    (if (> entry-size (get ctx max-size))
+        (do
+          (put! ctx dynamic (list))
+          (put! ctx size 0))
+        (do
+          (var dropping true)
+          (while (and dropping (> (len (get ctx dynamic)) 0))
+            (if (> (+ (get ctx size) entry-size) (get ctx max-size))
+                (hpack-drop-oldest! ctx)
+                (put! dropping false)))
+          (let dyn (get ctx dynamic))
+          (var out (List Header) (list))
+          (push! out (Header (h2-clone-text name) (h2-clone-text value)))
+          (var i 0)
+          (while (< i (len dyn))
+            (push! out (at dyn i))
+            (put! i (+ i 1)))
+          (put! ctx dynamic out)
+          (put! ctx size (+ (get ctx size) entry-size))))
+    ())
+
+  (cane hpack-context-size ((ctx (view HpackContext))) -> Int
+    (get ctx size))
+
+  (cane hpack-context-count ((ctx (view HpackContext))) -> Int
+    (len (get ctx dynamic)))
+
+  (cane hpack-dynamic-entry ((ctx (view HpackContext)) (index Int)) -> (Maybe Header)
+    (let dyn (get ctx dynamic))
+    (if (or (< index 0) (>= index (len dyn)))
+        (None)
+        (Some (hpack-clone-header (at dyn index)))))
+
+  (cane hpack-static-table () -> (List Header)
+    (list
+      (Header ":authority" "")
+      (Header ":method" "GET")
+      (Header ":method" "POST")
+      (Header ":path" "/")
+      (Header ":path" "/index.html")
+      (Header ":scheme" "http")
+      (Header ":scheme" "https")
+      (Header ":status" "200")
+      (Header ":status" "204")
+      (Header ":status" "206")
+      (Header ":status" "304")
+      (Header ":status" "400")
+      (Header ":status" "404")
+      (Header ":status" "500")
+      (Header "accept-charset" "")
+      (Header "accept-encoding" "gzip, deflate")
+      (Header "accept-language" "")
+      (Header "accept-ranges" "")
+      (Header "accept" "")
+      (Header "access-control-allow-origin" "")
+      (Header "age" "")
+      (Header "allow" "")
+      (Header "authorization" "")
+      (Header "cache-control" "")
+      (Header "content-disposition" "")
+      (Header "content-encoding" "")
+      (Header "content-language" "")
+      (Header "content-length" "")
+      (Header "content-location" "")
+      (Header "content-range" "")
+      (Header "content-type" "")
+      (Header "cookie" "")
+      (Header "date" "")
+      (Header "etag" "")
+      (Header "expect" "")
+      (Header "expires" "")
+      (Header "from" "")
+      (Header "host" "")
+      (Header "if-match" "")
+      (Header "if-modified-since" "")
+      (Header "if-none-match" "")
+      (Header "if-range" "")
+      (Header "if-unmodified-since" "")
+      (Header "last-modified" "")
+      (Header "link" "")
+      (Header "location" "")
+      (Header "max-forwards" "")
+      (Header "proxy-authenticate" "")
+      (Header "proxy-authorization" "")
+      (Header "range" "")
+      (Header "referer" "")
+      (Header "refresh" "")
+      (Header "retry-after" "")
+      (Header "server" "")
+      (Header "set-cookie" "")
+      (Header "strict-transport-security" "")
+      (Header "transfer-encoding" "")
+      (Header "user-agent" "")
+      (Header "vary" "")
+      (Header "via" "")
+      (Header "www-authenticate" "")))
+
+  (cane hpack-lookup ((ctx (view HpackContext)) (index Int)) -> (Outcome Header Problem)
+    (if (<= index 0)
+        (Err (problem "hpack invalid index"))
+        (if (<= index 61)
+            (do
+              (let st (hpack-static-table))
+              (Ok (hpack-clone-header (at st (- index 1)))))
+            (do
+              (let dyn (get ctx dynamic))
+              (let di (- index 62))
+              (if (or (< di 0) (>= di (len dyn)))
+                  (Err (problem "hpack index out of range"))
+                  (Ok (hpack-clone-header (at dyn di))))))))
+
+  (cane hpack-find-exact ((ctx (view HpackContext)) (name (view Text)) (value (view Text))) -> Int
+    (var found 0)
+    (let st (hpack-static-table))
+    (var i 0)
+    (while (and (< i (len st)) (== found 0))
+      (let h (at st i))
+      (if (and (== (get h name) name) (== (get h value) value))
+          (put! found (+ i 1))
+          ())
+      (put! i (+ i 1)))
+    (if (== found 0)
+        (do
+          (let dyn (get ctx dynamic))
+          (put! i 0)
+          (while (and (< i (len dyn)) (== found 0))
+            (let h (at dyn i))
+            (if (and (== (get h name) name) (== (get h value) value))
+                (put! found (+ 62 i))
+                ())
+            (put! i (+ i 1))))
+        ())
+    found)
+
+  (cane hpack-find-name ((ctx (view HpackContext)) (name (view Text))) -> Int
+    (var found 0)
+    (let st (hpack-static-table))
+    (var i 0)
+    (while (and (< i (len st)) (== found 0))
+      (if (== (get (at st i) name) name)
+          (put! found (+ i 1))
+          ())
+      (put! i (+ i 1)))
+    (if (== found 0)
+        (do
+          (let dyn (get ctx dynamic))
+          (put! i 0)
+          (while (and (< i (len dyn)) (== found 0))
+            (if (== (get (at dyn i) name) name)
+                (put! found (+ 62 i))
+                ())
+            (put! i (+ i 1))))
+        ())
+    found)
+
+  (cane hpack-encode-integer ((value Int) (prefix-bits Int) (prefix-byte Int)) -> (List Int)
+    (var out (List Int) (list))
+    (let mask (- (<< 1 prefix-bits) 1))
+    (let flags (& prefix-byte (^ 255 mask)))
+    (if (< value mask)
+        (push! out (| flags value))
+        (do
+          (push! out (| flags mask))
+          (var rem (- value mask))
+          (while (>= rem 128)
+            (push! out (| 128 (& rem 127)))
+            (put! rem (>> rem 7)))
+          (push! out rem)))
+    out)
+
+  (cane hpack-decode-integer ((bytes (view (List Int))) (offset Int) (prefix-bits Int)) -> (Outcome HpackInt Problem)
+    (if (or (< offset 0) (>= offset (len bytes)))
+        (Err (problem "hpack integer truncated"))
+        (do
+          (let mask (- (<< 1 prefix-bits) 1))
+          (var value (& (at bytes offset) mask))
+          (var pos (+ offset 1))
+          (if (< value mask)
+              (Ok (HpackInt value pos))
+              (do
+                (var done false)
+                (var err "")
+                (var shift 0)
+                (while (and (not done) (empty? err))
+                  (if (>= pos (len bytes))
+                      (put! err "hpack integer truncated")
+                      (if (>= shift 63)
+                          (put! err "hpack integer overflow")
+                          (do
+                            (let b (at bytes pos))
+                            (put! pos (+ pos 1))
+                            (put! value (+ value (<< (& b 127) shift)))
+                            (put! shift (+ shift 7))
+                            (if (== (& b 128) 0) (put! done true) ())))))
+                (if (empty? err)
+                    (Ok (HpackInt value pos))
+                    (Err (problem err))))))))
+
+  (cane hpack-huffman-codes () -> (List Int)
+    (list
+      0x1ff8 0x7fffd8 0xfffffe2 0xfffffe3 0xfffffe4 0xfffffe5 0xfffffe6 0xfffffe7
+      0xfffffe8 0xffffea 0x3ffffffc 0xfffffe9 0xfffffea 0x3ffffffd 0xfffffeb 0xfffffec
+      0xfffffed 0xfffffee 0xfffffef 0xffffff0 0xffffff1 0xffffff2 0x3ffffffe 0xffffff3
+      0xffffff4 0xffffff5 0xffffff6 0xffffff7 0xffffff8 0xffffff9 0xffffffa 0xffffffb
+      0x14 0x3f8 0x3f9 0xffa 0x1ff9 0x15 0xf8 0x7fa
+      0x3fa 0x3fb 0xf9 0x7fb 0xfa 0x16 0x17 0x18
+      0x0 0x1 0x2 0x19 0x1a 0x1b 0x1c 0x1d
+      0x1e 0x1f 0x5c 0xfb 0x7ffc 0x20 0xffb 0x3fc
+      0x1ffa 0x21 0x5d 0x5e 0x5f 0x60 0x61 0x62
+      0x63 0x64 0x65 0x66 0x67 0x68 0x69 0x6a
+      0x6b 0x6c 0x6d 0x6e 0x6f 0x70 0x71 0x72
+      0xfc 0x73 0xfd 0x1ffb 0x7fff0 0x1ffc 0x3ffc 0x22
+      0x7ffd 0x3 0x23 0x4 0x24 0x5 0x25 0x26
+      0x27 0x6 0x74 0x75 0x28 0x29 0x2a 0x7
+      0x2b 0x76 0x2c 0x8 0x9 0x2d 0x77 0x78
+      0x79 0x7a 0x7b 0x7ffe 0x7fc 0x3ffd 0x1ffd 0xffffffc
+      0xfffe6 0x3fffd2 0xfffe7 0xfffe8 0x3fffd3 0x3fffd4 0x3fffd5 0x7fffd9
+      0x3fffd6 0x7fffda 0x7fffdb 0x7fffdc 0x7fffdd 0x7fffde 0xffffeb 0x7fffdf
+      0xffffec 0xffffed 0x3fffd7 0x7fffe0 0xffffee 0x7fffe1 0x7fffe2 0x7fffe3
+      0x7fffe4 0x1fffdc 0x3fffd8 0x7fffe5 0x3fffd9 0x7fffe6 0x7fffe7 0xffffef
+      0x3fffda 0x1fffdd 0xfffe9 0x3fffdb 0x3fffdc 0x7fffe8 0x7fffe9 0x1fffde
+      0x7fffea 0x3fffdd 0x3fffde 0xfffff0 0x1fffdf 0x3fffdf 0x7fffeb 0x7fffec
+      0x1fffe0 0x1fffe1 0x3fffe0 0x1fffe2 0x7fffed 0x3fffe1 0x7fffee 0x7fffef
+      0xfffea 0x3fffe2 0x3fffe3 0x3fffe4 0x7ffff0 0x3fffe5 0x3fffe6 0x7ffff1
+      0x3ffffe0 0x3ffffe1 0xfffeb 0x7fff1 0x3fffe7 0x7ffff2 0x3fffe8 0x1ffffec
+      0x3ffffe2 0x3ffffe3 0x3ffffe4 0x7ffffde 0x7ffffdf 0x3ffffe5 0xfffff1 0x1ffffed
+      0x7fff2 0x1fffe3 0x3ffffe6 0x7ffffe0 0x7ffffe1 0x3ffffe7 0x7ffffe2 0xfffff2
+      0x1fffe4 0x1fffe5 0x3ffffe8 0x3ffffe9 0xffffffd 0x7ffffe3 0x7ffffe4 0x7ffffe5
+      0xfffec 0xfffff3 0xfffed 0x1fffe6 0x3fffe9 0x1fffe7 0x1fffe8 0x7ffff3
+      0x3fffea 0x3fffeb 0x1ffffee 0x1ffffef 0xfffff4 0xfffff5 0x3ffffea 0x7ffff4
+      0x3ffffeb 0x7ffffe6 0x3ffffec 0x3ffffed 0x7ffffe7 0x7ffffe8 0x7ffffe9 0x7ffffea
+      0x7ffffeb 0xffffffe 0x7ffffec 0x7ffffed 0x7ffffee 0x7ffffef 0x7fffff0 0x3ffffee
+      0x3fffffff))
+
+  (cane hpack-huffman-lengths () -> (List Int)
+    (list
+      13 23 28 28 28 28 28 28 28 24 30 28 28 30 28 28
+      28 28 28 28 28 28 30 28 28 28 28 28 28 28 28 28
+      6 10 10 12 13 6 8 11 10 10 8 11 8 6 6 6
+      5 5 5 6 6 6 6 6 6 6 7 8 15 6 12 10
+      13 6 7 7 7 7 7 7 7 7 7 7 7 7 7 7
+      7 7 7 7 7 7 7 7 8 7 8 13 19 13 14 6
+      15 5 6 5 6 5 6 6 6 5 7 7 6 6 6 5
+      6 7 6 5 5 6 7 7 7 7 7 15 11 14 13 28
+      20 22 20 20 22 22 22 23 22 23 23 23 23 23 24 23
+      24 24 22 23 24 23 23 23 23 21 22 23 22 23 23 24
+      22 21 20 22 22 23 23 21 23 22 22 24 21 22 23 23
+      21 21 22 21 23 22 23 23 20 22 22 22 23 22 22 23
+      26 26 20 19 22 23 22 25 26 26 26 27 27 26 24 25
+      19 21 26 27 27 26 27 24 21 21 26 26 28 27 27 27
+      20 24 20 21 22 21 21 23 22 22 25 25 24 24 26 23
+      26 27 26 26 27 27 27 27 27 28 27 27 27 27 27 26
+      30))
+
+  (cane hpack-huffman-encode ((data (view (List Int)))) -> (List Int)
+    (let codes (hpack-huffman-codes))
+    (let lens (hpack-huffman-lengths))
+    (var out (List Int) (list))
+    (var bitbuf 0)
+    (var bitcnt 0)
+    (var i 0)
+    (while (< i (len data))
+      (let sym (at data i))
+      (if (or (< sym 0) (> sym 255))
+          (put! i (len data))
+          (do
+            (let code (at codes sym))
+            (let n (at lens sym))
+            (var k (- n 1))
+            (while (>= k 0)
+              (let bit (& (>> code k) 1))
+              (put! bitbuf (| (<< bitbuf 1) bit))
+              (put! bitcnt (+ bitcnt 1))
+              (if (== bitcnt 8)
+                  (do
+                    (push! out (& bitbuf 255))
+                    (put! bitbuf 0)
+                    (put! bitcnt 0))
+                  ())
+              (put! k (- k 1)))))
+      (put! i (+ i 1)))
+    (if (> bitcnt 0)
+        (do
+          (let pad (- 8 bitcnt))
+          (put! bitbuf (| (<< bitbuf pad) (- (<< 1 pad) 1)))
+          (push! out (& bitbuf 255)))
+        ())
+    out)
+
+  (cane hpack-huffman-decode ((data (view (List Int)))) -> (Outcome Text Problem)
+    (let codes (hpack-huffman-codes))
+    (let lens (hpack-huffman-lengths))
+    (var left (List Int) (list))
+    (var right (List Int) (list))
+    (var syms (List Int) (list))
+    (push! left -1)
+    (push! right -1)
+    (push! syms -1)
+    (var s 0)
+    (while (< s (len codes))
+      (let code (at codes s))
+      (let n (at lens s))
+      (var node 0)
+      (var k (- n 1))
+      (var ok true)
+      (while (and (>= k 0) ok)
+        (let bit (& (>> code k) 1))
+        (if (== bit 0)
+            (do
+              (let nxt (at left node))
+              (if (< nxt 0)
+                  (do
+                    (let newnode (len syms))
+                    (set-at! left node newnode)
+                    (push! left -1)
+                    (push! right -1)
+                    (push! syms -1)
+                    (put! node newnode))
+                  (put! node nxt)))
+            (do
+              (let nxt (at right node))
+              (if (< nxt 0)
+                  (do
+                    (let newnode (len syms))
+                    (set-at! right node newnode)
+                    (push! left -1)
+                    (push! right -1)
+                    (push! syms -1)
+                    (put! node newnode))
+                  (put! node nxt))))
+        (put! k (- k 1)))
+      (if ok (set-at! syms node s) ())
+      (put! s (+ s 1)))
+    (var out (List Int) (list))
+    (var node 0)
+    (var pending 0)
+    (var all-ones true)
+    (var err "")
+    (var i 0)
+    (while (and (< i (len data)) (empty? err))
+      (let byte (at data i))
+      (var b 7)
+      (while (and (>= b 0) (empty? err))
+        (let bit (& (>> byte b) 1))
+        (put! pending (+ pending 1))
+        (if (not (== bit 1)) (put! all-ones false) ())
+        (let nxt (if (== bit 0) (at left node) (at right node)))
+        (if (< nxt 0)
+            (put! err "hpack huffman invalid code")
+            (do
+              (put! node nxt)
+              (let sym (at syms node))
+              (if (>= sym 0)
+                  (if (== sym 256)
+                      (put! err "hpack huffman eos symbol")
+                      (do
+                        (push! out sym)
+                        (put! node 0)
+                        (put! pending 0)
+                        (put! all-ones true)))
+                  ())))
+        (put! b (- b 1)))
+      (put! i (+ i 1)))
+    (if (and (empty? err) (not (== node 0)))
+        (if (or (> pending 7) (not all-ones))
+            (put! err "hpack huffman invalid padding")
+            ())
+        ())
+    (if (empty? err)
+        (Ok (text-from-bytes out))
+        (Err (problem err))))
+
+  (cane hpack-encode-string ((s (view Text)) (use-huffman Bool)) -> (List Int)
+    (let raw (text-to-bytes s))
+    (if use-huffman
+        (do
+          (let hb (hpack-huffman-encode raw))
+          (var out (List Int) (hpack-encode-integer (len hb) 7 128))
+          (h2-append-bytes out hb)
+          out)
+        (do
+          (var out (List Int) (hpack-encode-integer (len raw) 7 0))
+          (h2-append-bytes out raw)
+          out)))
+
+  (cane hpack-encode-string-best ((s (view Text))) -> (List Int)
+    (let raw (text-to-bytes s))
+    (let hb (hpack-huffman-encode raw))
+    (let raw-enc (hpack-encode-string s false))
+    (let huff-enc (hpack-encode-string s true))
+    (if (< (len huff-enc) (len raw-enc)) huff-enc raw-enc))
+
+  (cane hpack-encode-headers ((ctx (edit HpackContext)) (headers (view (List Header)))) -> (List Int)
+    (var out (List Int) (list))
+    (if (>= (get ctx pending-min) 0)
+        (do
+          (let pmin (get ctx pending-min))
+          (let pfin (get ctx pending-final))
+          (h2-append-bytes out (hpack-encode-integer pmin 5 32))
+          (if (not (== pmin pfin))
+              (h2-append-bytes out (hpack-encode-integer pfin 5 32))
+              ())
+          (put! ctx pending-min -1)
+          (put! ctx pending-final -1))
+        ())
+    (var i 0)
+    (while (< i (len headers))
+      (let h (at headers i))
+      (let name (get h name))
+      (let value (get h value))
+      (let exact (hpack-find-exact ctx name value))
+      (if (> exact 0)
+          (h2-append-bytes out (hpack-encode-integer exact 7 128))
+          (do
+            (let name-idx (hpack-find-name ctx name))
+            (h2-append-bytes out (hpack-encode-integer name-idx 6 64))
+            (if (== name-idx 0)
+                (h2-append-bytes out (hpack-encode-string-best name))
+                ())
+            (h2-append-bytes out (hpack-encode-string-best value))
+            (hpack-insert! ctx name value)))
+      (put! i (+ i 1)))
+    out)
+
+  (cane hpack-decode-string ((block (view (List Int))) (pos Int)) -> (Outcome HpackString Problem)
+    (if (or (< pos 0) (>= pos (len block)))
+        (Err (problem "hpack string truncated"))
+        (do
+          (let huff (== (& (at block pos) 128) 128))
+          (match (hpack-decode-integer block pos 7)
+            ((Ok ir)
+              (let length (get ir value))
+              (let start (get ir next))
+              (if (> (+ start length) (len block))
+                  (Err (problem "hpack string truncated"))
+                  (do
+                    (let raw (h2-slice-bytes block start (+ start length)))
+                    (if huff
+                        (match (hpack-huffman-decode raw)
+                          ((Ok t) (Ok (HpackString t (+ start length))))
+                          ((Err e) (Err e)))
+                        (Ok (HpackString (text-from-bytes raw) (+ start length)))))))
+            ((Err e) (Err e))))))
+
+  (cane hpack-decode-headers ((ctx (edit HpackContext)) (block (view (List Int)))) -> (Outcome (List Header) Problem)
+    (var headers (List Header) (list))
+    (var pos 0)
+    (var seen false)
+    (var err "")
+    (while (and (< pos (len block)) (empty? err))
+      (let b (at block pos))
+      (if (== (& b 128) 128)
+          (match (hpack-decode-integer block pos 7)
+            ((Ok ir)
+              (let idx (get ir value))
+              (if (== idx 0)
+                  (put! err "hpack index zero")
+                  (match (hpack-lookup ctx idx)
+                    ((Ok h)
+                      (push! headers (hpack-clone-header h))
+                      (put! pos (get ir next))
+                      (put! seen true))
+                    ((Err e) (put! err (get e message))))))
+            ((Err e) (put! err (get e message))))
+          (if (== (& b 64) 64)
+              (match (hpack-decode-integer block pos 6)
+                ((Ok ir)
+                  (let name-idx (get ir value))
+                  (var cur (get ir next))
+                  (var name "")
+                  (var ok true)
+                  (if (== name-idx 0)
+                      (match (hpack-decode-string block cur)
+                        ((Ok sr)
+                          (put! name (get sr value))
+                          (put! cur (get sr next)))
+                        ((Err e) (put! err (get e message)) (put! ok false)))
+                      (match (hpack-lookup ctx name-idx)
+                        ((Ok h) (put! name (h2-clone-text (get h name))))
+                        ((Err e) (put! err (get e message)) (put! ok false))))
+                  (if ok
+                      (match (hpack-decode-string block cur)
+                        ((Ok vr)
+                          (let value (get vr value))
+                          (let next (get vr next))
+                          (hpack-insert! ctx name value)
+                          (push! headers (Header (h2-clone-text name) (h2-clone-text value)))
+                          (put! pos next)
+                          (put! seen true))
+                        ((Err e) (put! err (get e message))))
+                      ()))
+                ((Err e) (put! err (get e message))))
+              (if (== (& b 224) 32)
+                  (if seen
+                      (put! err "hpack dynamic table size update after header")
+                      (match (hpack-decode-integer block pos 5)
+                        ((Ok ir)
+                          (let new-size (get ir value))
+                          (if (> new-size (get ctx limit-size))
+                              (put! err "hpack dynamic table size update too large")
+                              (do
+                                (hpack-apply-size-update! ctx new-size)
+                                (put! pos (get ir next)))))
+                        ((Err e) (put! err (get e message)))))
+                  (match (hpack-decode-integer block pos 4)
+                    ((Ok ir)
+                      (let name-idx (get ir value))
+                      (var cur (get ir next))
+                      (var name "")
+                      (var ok true)
+                      (if (== name-idx 0)
+                          (match (hpack-decode-string block cur)
+                            ((Ok sr)
+                              (put! name (get sr value))
+                              (put! cur (get sr next)))
+                            ((Err e) (put! err (get e message)) (put! ok false)))
+                          (match (hpack-lookup ctx name-idx)
+                            ((Ok h) (put! name (h2-clone-text (get h name))))
+                            ((Err e) (put! err (get e message)) (put! ok false))))
+                      (if ok
+                          (match (hpack-decode-string block cur)
+                            ((Ok vr)
+                              (let value (get vr value))
+                              (let next (get vr next))
+                              (push! headers (Header (h2-clone-text name) (h2-clone-text value)))
+                              (put! pos next)
+                              (put! seen true))
+                            ((Err e) (put! err (get e message))))
+                          ()))
+                    ((Err e) (put! err (get e message))))))))
+    (if (empty? err)
+        (Ok headers)
+        (Err (problem err))))
+
+  (blueprint Http2FrameHeader
+    (length Int)
+    (frame-type Int)
+    (flags Int)
+    (stream-id Int))
+
+  (blueprint Http2Frame
+    (frame-type Int)
+    (flags Int)
+    (stream-id Int)
+    (payload (List Int)))
+
+  (blueprint Http2Io
+    (read-text (Cane (Int) -> (Outcome Text Problem)))
+    (write-text (Cane (Text) -> (Outcome () Problem))))
+
+  (blueprint Http2Connection
+    (is-client Bool)
+    (encoder HpackContext)
+    (decoder HpackContext)
+    (next-stream-id Int)
+    (last-peer-stream-id Int)
+    (local-max-frame-size Int)
+    (peer-max-frame-size Int)
+    (local-initial-window Int)
+    (peer-initial-window Int)
+    (send-window Int)
+    (recv-window Int)
+    (peer-max-concurrent Int)
+    (peer-enable-push Bool)
+    (local-enable-push Bool)
+    (stream-ids (List Int))
+    (stream-states (List Int))
+    (stream-send-windows (List Int))
+    (stream-recv-windows (List Int))
+    (stream-headers (List (List Header)))
+    (stream-bodies (List (List Int)))
+    (stream-statuses (List Int))
+    (ready-requests (List Int))
+    (ready-responses (List Int))
+    (recv-buffer (List Int))
+    (pending-active Bool)
+    (pending-stream-id Int)
+    (pending-block (List Int))
+    (pending-end-stream Bool)
+    (expected-peer-settings Bool)
+    (goaway-received Bool)
+    (goaway-last-stream-id Int)
+    (goaway-error-code Int)
+    (closed Bool)
+    (preface-received Bool)
+    (preface-sent Bool))
+
+  (blueprint Http2Request
+    (stream-id Int)
+    (method Text)
+    (path Text)
+    (scheme Text)
+    (authority Text)
+    (headers (List Header))
+    (body Text))
+
+  (cane http2-frame-header-encode ((length Int) (frame-type Int) (flags Int) (stream-id Int)) -> (List Int)
+    (var out (List Int) (list))
+    (h2-append-u24 out length)
+    (push! out (& frame-type 255))
+    (push! out (& flags 255))
+    (h2-append-u32 out (& stream-id 2147483647))
+    out)
+
+  (cane http2-frame-header-decode ((bytes (view (List Int))) (offset Int)) -> (Outcome Http2FrameHeader Problem)
+    (if (or (< offset 0) (> (+ offset 9) (len bytes)))
+        (Err (problem "http2 truncated frame header"))
+        (Ok (Http2FrameHeader
+              (h2-read-u24 bytes offset)
+              (& (at bytes (+ offset 3)) 255)
+              (& (at bytes (+ offset 4)) 255)
+              (& (h2-read-u32 bytes (+ offset 5)) 2147483647)))))
+
+  (cane http2-frame-encode ((frame (view Http2Frame))) -> (List Int)
+    (let payload (get frame payload))
+    (var out (List Int)
+      (http2-frame-header-encode (len payload) (get frame frame-type)
+                                 (get frame flags) (get frame stream-id)))
+    (h2-append-bytes out payload)
+    out)
+
+  (cane http2-frame-decode ((bytes (view (List Int))) (offset Int)) -> (Outcome Http2Frame Problem)
+    (match (http2-frame-header-decode bytes offset)
+      ((Ok hdr)
+        (let length (get hdr length))
+        (let start (+ offset 9))
+        (if (> (+ start length) (len bytes))
+            (Err (problem "http2 truncated frame payload"))
+            (Ok (Http2Frame (get hdr frame-type) (get hdr flags)
+                            (get hdr stream-id)
+                            (h2-slice-bytes bytes start (+ start length))))))
+      ((Err e) (Err e))))
+
+  (cane h2-io-read ((io (view Http2Io)) (n Int)) -> (Outcome Text Problem)
+    (let f (get io read-text))
+    (f n))
+
+  (cane h2-io-write ((io (view Http2Io)) (s (view Text))) -> (Outcome () Problem)
+    (let f (get io write-text))
+    (f s))
+
+  (cane http2-send-frame-io ((io (view Http2Io)) (frame (view Http2Frame))) -> (Outcome () Problem)
+    (let bytes (http2-frame-encode frame))
+    (h2-io-write io (text-from-bytes bytes)))
+
+  (cane h2-send-settings-io ((io (view Http2Io)) (settings (view (List Int)))) -> (Outcome () Problem)
+    (var payload (List Int) (list))
+    (var i 0)
+    (while (< i (len settings))
+      (if (< (+ i 1) (len settings))
+          (do
+            (h2-append-u16 payload (at settings i))
+            (h2-append-u32 payload (at settings (+ i 1))))
+          ())
+      (put! i (+ i 2)))
+    (http2-send-frame-io io (Http2Frame 4 0 0 payload)))
+
+  (cane h2-send-settings-ack-io ((io (view Http2Io))) -> (Outcome () Problem)
+    (http2-send-frame-io io (Http2Frame 4 1 0 (list))))
+
+  (cane h2-send-goaway-io ((io (view Http2Io)) (last-stream-id Int) (error-code Int)) -> (Outcome () Problem)
+    (var payload (List Int) (list))
+    (h2-append-u32 payload (& last-stream-id 2147483647))
+    (h2-append-u32 payload (& error-code 4294967295))
+    (http2-send-frame-io io (Http2Frame 7 0 0 payload)))
+
+  (cane h2-send-rst-io ((io (view Http2Io)) (stream-id Int) (error-code Int)) -> (Outcome () Problem)
+    (var payload (List Int) (list))
+    (h2-append-u32 payload (& error-code 4294967295))
+    (http2-send-frame-io io (Http2Frame 3 0 stream-id payload)))
+
+  (cane h2-send-window-update-io ((io (view Http2Io)) (stream-id Int) (increment Int)) -> (Outcome () Problem)
+    (var payload (List Int) (list))
+    (h2-append-u32 payload (& increment 2147483647))
+    (http2-send-frame-io io (Http2Frame 8 0 stream-id payload)))
+
+  (cane h2-send-ping-ack-io ((io (view Http2Io)) (payload (view (List Int)))) -> (Outcome () Problem)
+    (http2-send-frame-io io (Http2Frame 6 1 0 (h2-copy-bytes payload))))
+
+  (cane h2-tls-read-more-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Bool Problem)
+    (match (h2-io-read io 16384)
+      ((Ok chunk)
+        (if (empty? chunk)
+            (Ok false)
+            (do
+              (let old (get h2 recv-buffer))
+              (var nb (List Int) (list))
+              (h2-append-bytes nb old)
+              (h2-append-bytes nb (text-to-bytes chunk))
+              (put! h2 recv-buffer nb)
+              (Ok true))))
+      ((Err e) (Err e))))
+
+  (cane h2-ensure-bytes-io ((io (view Http2Io)) (h2 (edit Http2Connection)) (need Int)) -> (Outcome () Problem)
+    (var ok true)
+    (var done false)
+    (var err "")
+    (while (and ok (not done))
+      (if (>= (len (get h2 recv-buffer)) need)
+          (put! done true)
+          (match (h2-tls-read-more-io io h2)
+            ((Ok more)
+              (if more
+                  ()
+                  (do (put! ok false) (put! err "http2 unexpected eof"))))
+            ((Err e)
+              (put! ok false)
+              (put! err (get e message))))))
+    (if ok
+        (Ok ())
+        (if (empty? err)
+            (Err (problem "http2 read failed"))
+            (Err (problem err)))))
+
+  (cane h2-read-frame-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Http2Frame Problem)
+    (var result (Outcome Http2Frame Problem) (Err (problem "http2 read failed")))
+    (var done false)
+    (while (not done)
+      (match (h2-ensure-bytes-io io h2 9)
+        ((Ok _)
+          (let buf (get h2 recv-buffer))
+          (let length (h2-read-u24 buf 0))
+          (let ftype (& (at buf 3) 255))
+          (let flags (& (at buf 4) 255))
+          (let sid (& (h2-read-u32 buf 5) 2147483647))
+          (if (> length (get h2 local-max-frame-size))
+              (do
+                (let sent (h2-send-goaway-io io 0 6))
+                (put! h2 closed true)
+                (put! result (Err (problem "http2 frame size error")))
+                (put! done true))
+              (match (h2-ensure-bytes-io io h2 (+ 9 length))
+                ((Ok _)
+                  (let cur (get h2 recv-buffer))
+                  (let payload (h2-slice-bytes cur 9 (+ 9 length)))
+                  (put! h2 recv-buffer (h2-slice-bytes cur (+ 9 length) (len cur)))
+                  (put! result (Ok (Http2Frame ftype flags sid payload)))
+                  (put! done true))
+                ((Err e)
+                  (put! result (Err e))
+                  (put! done true)))))
+        ((Err e)
+          (put! result (Err e))
+          (put! done true))))
+    result)
+
+  (cane h2-stream-index ((h2 (view Http2Connection)) (id Int)) -> Int
+    (let ids (get h2 stream-ids))
+    (var idx -1)
+    (var i 0)
+    (while (and (< i (len ids)) (< idx 0))
+      (if (== (at ids i) id)
+          (put! idx i)
+          ())
+      (put! i (+ i 1)))
+    idx)
+
+  (cane h2-stream-add ((h2 (edit Http2Connection)) (id Int) (sendwin Int) (recvwin Int)) -> ()
+    (let ids (get h2 stream-ids))
+    (push! ids id)
+    (let states (get h2 stream-states))
+    (push! states 1)
+    (let sws (get h2 stream-send-windows))
+    (push! sws sendwin)
+    (let rws (get h2 stream-recv-windows))
+    (push! rws recvwin)
+    (let hs (get h2 stream-headers))
+    (push! hs (list))
+    (let bs (get h2 stream-bodies))
+    (push! bs (list))
+    (let sts (get h2 stream-statuses))
+    (push! sts 0)
+    ())
+
+  (cane h2-stream-set-state ((h2 (edit Http2Connection)) (idx Int) (state Int)) -> ()
+    (let states (get h2 stream-states))
+    (set-at! states idx state)
+    ())
+
+  (cane h2-stream-set-status ((h2 (edit Http2Connection)) (idx Int) (status Int)) -> ()
+    (let sts (get h2 stream-statuses))
+    (set-at! sts idx status)
+    ())
+
+  (cane h2-stream-append-headers ((h2 (edit Http2Connection)) (idx Int) (more (view (List Header)))) -> ()
+    (let hs (get h2 stream-headers))
+    (let old (at hs idx))
+    (var out (List Header) (list))
+    (var i 0)
+    (while (< i (len old))
+      (push! out (at old i))
+      (put! i (+ i 1)))
+    (put! i 0)
+    (while (< i (len more))
+      (push! out (at more i))
+      (put! i (+ i 1)))
+    (set-at! hs idx out)
+    ())
+
+  (cane h2-stream-append-body ((h2 (edit Http2Connection)) (idx Int) (more (view (List Int)))) -> ()
+    (let bs (get h2 stream-bodies))
+    (let old (at bs idx))
+    (var out (List Int) (list))
+    (h2-append-bytes out old)
+    (h2-append-bytes out more)
+    (set-at! bs idx out)
+    ())
+
+  (cane h2-child-state-remote-end ((state Int)) -> Int
+    (if (== state 1)
+        3
+        (if (== state 2) 4 state)))
+
+  (cane h2-child-state-local-end ((state Int)) -> Int
+    (if (== state 1)
+        2
+        (if (== state 3) 4 state)))
+
+  (cane h2-stream-end-remote ((h2 (edit Http2Connection)) (idx Int)) -> ()
+    (let states (get h2 stream-states))
+    (let old (at states idx))
+    (if (or (== old 1) (== old 2))
+        (do
+          (let ns (h2-child-state-remote-end old))
+          (set-at! states idx ns)
+          (let sid (at (get h2 stream-ids) idx))
+          (if (get h2 is-client)
+              (push! (get h2 ready-responses) sid)
+              (push! (get h2 ready-requests) sid)))
+        ())
+    ())
+
+  (cane h2-stream-end-local ((h2 (edit Http2Connection)) (idx Int)) -> ()
+    (let states (get h2 stream-states))
+    (let old (at states idx))
+    (if (or (== old 1) (== old 3))
+        (set-at! states idx (h2-child-state-local-end old))
+        ())
+    ())
+
+  (cane h2-list-drop-first ((xs (view (List Int)))) -> (List Int)
+    (var out (List Int) (list))
+    (var i 1)
+    (while (< i (len xs))
+      (push! out (at xs i))
+      (put! i (+ i 1)))
+    out)
+
+  (cane h2-send-headers-io ((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int)
+                           (headers (view (List Header))) (end-stream Bool)) -> (Outcome () Problem)
+    (var err "")
+    (let block (hpack-encode-headers (get h2 encoder) headers))
+    (let maxlen (get h2 peer-max-frame-size))
+    (let total (len block))
+    (if (<= total maxlen)
+        (do
+          (let flags (if end-stream 5 4))
+          (match (http2-send-frame-io io (Http2Frame 1 flags stream-id block))
+            ((Ok _) ())
+            ((Err e) (put! err (get e message)))))
+        (do
+          (let first (h2-slice-bytes block 0 maxlen))
+          (let flags (if end-stream 1 0))
+          (match (http2-send-frame-io io (Http2Frame 1 flags stream-id first))
+            ((Ok _) ())
+            ((Err e) (put! err (get e message))))
+          (var pos maxlen)
+          (while (and (< pos total) (empty? err))
+            (let n (min maxlen (- total pos)))
+            (let last (== (+ pos n) total))
+            (let cont (h2-slice-bytes block pos (+ pos n)))
+            (let cflags (if last 4 0))
+            (match (http2-send-frame-io io (Http2Frame 9 cflags stream-id cont))
+              ((Ok _) ())
+              ((Err e) (put! err (get e message))))
+            (put! pos (+ pos n)))))
+    (if (empty? err)
+        (do
+          (if end-stream
+              (do
+                (let idx (h2-stream-index h2 stream-id))
+                (if (>= idx 0) (h2-stream-end-local h2 idx) ()))
+              ())
+          (Ok ()))
+        (Err (problem err))))
+
+  (cane h2-send-data-io ((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int)
+                        (data (view (List Int))) (end-stream Bool)) -> (Outcome () Problem)
+    (var err "")
+    (let total (len data))
+    (if (== total 0)
+        (do
+          (let flags (if end-stream 1 0))
+          (match (http2-send-frame-io io (Http2Frame 0 flags stream-id (list)))
+            ((Ok _)
+              (if end-stream
+                  (do
+                    (let idx (h2-stream-index h2 stream-id))
+                    (if (>= idx 0) (h2-stream-end-local h2 idx) ()))
+                  ()))
+            ((Err e) (put! err (get e message)))))
+        (do
+          (var pos 0)
+          (while (and (< pos total) (empty? err))
+            (let idx (h2-stream-index h2 stream-id))
+            (if (< idx 0)
+                (put! err "http2 unknown stream")
+                (do
+                  (let st (at (get h2 stream-states) idx))
+                  (if (or (== st 2) (== st 4))
+                      (put! err "http2 stream closed")
+                      (do
+                        (let maxf (get h2 peer-max-frame-size))
+                        (let connw (get h2 send-window))
+                        (let sw (at (get h2 stream-send-windows) idx))
+                        (let avail (min maxf (min connw sw)))
+                        (if (<= avail 0)
+                            (match (http2-pump-frame-io io h2)
+                              ((Ok _) ())
+                              ((Err e) (put! err (get e message))))
+                            (do
+                              (let remain (- total pos))
+                              (let chunklen (min avail remain))
+                              (let chunk (h2-slice-bytes data pos (+ pos chunklen)))
+                              (let final (and end-stream (== (+ pos chunklen) total)))
+                              (let flags (if final 1 0))
+                              (match (http2-send-frame-io io (Http2Frame 0 flags stream-id chunk))
+                                ((Ok _)
+                                  (put! h2 send-window (- (get h2 send-window) chunklen))
+                                  (let sws (get h2 stream-send-windows))
+                                  (set-at! sws idx (- (at sws idx) chunklen))
+                                  (put! pos (+ pos chunklen))
+                                  (if final (h2-stream-end-local h2 idx) ()))
+                                ((Err e) (put! err (get e message)))))))))))))
+    (if (empty? err)
+        (Ok ())
+        (Err (problem err))))
+
+  (cane h2-header-value-list ((hs (view (List Header))) (name (view Text))) -> Text
+    (var value "")
+    (var i 0)
+    (var found false)
+    (while (and (< i (len hs)) (not found))
+      (let h (at hs i))
+      (if (== (get h name) name)
+          (do (put! value (h2-clone-text (get h value))) (put! found true))
+          ())
+      (put! i (+ i 1)))
+    value)
+
+  (cane h2-regular-headers ((hs (view (List Header)))) -> (List Header)
+    (var out (List Header) (list))
+    (var i 0)
+    (while (< i (len hs))
+      (let h (at hs i))
+      (if (not (text-starts-with (get h name) ":"))
+          (push! out (hpack-clone-header h))
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane h2-header-list-has ((hs (view (List Header))) (name (view Text))) -> Bool
+    (var found false)
+    (var i 0)
+    (while (and (< i (len hs)) (not found))
+      (if (== (h2-lower-text (get (at hs i) name)) name)
+          (put! found true)
+          ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane h2-parse-status ((hs (view (List Header)))) -> Int
+    (var status 0)
+    (var i 0)
+    (while (and (< i (len hs)) (== status 0))
+      (let h (at hs i))
+      (if (== (get h name) ":status")
+          (match (parse-int (get h value))
+            ((Ok n) (put! status n))
+            ((Err e) ()))
+          ())
+      (put! i (+ i 1)))
+    status)
+
+  (cane h2-reason ((status Int)) -> Text
+    (if (== status 200) "OK"
+        (if (== status 201) "Created"
+            (if (== status 204) "No Content"
+                (if (== status 206) "Partial Content"
+                    (if (== status 301) "Moved Permanently"
+                        (if (== status 302) "Found"
+                            (if (== status 303) "See Other"
+                                (if (== status 304) "Not Modified"
+                                    (if (== status 307) "Temporary Redirect"
+                                        (if (== status 308) "Permanent Redirect"
+                                            (if (== status 400) "Bad Request"
+                                                (if (== status 401) "Unauthorized"
+                                                    (if (== status 403) "Forbidden"
+                                                        (if (== status 404) "Not Found"
+                                                            (if (== status 405) "Method Not Allowed"
+                                                                (if (== status 500) "Internal Server Error"
+                                                                    "")))))))))))))))))
+
+  (cane h2-build-request-headers ((authority (view Text)) (method (view Text))
+                                  (path (view Text)) (headers (view (List Header)))) -> (List Header)
+    (var out (List Header) (list))
+    (push! out (Header ":method" (h2-clone-text method)))
+    (push! out (Header ":scheme" "https"))
+    (push! out (Header ":path" (h2-clone-text path)))
+    (push! out (Header ":authority" (h2-clone-text authority)))
+    (var i 0)
+    (while (< i (len headers))
+      (let h (at headers i))
+      (let lname (h2-lower-text (get h name)))
+      (if (not (text-starts-with lname ":"))
+          (push! out (Header lname (h2-clone-text (get h value))))
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane h2-build-response-headers ((status Int) (headers (view (List Header)))
+                                   (body-len Int)) -> (List Header)
+    (var out (List Header) (list))
+    (push! out (Header ":status" (int->text status)))
+    (let has-cl (h2-header-list-has headers "content-length"))
+    (if (and (not has-cl) (> body-len 0))
+        (push! out (Header "content-length" (int->text body-len)))
+        ())
+    (var i 0)
+    (while (< i (len headers))
+      (let h (at headers i))
+      (let lname (h2-lower-text (get h name)))
+      (if (not (text-starts-with lname ":"))
+          (push! out (Header lname (h2-clone-text (get h value))))
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane h2-request-from-stream ((h2 (view Http2Connection)) (idx Int)) -> Http2Request
+    (let hs (at (get h2 stream-headers) idx))
+    (let body-bytes (at (get h2 stream-bodies) idx))
+    (Http2Request
+      (at (get h2 stream-ids) idx)
+      (h2-header-value-list hs ":method")
+      (h2-header-value-list hs ":path")
+      (h2-header-value-list hs ":scheme")
+      (h2-header-value-list hs ":authority")
+      (h2-regular-headers hs)
+      (text-from-bytes body-bytes)))
+
+  (cane h2-response-from-stream ((h2 (view Http2Connection)) (idx Int)) -> Response
+    (let hs (at (get h2 stream-headers) idx))
+    (let status (at (get h2 stream-statuses) idx))
+    (let body-bytes (at (get h2 stream-bodies) idx))
+    (Response status (h2-reason status) (h2-regular-headers hs)
+              (text-from-bytes body-bytes) false true))
+
+  (cane h2-apply-header-block-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                                  (sid Int) (block (view (List Int)))
+                                  (end-stream Bool)) -> (Outcome Bool Problem)
+    (match (hpack-decode-headers (get h2 decoder) block)
+      ((Ok hs)
+        (let idx (h2-stream-index h2 sid))
+        (if (< idx 0)
+            (do
+              (let g (h2-send-goaway-io io 0 1))
+              (put! h2 closed true)
+              (Err (problem "http2 headers for unknown stream")))
+            (do
+              (h2-stream-append-headers h2 idx hs)
+              (if (get h2 is-client)
+                  (do
+                    (let status (h2-parse-status hs))
+                    (if (> status 0) (h2-stream-set-status h2 idx status) ()))
+                  ())
+              (if end-stream
+                  (h2-stream-end-remote h2 idx)
+                  ())
+              (Ok true))))
+      ((Err e)
+        (do
+          (let g (h2-send-goaway-io io 0 9))
+          (put! h2 closed true)
+          (Err (problem (format "http2 compression error: ~a" (get e message))))))))
+
+  (cane h2-handle-settings-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                               (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (let flags (get frame flags))
+    (if (not (== (get frame stream-id) 0))
+        (do
+          (let g (h2-send-goaway-io io 0 1))
+          (put! h2 closed true)
+          (return (Err (problem "http2 settings on nonzero stream"))))
+        ())
+    (if (== (& flags 1) 1)
+        (if (not (== (len payload) 0))
+            (do
+              (let g (h2-send-goaway-io io 0 6))
+              (put! h2 closed true)
+              (Err (problem "http2 settings ack with payload")))
+            (Ok true))
+        (do
+          (if (not (== (% (len payload) 6) 0))
+              (do
+                (let g (h2-send-goaway-io io 0 6))
+                (put! h2 closed true)
+                (return (Err (problem "http2 malformed settings frame"))))
+              ())
+          (var i 0)
+          (var err "")
+          (var code 0)
+          (while (and (< i (len payload)) (empty? err))
+            (let setting-id (h2-read-u16 payload i))
+            (let val (h2-read-u32 payload (+ i 2)))
+            (if (== setting-id 1)
+                (hpack-set-max-size! (get h2 encoder) val)
+                (if (== setting-id 2)
+                    (if (> val 1)
+                        (do (put! err "http2 invalid enable push setting") (put! code 1))
+                        (put! h2 peer-enable-push (== val 1)))
+                    (if (== setting-id 3)
+                        (put! h2 peer-max-concurrent val)
+                        (if (== setting-id 4)
+                            (if (> val 2147483647)
+                                (do (put! err "http2 invalid initial window setting") (put! code 3))
+                                (do
+                                  (let delta (- val (get h2 peer-initial-window)))
+                                  (put! h2 peer-initial-window val)
+                                  (let sws (get h2 stream-send-windows))
+                                  (var j 0)
+                                  (var bad false)
+                                  (while (and (< j (len sws)) (not bad))
+                                    (let nw (+ (at sws j) delta))
+                                    (if (or (> nw 2147483647) (< nw -2147483647))
+                                        (put! bad true)
+                                        (set-at! sws j nw))
+                                    (put! j (+ j 1)))
+                                  (if bad
+                                      (do (put! err "http2 stream window overflow") (put! code 3))
+                                      ())))
+                            (if (== setting-id 5)
+                                (if (or (< val 16384) (> val 16777215))
+                                    (do (put! err "http2 invalid max frame size setting") (put! code 1))
+                                    (put! h2 peer-max-frame-size val))
+                                ())))))
+            (put! i (+ i 6)))
+          (if (not (empty? err))
+              (do
+                (let g (h2-send-goaway-io io 0 code))
+                (put! h2 closed true)
+                (Err (problem err)))
+              (do
+                (put! h2 expected-peer-settings false)
+                (match (h2-send-settings-ack-io io)
+                  ((Ok _) (Ok true))
+                  ((Err e) (Err e))))))))
+
+  (cane h2-handle-ping-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                           (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (if (not (== (get frame stream-id) 0))
+        (do
+          (let g (h2-send-goaway-io io 0 1))
+          (put! h2 closed true)
+          (return (Err (problem "http2 ping on nonzero stream"))))
+        ())
+    (if (not (== (len payload) 8))
+        (do
+          (let g (h2-send-goaway-io io 0 6))
+          (put! h2 closed true)
+          (return (Err (problem "http2 invalid ping length"))))
+        ())
+    (if (== (& (get frame flags) 1) 1)
+        (Ok true)
+        (match (h2-send-ping-ack-io io payload)
+          ((Ok _) (Ok true))
+          ((Err e) (Err e)))))
+
+  (cane h2-handle-window-update-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                                     (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (let sid (get frame stream-id))
+    (if (not (== (len payload) 4))
+        (do
+          (let g (h2-send-goaway-io io 0 6))
+          (put! h2 closed true)
+          (return (Err (problem "http2 invalid window update length"))))
+        ())
+    (let inc (& (h2-read-u32 payload 0) 2147483647))
+    (if (== inc 0)
+        (if (== sid 0)
+            (do
+              (let g (h2-send-goaway-io io 0 1))
+              (put! h2 closed true)
+              (Err (problem "http2 zero window update")))
+            (do
+              (let g (h2-send-rst-io io sid 1))
+              (Ok true)))
+        (if (== sid 0)
+            (do
+              (let nw (+ (get h2 send-window) inc))
+              (if (> nw 2147483647)
+                  (do
+                    (let g (h2-send-goaway-io io 0 3))
+                    (put! h2 closed true)
+                    (Err (problem "http2 connection window overflow")))
+                  (do (put! h2 send-window nw) (Ok true))))
+            (do
+              (let idx (h2-stream-index h2 sid))
+              (if (< idx 0)
+                  (do
+                    (let g (h2-send-goaway-io io 0 1))
+                    (put! h2 closed true)
+                    (Err (problem "http2 window update on idle stream")))
+                  (do
+                    (let st (at (get h2 stream-states) idx))
+                    (if (or (== st 4) (== st 3))
+                        (Ok true)
+                        (do
+                          (let sws (get h2 stream-send-windows))
+                          (let nw (+ (at sws idx) inc))
+                          (if (> nw 2147483647)
+                              (do
+                                (let g (h2-send-rst-io io sid 3))
+                                (Ok true))
+                              (do (set-at! sws idx nw) (Ok true)))))))))))
+
+  (cane h2-handle-priority-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                               (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (let sid (get frame stream-id))
+    (if (or (== sid 0) (not (== (len payload) 5)))
+        (do
+          (let g (h2-send-goaway-io io 0 (if (== sid 0) 1 6)))
+          (put! h2 closed true)
+          (return (Err (problem "http2 invalid priority frame"))))
+        ())
+    (let dep (& (h2-read-u32 payload 0) 2147483647))
+    (if (== dep sid)
+        (do
+          (let g (h2-send-rst-io io sid 1))
+          (Ok true))
+        (Ok true)))
+
+  (cane h2-handle-rst-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                          (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (let sid (get frame stream-id))
+    (if (or (== sid 0) (not (== (len payload) 4)))
+        (do
+          (let g (h2-send-goaway-io io 0 (if (== sid 0) 1 6)))
+          (put! h2 closed true)
+          (return (Err (problem "http2 invalid rst_stream frame"))))
+        ())
+    (let idx (h2-stream-index h2 sid))
+    (if (< idx 0)
+        (do
+          (let g (h2-send-goaway-io io 0 1))
+          (put! h2 closed true)
+          (Err (problem "http2 rst_stream on idle stream")))
+        (do
+          (let old (at (get h2 stream-states) idx))
+          (if (== old 4)
+              (Ok true)
+              (do
+                (h2-stream-set-state h2 idx 4)
+                (Err (problem "http2 stream reset")))))))
+
+  (cane h2-handle-push-promise-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                                   (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let g (h2-send-goaway-io io 0 1))
+    (put! h2 closed true)
+    (Err (problem "http2 push promise not supported")))
+
+  (cane h2-handle-goaway-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                             (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (if (or (not (== (get frame stream-id) 0)) (< (len payload) 8))
+        (do
+          (let g (h2-send-goaway-io io 0 (if (== (get frame stream-id) 0) 6 1)))
+          (put! h2 closed true)
+          (return (Err (problem "http2 invalid goaway frame"))))
+        ())
+    (let last-id (& (h2-read-u32 payload 0) 2147483647))
+    (let code (h2-read-u32 payload 4))
+    (put! h2 goaway-received true)
+    (put! h2 goaway-last-stream-id last-id)
+    (put! h2 goaway-error-code code)
+    (if (== code 0)
+        (if (and (get h2 is-client) (> (get h2 next-stream-id) (+ (+ last-id 2) 0)))
+            (Err (problem "http2 goaway closed stream"))
+            (Ok true))
+        (Err (problem (format "http2 goaway error ~a" code)))))
+
+  (cane h2-handle-data-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                           (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (let sid (get frame stream-id))
+    (let flags (get frame flags))
+    (if (== sid 0)
+        (do
+          (let g (h2-send-goaway-io io 0 1))
+          (put! h2 closed true)
+          (return (Err (problem "http2 data on stream zero"))))
+        ())
+    (let idx (h2-stream-index h2 sid))
+    (if (< idx 0)
+        (do
+          (let g (h2-send-goaway-io io 0 1))
+          (put! h2 closed true)
+          (return (Err (problem "http2 data on idle stream"))))
+        ())
+    (let st (at (get h2 stream-states) idx))
+    (if (or (== st 3) (== st 4))
+        (do
+          (let g (h2-send-rst-io io sid 5))
+          (return (Err (problem "http2 data on closed stream"))))
+        ())
+    (let plen (len payload))
+    (var data-start 0)
+    (var data-end plen)
+    (if (== (& flags 8) 8)
+        (if (< plen 1)
+            (do
+              (let g (h2-send-goaway-io io 0 1))
+              (put! h2 closed true)
+              (return (Err (problem "http2 malformed padded data"))))
+            (do
+              (let pad (at payload 0))
+              (if (> pad (- plen 1))
+                  (do
+                    (let g (h2-send-goaway-io io 0 1))
+                    (put! h2 closed true)
+                    (return (Err (problem "http2 invalid data padding"))))
+                  (do
+                    (put! data-start 1)
+                    (put! data-end (- plen pad))))))
+        ())
+    (let conn-left (- (get h2 recv-window) plen))
+    (if (< conn-left 0)
+        (do
+          (let g (h2-send-goaway-io io 0 3))
+          (put! h2 closed true)
+          (return (Err (problem "http2 connection flow control error"))))
+        ())
+    (put! h2 recv-window conn-left)
+    (let rws (get h2 stream-recv-windows))
+    (let stream-left (- (at rws idx) plen))
+    (if (< stream-left 0)
+        (do
+          (let g (h2-send-rst-io io sid 3))
+          (h2-stream-set-state h2 idx 4)
+          (return (Err (problem "http2 stream flow control error"))))
+        ())
+    (set-at! rws idx stream-left)
+    (if (> data-end data-start)
+        (h2-stream-append-body h2 idx (h2-slice-bytes payload data-start data-end))
+        ())
+    (let end-stream (== (& flags 1) 1))
+    (if end-stream
+        (h2-stream-end-remote h2 idx)
+        ())
+    (if (> plen 0)
+        (do
+          (let nw (+ (get h2 recv-window) plen))
+          (put! h2 recv-window nw)
+          (match (h2-send-window-update-io io 0 plen)
+            ((Ok _) ())
+            ((Err e) (return (Err e))))
+          (if (not end-stream)
+              (do
+                (let st2 (at (get h2 stream-states) idx))
+                (if (not (== st2 4))
+                    (do
+                      (let rws2 (get h2 stream-recv-windows))
+                      (set-at! rws2 idx (+ (at rws2 idx) plen))
+                      (match (h2-send-window-update-io io sid plen)
+                        ((Ok _) ())
+                        ((Err e) (return (Err e)))))
+                    ()))
+              ()))
+        ())
+    (Ok true))
+
+  (cane h2-handle-headers-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                               (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let payload (get frame payload))
+    (let flags (get frame flags))
+    (let sid (get frame stream-id))
+    (if (== sid 0)
+        (do
+          (let g (h2-send-goaway-io io 0 1))
+          (put! h2 closed true)
+          (return (Err (problem "http2 headers on stream zero"))))
+        ())
+    (let idx0 (h2-stream-index h2 sid))
+    (if (not (get h2 is-client))
+        (if (< idx0 0)
+            (do
+              (if (or (== (% sid 2) 0) (<= sid (get h2 last-peer-stream-id)))
+                  (do
+                    (let g (h2-send-goaway-io io 0 1))
+                    (put! h2 closed true)
+                    (return (Err (problem "http2 invalid client stream id"))))
+                  ())
+              (h2-stream-add h2 sid (get h2 peer-initial-window) (get h2 local-initial-window))
+              (put! h2 last-peer-stream-id sid))
+            (do
+              (let st (at (get h2 stream-states) idx0))
+              (if (or (== st 3) (== st 4))
+                  (do
+                    (let g (h2-send-rst-io io sid 5))
+                    (return (Ok true)))
+                  ())))
+        (do
+          (if (< idx0 0)
+              (do
+                (let g (h2-send-goaway-io io 0 1))
+                (put! h2 closed true)
+                (return (Err (problem "http2 response on unknown stream"))))
+              (do
+                (let st (at (get h2 stream-states) idx0))
+                (if (or (== st 3) (== st 4))
+                    (do
+                      (let g (h2-send-rst-io io sid 5))
+                      (return (Ok true)))
+                    ())))))
+    (let idx (h2-stream-index h2 sid))
+    (var start 0)
+    (var pad 0)
+    (let plen (len payload))
+    (if (== (& flags 8) 8)
+        (if (< plen 1)
+            (do
+              (let g (h2-send-goaway-io io 0 1))
+              (put! h2 closed true)
+              (return (Err (problem "http2 malformed padded headers"))))
+            (do
+              (put! pad (at payload 0))
+              (put! start 1)
+              (if (> pad (- plen start))
+                  (do
+                    (let g (h2-send-goaway-io io 0 1))
+                    (put! h2 closed true)
+                    (return (Err (problem "http2 invalid headers padding"))))
+                  ())))
+        ())
+    (let content-end (- plen pad))
+    (if (== (& flags 32) 32)
+        (if (< (- content-end start) 5)
+            (do
+              (let g (h2-send-goaway-io io 0 6))
+              (put! h2 closed true)
+              (return (Err (problem "http2 malformed headers priority"))))
+            (do
+              (let dep (& (h2-read-u32 payload start) 2147483647))
+              (put! start (+ start 5))
+              (if (== dep sid)
+                  (do
+                    (let g (h2-send-rst-io io sid 1))
+                    (h2-stream-set-state h2 idx 4)
+                    (return (Ok true)))
+                  ())))
+        ())
+    (let fragment (h2-slice-bytes payload start content-end))
+    (let end-stream (== (& flags 1) 1))
+    (if (== (& flags 4) 4)
+        (h2-apply-header-block-io io h2 sid fragment end-stream)
+        (do
+          (put! h2 pending-active true)
+          (put! h2 pending-stream-id sid)
+          (put! h2 pending-block fragment)
+          (put! h2 pending-end-stream end-stream)
+          (Ok true))))
+
+  (cane h2-handle-continuation-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                                   (frame (view Http2Frame))) -> (Outcome Bool Problem)
+    (let sid (get frame stream-id))
+    (let flags (get frame flags))
+    (let payload (get frame payload))
+    (let old (get h2 pending-block))
+    (var block (List Int) (list))
+    (h2-append-bytes block old)
+    (h2-append-bytes block payload)
+    (if (== (& flags 4) 4)
+        (do
+          (let end-stream (get h2 pending-end-stream))
+          (put! h2 pending-active false)
+          (put! h2 pending-stream-id 0)
+          (put! h2 pending-block (list))
+          (put! h2 pending-end-stream false)
+          (h2-apply-header-block-io io h2 sid block end-stream))
+        (do
+          (put! h2 pending-block block)
+          (Ok true))))
+
+  (cane http2-pump-frame-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Bool Problem)
+    (match (h2-read-frame-io io h2)
+      ((Ok frame)
+        (let ftype (get frame frame-type))
+        (let flags (get frame flags))
+        (let sid (get frame stream-id))
+        (if (get h2 expected-peer-settings)
+            (if (and (== ftype 4) (not (== (& flags 1) 1)))
+                ()
+                (do
+                  (let g (h2-send-goaway-io io 0 1))
+                  (put! h2 closed true)
+                  (return (Err (problem "http2 expected settings frame")))))
+            ())
+        (if (get h2 pending-active)
+            (if (and (== ftype 9) (== sid (get h2 pending-stream-id)))
+                (return (h2-handle-continuation-io io h2 frame))
+                (do
+                  (let g (h2-send-goaway-io io 0 1))
+                  (put! h2 closed true)
+                  (return (Err (problem "http2 expected continuation frame")))))
+            ())
+        (match ftype
+          (0 (h2-handle-data-io io h2 frame))
+          (1 (h2-handle-headers-io io h2 frame))
+          (2 (h2-handle-priority-io io h2 frame))
+          (3 (h2-handle-rst-io io h2 frame))
+          (4 (h2-handle-settings-io io h2 frame))
+          (5 (h2-handle-push-promise-io io h2 frame))
+          (6 (h2-handle-ping-io io h2 frame))
+          (7 (h2-handle-goaway-io io h2 frame))
+          (8 (h2-handle-window-update-io io h2 frame))
+          (9
+            (do
+              (let g (h2-send-goaway-io io 0 1))
+              (put! h2 closed true)
+              (Err (problem "http2 unexpected continuation frame"))))
+          (_ (Ok true))))
+      ((Err e) (Err e))))
+
+  (cane http2-client-new () -> Http2Connection
+    (Http2Connection
+      true (hpack-context-new) (hpack-context-new)
+      1 0
+      16384 16384
+      65535 65535
+      65535 65535
+      0 true false
+      (list) (list) (list) (list) (list) (list) (list)
+      (list) (list) (list)
+      false 0 (list) false
+      false
+      false 0 0 false
+      false false))
+
+  (cane http2-server-new () -> Http2Connection
+    (Http2Connection
+      false (hpack-context-new) (hpack-context-new)
+      2 0
+      16384 16384
+      65535 65535
+      65535 65535
+      0 true true
+      (list) (list) (list) (list) (list) (list) (list)
+      (list) (list) (list)
+      false 0 (list) false
+      false
+      false 0 0 false
+      false false))
+
+  (cane h2-client-handshake-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (if (get h2 preface-sent)
+        (return (Ok ()))
+        ())
+    (match (h2-io-write io "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+      ((Ok _)
+        (match (h2-send-settings-io io (list 2 0))
+          ((Ok _)
+            (put! h2 preface-sent true)
+            (put! h2 expected-peer-settings true)
+            (Ok ()))
+          ((Err e) (Err e))))
+      ((Err e) (Err e))))
+
+  (cane h2-server-handshake-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (if (get h2 preface-received)
+        (return (Ok ()))
+        ())
+    (match (h2-ensure-bytes-io io h2 24)
+      ((Ok _)
+        (let buf (get h2 recv-buffer))
+        (let got (h2-slice-bytes buf 0 24))
+        (let expected (text-to-bytes "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"))
+        (if (not (h2-bytes-equal? got expected))
+            (do
+              (let g (h2-send-goaway-io io 0 1))
+              (put! h2 closed true)
+              (Err (problem "http2 invalid client preface")))
+            (do
+              (put! h2 recv-buffer (h2-slice-bytes buf 24 (len buf)))
+              (put! h2 preface-received true)
+              (match (h2-send-settings-io io (list 3 100 5 16384))
+                ((Ok _)
+                  (put! h2 preface-sent true)
+                  (put! h2 expected-peer-settings true)
+                  (Ok ()))
+                ((Err e) (Err e))))))
+      ((Err e) (Err e))))
+
+  (cane h2-request-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                       (authority (view Text)) (method (view Text)) (path (view Text))
+                       (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)
+    (if (not (get h2 is-client))
+        (return (Err (problem "http2 connection is not a client")))
+        ())
+    (if (get h2 goaway-received)
+        (return (Err (problem "http2 connection is shutting down")))
+        ())
+    (match (h2-client-handshake-io io h2)
+      ((Err e) (return (Err e)))
+      ((Ok _) ()))
+    (let sid (get h2 next-stream-id))
+    (if (or (<= sid 0) (> sid 2147483645))
+        (return (Err (problem "http2 stream id exhausted")))
+        ())
+    (put! h2 next-stream-id (+ sid 2))
+    (h2-stream-add h2 sid (get h2 peer-initial-window) (get h2 local-initial-window))
+    (let hdrs (h2-build-request-headers authority method path headers))
+    (let body-bytes (text-to-bytes body))
+    (let end-headers (== (len body-bytes) 0))
+    (match (h2-send-headers-io io h2 sid hdrs end-headers)
+      ((Err e) (return (Err e)))
+      ((Ok _) ()))
+    (if (not end-headers)
+        (match (h2-send-data-io io h2 sid body-bytes true)
+          ((Err e) (return (Err e)))
+          ((Ok _) ()))
+        ())
+    (var done false)
+    (var result (Outcome Response Problem) (Err (problem "http2 response failed")))
+    (while (not done)
+      (let ready (get h2 ready-responses))
+      (if (> (len ready) 0)
+          (do
+            (let rid (at ready 0))
+            (put! h2 ready-responses (h2-list-drop-first ready))
+            (if (not (== rid sid))
+                (do
+                  (put! result (Err (problem "http2 unexpected response stream")))
+                  (put! done true))
+                (do
+                  (let idx (h2-stream-index h2 sid))
+                  (if (< idx 0)
+                      (do
+                        (put! result (Err (problem "http2 missing response stream")))
+                        (put! done true))
+                      (do
+                        (put! result (Ok (h2-response-from-stream h2 idx)))
+                        (put! done true))))))
+          (match (http2-pump-frame-io io h2)
+            ((Ok _) ())
+            ((Err e) (put! result (Err e)) (put! done true)))))
+    result)
+
+  (cane h2-server-next-request-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Http2Request Problem)
+    (if (get h2 is-client)
+        (return (Err (problem "http2 connection is not a server")))
+        ())
+    (match (h2-server-handshake-io io h2)
+      ((Err e) (return (Err e)))
+      ((Ok _) ()))
+    (var done false)
+    (var result (Outcome Http2Request Problem) (Err (problem "http2 no request")))
+    (while (not done)
+      (let ready (get h2 ready-requests))
+      (if (> (len ready) 0)
+          (do
+            (let rid (at ready 0))
+            (put! h2 ready-requests (h2-list-drop-first ready))
+            (let idx (h2-stream-index h2 rid))
+            (if (< idx 0)
+                (do (put! done true) ())
+                (do
+                  (put! result (Ok (h2-request-from-stream h2 idx)))
+                  (put! done true))))
+          (match (http2-pump-frame-io io h2)
+            ((Ok _) ())
+            ((Err e) (put! result (Err e)) (put! done true)))))
+    result)
+
+  (cane h2-server-respond-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                              (stream-id Int) (status Int) (headers (view (List Header)))
+                              (body (view Text))) -> (Outcome () Problem)
+    (if (get h2 is-client)
+        (return (Err (problem "http2 connection is not a server")))
+        ())
+    (let idx (h2-stream-index h2 stream-id))
+    (if (< idx 0)
+        (return (Err (problem "http2 unknown response stream")))
+        ())
+    (let st (at (get h2 stream-states) idx))
+    (if (or (== st 2) (== st 4))
+        (return (Err (problem "http2 response stream closed")))
+        ())
+    (let body-bytes (text-to-bytes body))
+    (let hdrs (h2-build-response-headers status headers (len body-bytes)))
+    (let endh (== (len body-bytes) 0))
+    (match (h2-send-headers-io io h2 stream-id hdrs endh)
+      ((Err e) (Err e))
+      ((Ok _)
+        (if endh
+            (Ok ())
+            (h2-send-data-io io h2 stream-id body-bytes true)))))
+
+  (cane http2-client-handshake-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (h2-client-handshake-io io h2))
+
+  (cane http2-server-handshake-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (h2-server-handshake-io io h2))
+
+  (cane http2-request-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                          (authority (view Text)) (method (view Text)) (path (view Text))
+                          (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)
+    (h2-request-io io h2 authority method path headers body))
+
+  (cane http2-server-next-request-io ((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Http2Request Problem)
+    (h2-server-next-request-io io h2))
+
+  (cane http2-server-respond-io ((io (view Http2Io)) (h2 (edit Http2Connection))
+                                 (stream-id Int) (status Int) (headers (view (List Header)))
+                                 (body (view Text))) -> (Outcome () Problem)
+    (h2-server-respond-io io h2 stream-id status headers body))
+
+  (cane http2-pump-frame ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))) -> (Outcome Bool Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls12-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls12-write tls s)))
+    (let io (Http2Io rf wf))
+    (http2-pump-frame-io io h2))
+
+  (cane http2-send-frame ((tls (edit Tls12Connection)) (frame (view Http2Frame))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls12-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls12-write tls s)))
+    (let io (Http2Io rf wf))
+    (http2-send-frame-io io frame))
+
+  (cane http2-client-handshake ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls12-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls12-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-client-handshake-io io h2))
+
+  (cane http2-server-handshake ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls12-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls12-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-server-handshake-io io h2))
+
+  (cane http2-request-on ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))
+                          (authority (view Text)) (method (view Text)) (path (view Text))
+                          (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls12-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls12-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-request-io io h2 authority method path headers body))
+
+  (cane http2-client-request ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))
+                              (authority (view Text)) (method (view Text)) (path (view Text))
+                              (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)
+    (http2-request-on tls h2 authority method path headers body))
+
+  (cane http2-server-next-request ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))) -> (Outcome Http2Request Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls12-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls12-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-server-next-request-io io h2))
+
+  (cane http2-server-respond ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))
+                              (stream-id Int) (status Int) (headers (view (List Header)))
+                              (body (view Text))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls12-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls12-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-server-respond-io io h2 stream-id status headers body))
+
+  (cane https2-request ((host (view Text)) (port Int) (method (view Text))
+                        (path (view Text)) (headers (view (List Header)))
+                        (body (view Text))) -> (Outcome Response Problem)
+    (let stream (tcp-connect host port))
+    (match (tls12-client stream host (list "h2"))
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (let alpn (tls12-alpn conn))
+          (if (not (== alpn "h2"))
+              (do
+                (let closed (tls12-close conn))
+                (Err (problem "tls alpn did not negotiate h2")))
+              (do
+                (var h2 (http2-client-new))
+                (let result (http2-request-on conn h2 host method path headers body))
+                (let closed (tls12-close conn))
+                result))))
+      ((Err e) (Err e))))
+
+  (cane https2-get ((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)
+    (https2-request host port "GET" path (list) ""))
+
+  (cane https2-post ((host (view Text)) (port Int) (path (view Text))
+                     (body (view Text))) -> (Outcome Response Problem)
+    (https2-request host port "POST" path (list) body))
+
+  (cane http2-pump-frame-13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))) -> (Outcome Bool Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls13-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls13-write tls s)))
+    (let io (Http2Io rf wf))
+    (http2-pump-frame-io io h2))
+
+  (cane http2-send-frame-13 ((tls (edit Tls13Connection)) (frame (view Http2Frame))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls13-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls13-write tls s)))
+    (let io (Http2Io rf wf))
+    (http2-send-frame-io io frame))
+
+  (cane http2-client-handshake-13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls13-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls13-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-client-handshake-io io h2))
+
+  (cane http2-server-handshake-13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls13-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls13-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-server-handshake-io io h2))
+
+  (cane http2-request-on-13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))
+                              (authority (view Text)) (method (view Text)) (path (view Text))
+                              (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls13-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls13-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-request-io io h2 authority method path headers body))
+
+  (cane http2-client-request-13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))
+                                  (authority (view Text)) (method (view Text)) (path (view Text))
+                                  (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)
+    (http2-request-on-13 tls h2 authority method path headers body))
+
+  (cane http2-server-next-request-13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))) -> (Outcome Http2Request Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls13-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls13-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-server-next-request-io io h2))
+
+  (cane http2-server-respond-13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))
+                                  (stream-id Int) (status Int) (headers (view (List Header)))
+                                  (body (view Text))) -> (Outcome () Problem)
+    (let rf (cane ((n Int)) -> (Outcome Text Problem) (tls13-read tls n)))
+    (let wf (cane ((s Text)) -> (Outcome () Problem) (tls13-write tls s)))
+    (let io (Http2Io rf wf))
+    (h2-server-respond-io io h2 stream-id status headers body))
+
+  (cane https2-request-13 ((host (view Text)) (port Int) (method (view Text))
+                           (path (view Text)) (headers (view (List Header)))
+                           (body (view Text))) -> (Outcome Response Problem)
+    (let stream (tcp-connect host port))
+    (match (tls13-client stream host (list "h2"))
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (let alpn (tls13-alpn conn))
+          (if (not (== alpn "h2"))
+              (do
+                (let closed (tls13-close conn))
+                (Err (problem "tls13 alpn did not negotiate h2")))
+              (do
+                (var h2 (http2-client-new))
+                (let result (http2-request-on-13 conn h2 host method path headers body))
+                (let closed (tls13-close conn))
+                result))))
+      ((Err e) (Err e))))
+
+  (cane https2-get-13 ((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)
+    (https2-request-13 host port "GET" path (list) ""))
+
+  (cane https2-post-13 ((host (view Text)) (port Int) (path (view Text))
+                        (body (view Text))) -> (Outcome Response Problem)
+    (https2-request-13 host port "POST" path (list) body))
 
   (cane response-content-length ((head (view Text))) -> Int
     (let lines (text-split head "\r\n"))

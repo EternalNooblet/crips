@@ -2373,6 +2373,20 @@ static void emit_mov_mem_r(int base, int32_t disp, int src) {
   e8(0x89);
   e_modrm_mem(src, base, disp);
 }
+static void emit_mov_r_mem_index(int dst, int base, int index, int scale_bits, int32_t disp) {
+  e_rex(1, dst >= 8, index >= 8, base >= 8);
+  e8(0x8B);
+  e8((uint8_t)(0x80 | ((dst & 7) << 3) | 4));
+  e8((uint8_t)(((scale_bits & 3) << 6) | ((index & 7) << 3) | (base & 7)));
+  e32((uint32_t)disp);
+}
+static void emit_mov_mem_index_r(int base, int index, int scale_bits, int32_t disp, int src) {
+  e_rex(1, src >= 8, index >= 8, base >= 8);
+  e8(0x89);
+  e8((uint8_t)(0x80 | ((src & 7) << 3) | 4));
+  e8((uint8_t)(((scale_bits & 3) << 6) | ((index & 7) << 3) | (base & 7)));
+  e32((uint32_t)disp);
+}
 static void emit_mov_mem_imm32(int base, int32_t disp, int32_t imm) {
   e_rex(1, 0, 0, base >= 8);
   e8(0xC7);
@@ -2638,7 +2652,7 @@ static void emit_win_call(int iat) {
 }
 
 typedef struct Runtime {
-  int heap_cur, heap_end, task_count, task_array, argv_ptr, envp_ptr;
+  int heap_cur, heap_end, small_cur, small_arena, task_count, task_array, argv_ptr, envp_ptr;
   int lbl_true, lbl_false, lbl_unit, lbl_problem_code, lbl_error_code;
   int lbl_invalid_int, lbl_panic_prefix, lbl_assert_msg, lbl_newline, lbl_empty;
   int lbl_bin_sh, lbl_dash_c, lbl_path, lbl_read_err, lbl_write_err;
@@ -2711,6 +2725,10 @@ static void emit_runtime(void) {
   asm_bind_bss(RT.heap_cur, 8, 8);
   RT.heap_end = asm_new_label();
   asm_bind_bss(RT.heap_end, 8, 8);
+  RT.small_cur = asm_new_label();
+  asm_bind_bss(RT.small_cur, 8, 8);
+  RT.small_arena = asm_new_label();
+  asm_bind_bss(RT.small_arena, 16, 272);
   RT.task_count = asm_new_label();
   asm_bind_bss(RT.task_count, 8, 8);
   RT.task_array = asm_new_label();
@@ -2792,6 +2810,24 @@ static void emit_runtime(void) {
   if (!g_windows_target) {
     emit_add_imm(R_DI, 15);
     emit_and_imm(R_DI, -16);
+    /* Small allocations come from a static arena in the already-faulted
+       runtime BSS page, avoiding a first-touch heap page fault for tiny work. */
+    int alloc_heap = asm_new_label(), alloc_retry = asm_new_label();
+    emit_mov_r_label(R_10, RT.small_cur, 0);
+    emit_mov_r_mem(R_AX, R_10, 0);
+    asm_bind_code(alloc_retry);
+    emit_mov_rr(R_CX, R_AX);
+    emit_add_rr(R_CX, R_DI);
+    emit_cmp_imm(R_CX, 256);
+    emit_jcc_label(CC_A, alloc_heap);
+    emit_lock_cmpxchg_mem_reg(R_10, 0, R_CX);
+    emit_jcc_label(CC_NE, alloc_retry);
+    emit_mov_r_label(R_11, RT.small_arena, 0);
+    emit_add_imm(R_11, 15);
+    emit_and_imm(R_11, -16);
+    emit_add_rr(R_AX, R_11);
+    emit_ret();
+    asm_bind_code(alloc_heap);
     int alloc_have = asm_new_label();
     emit_mov_r_label(R_10, RT.heap_cur, 0);
     emit_mov_r_mem(R_AX, R_10, 0);
@@ -3217,54 +3253,62 @@ static void emit_runtime(void) {
 
   /* rt_list_push(rdi=list, rsi=val) */
   asm_bind_code(RT.list_push);
-  emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
-  emit_mov_rr(R_12, R_DI); /* list */
-  emit_mov_rr(R_13, R_SI); /* val */
-  emit_mov_r_mem(R_14, R_12, 0); /* len */
-  emit_mov_r_mem(R_15, R_12, 8); /* cap */
-  emit_cmp_rr(R_14, R_15);
-  int lp_grow = asm_new_label(), lp_store = asm_new_label();
+  /* Fast path uses only caller-saved registers so variable-heavy callers keep
+     their values in callee-saved registers without spill traffic here. */
+  emit_mov_r_mem(R_8, R_DI, 0);   /* len */
+  emit_mov_r_mem(R_CX, R_DI, 8);  /* cap */
+  emit_cmp_rr(R_8, R_CX);
+  int lp_grow = asm_new_label();
   emit_jcc_label(CC_GE, lp_grow);
-  emit_jmp_label(lp_store);
+  emit_mov_r_mem(R_AX, R_DI, 16); /* data */
+  emit_mov_mem_index_r(R_AX, R_8, 3, 0, R_SI); /* data[len] = val */
+  emit_add_imm(R_8, 1);
+  emit_mov_mem_r(R_DI, 0, R_8);
+  emit_ret();
   asm_bind_code(lp_grow);
+  /* Slow path: grow capacity, copy old elements, then append. */
+  emit_sub_rsp(8);
+  emit_push(R_DI);
+  emit_push(R_SI);
+  emit_push(R_8);
   /* newcap = cap ? cap*2 : 8 */
   int lp_capok = asm_new_label(), lp_capset = asm_new_label();
-  emit_test_rr(R_15, R_15);
+  emit_test_rr(R_CX, R_CX);
   emit_jcc_label(CC_NE, lp_capok);
-  emit_mov_r_imm32(R_15, 8);
+  emit_mov_r_imm32(R_CX, 8);
   emit_jmp_label(lp_capset);
   asm_bind_code(lp_capok);
-  emit_add_rr(R_15, R_15);
+  emit_add_rr(R_CX, R_CX);
   asm_bind_code(lp_capset);
-  emit_mov_rr(R_DI, R_15);
+  emit_push(R_CX);
+  emit_mov_rr(R_DI, R_CX);
   emit_shl_imm(R_DI, 3);
   emit_call_label(RT.alloc);
-  emit_mov_rr(R_BX, R_AX); /* newdata */
-  emit_mov_r_mem(R_8, R_12, 16); /* old data */
-  emit_mov_rr(R_DI, R_BX);
-  emit_mov_rr(R_SI, R_8);
-  emit_mov_rr(R_CX, R_14);
+  emit_pop(R_9);  /* newcap */
+  emit_pop(R_8);  /* len */
+  emit_pop(R_SI); /* val */
+  emit_pop(R_DI); /* list */
+  emit_add_rsp(8);
+  emit_mov_mem_r(R_DI, 8, R_9);     /* cap = newcap */
+  emit_mov_r_mem(R_CX, R_DI, 16);   /* old data */
+  emit_mov_mem_r(R_DI, 16, R_AX);   /* data = newdata */
+  emit_mov_rr(R_10, R_AX);          /* newdata */
+  emit_mov_rr(R_11, R_DI);          /* list */
+  emit_mov_rr(R_DX, R_SI);          /* val */
+  emit_mov_rr(R_SI, R_CX);          /* src = old data */
+  emit_mov_rr(R_DI, R_10);          /* dst = newdata */
+  emit_mov_rr(R_CX, R_8);           /* count = len */
   emit_cld();
   emit_rep_movsq();
-  emit_mov_mem_r(R_12, 16, R_BX);
-  emit_mov_mem_r(R_12, 8, R_15);
-  asm_bind_code(lp_store);
-  emit_mov_r_mem(R_8, R_12, 16); /* data */
-  emit_mov_rr(R_AX, R_14);
-  emit_shl_imm(R_AX, 3);
-  emit_add_rr(R_AX, R_8);
-  emit_mov_mem_r(R_AX, 0, R_13);
-  emit_add_imm(R_14, 1);
-  emit_mov_mem_r(R_12, 0, R_14);
-  emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
+  emit_mov_mem_index_r(R_10, R_8, 3, 0, R_DX);
+  emit_add_imm(R_8, 1);
+  emit_mov_mem_r(R_11, 0, R_8);
   emit_ret();
 
   /* rt_list_at(rdi=list, rsi=idx) -> val */
   asm_bind_code(RT.list_at);
   emit_mov_r_mem(R_AX, R_DI, 16);
-  emit_shl_imm(R_SI, 3);
-  emit_add_rr(R_AX, R_SI);
-  emit_mov_r_mem(R_AX, R_AX, 0);
+  emit_mov_r_mem_index(R_AX, R_AX, R_SI, 3, 0);
   emit_ret();
 
   /* rt_list_pop(rdi=list) -> val */
@@ -3276,9 +3320,7 @@ static void emit_runtime(void) {
   emit_sub_imm(R_AX, 1);
   emit_mov_mem_r(R_DI, 0, R_AX);
   emit_mov_r_mem(R_CX, R_DI, 16);
-  emit_shl_imm(R_AX, 3);
-  emit_add_rr(R_AX, R_CX);
-  emit_mov_r_mem(R_AX, R_AX, 0);
+  emit_mov_r_mem_index(R_AX, R_CX, R_AX, 3, 0);
   emit_jmp_label(lpop_done);
   asm_bind_code(lpop_empty);
   emit_xor_rr(R_AX, R_AX);
@@ -3294,9 +3336,7 @@ static void emit_runtime(void) {
   /* rt_list_set(rdi=list, rsi=idx, rdx=val) */
   asm_bind_code(RT.list_set);
   emit_mov_r_mem(R_AX, R_DI, 16);
-  emit_shl_imm(R_SI, 3);
-  emit_add_rr(R_AX, R_SI);
-  emit_mov_mem_r(R_AX, 0, R_DX);
+  emit_mov_mem_index_r(R_AX, R_SI, 3, 0, R_DX);
   emit_ret();
 
   /* rt_list_clone(rdi=list) -> list */
@@ -7843,6 +7883,9 @@ struct Var {
   int is_closure_var;
   /* temporary borrow/capture info */
   int is_view_root;
+  /* codegen: assigned callee-saved register (-1 if in frame slot) */
+  int reg;
+  int addr_taken;
 };
 
 typedef struct WhereSpec {
@@ -7894,6 +7937,7 @@ struct FuncInst {
   FuncInst *parent;
   int code_label;
   int asm_code_label;
+  int asm_fast_label;
   int asm_closure_label;
   int emitted;
   /* return origin summary */
@@ -7926,6 +7970,7 @@ static Var *var_new(FuncInst *fn, const char *name, Type *type, VarMode mode) {
   v->mode = mode;
   v->slot = -1;
   v->capture_index = -1;
+  v->reg = -1;
   v->decl_order = v->id;
   if (fn) inst_add_local(fn, v);
   return v;
@@ -11552,6 +11597,7 @@ static void check_function_ownership(FuncInst *fn) {
 static FuncInst *g_main_inst;
 static FuncInst *g_cur_fn;
 static int g_cur_epilogue;
+static int g_cur_frameless;
 
 static void emit_push_zero(void) { e8(0x6A); e8(0x00); }
 static void emit_bool_normalize(void) {
@@ -11561,8 +11607,14 @@ static void emit_bool_normalize(void) {
 }
 
 static int slot_disp(int slot) { return -8 * (slot + 1); }
-static void emit_load_slot(int reg, int slot) { emit_mov_r_mem(reg, R_BP, slot_disp(slot)); }
-static void emit_store_slot(int slot, int reg) { emit_mov_mem_r(R_BP, slot_disp(slot), reg); }
+static void emit_load_slot(int reg, int slot) {
+  if (g_cur_frameless) die_fmt("internal: frame slot load in frameless function");
+  emit_mov_r_mem(reg, R_BP, slot_disp(slot));
+}
+static void emit_store_slot(int slot, int reg) {
+  if (g_cur_frameless) die_fmt("internal: frame slot store in frameless function");
+  emit_mov_mem_r(R_BP, slot_disp(slot), reg);
+}
 
 static int func_code_label(FuncInst *fi) {
   if (!fi->asm_code_label) {
@@ -11604,6 +11656,62 @@ static int func_closure_label(FuncInst *fi) {
   add_fixup(2, off, func_code_label(fi), 0);
   return cl;
 }
+static const int g_call_arg_regs[6] = { R_DI, R_SI, R_DX, R_CX, R_8, R_9 };
+static int func_fast_label(FuncInst *fi) {
+  if (fi->asm_fast_label) return fi->asm_fast_label;
+  int fl = asm_new_label();
+  fi->asm_fast_label = fl;
+  return fl;
+}
+static int func_can_fast_entry(FuncInst *fi) {
+  if (!fi || fi->is_closure || fi->is_extern || !fi->body_expr ||
+      fi->nparams > 6) return 0;
+  for (int i = 0; i < fi->nparams; i++) {
+    Var *v = fi->param_vars ? fi->param_vars[i] : NULL;
+    if (!v || v->is_captured || v->owner != fi) return 0;
+  }
+  return 1;
+}
+static int call_uses_fast_entry(FuncInst *caller, FuncInst *callee) {
+  if (!caller || !callee || !func_can_fast_entry(callee)) return 0;
+  if (!caller->mod || !callee->mod || caller->mod != callee->mod) return 0;
+  if (caller->decl && callee->decl &&
+      caller->decl->loc.file && callee->decl->loc.file &&
+      strcmp(caller->decl->loc.file, callee->decl->loc.file) != 0)
+    return 0;
+  return 1;
+}
+static int int_const_i32(E *e, int32_t *out);
+/* Recognize a 1-arg function whose body is `if (param <cmp> const) param else ...`.
+   Call sites can answer that base case directly and avoid the call entirely. */
+static int func_base_guard(FuncInst *callee, int *out_cc, int32_t *out_imm) {
+  if (!callee || callee->nparams != 1 || !callee->param_vars ||
+      !callee->param_vars[0] || !callee->body_expr ||
+      callee->body_expr->kind != E_IF) return 0;
+  Var *p = callee->param_vars[0];
+  if (p->is_captured) return 0;
+  Type *pt = type_resolve(p->type);
+  if (!pt || (pt->kind != TY_INT && pt->kind != TY_U64)) return 0;
+  E *cond = callee->body_expr->a;
+  E *then = callee->body_expr->b;
+  if (!cond || cond->kind != E_BUILTIN || cond->nargs != 2) return 0;
+  if (cond->builtin < B_LT || cond->builtin > B_NE) return 0;
+  E *left = cond->args[0], *right = cond->args[1];
+  if (!left || left->kind != E_VAR || left->var != p) return 0;
+  int32_t imm = 0;
+  if (!int_const_i32(right, &imm)) return 0;
+  if (!then || then->kind != E_VAR || then->var != p) return 0;
+  int cc = CC_E;
+  if (cond->builtin == B_LT) cc = CC_L;
+  else if (cond->builtin == B_LE) cc = CC_LE;
+  else if (cond->builtin == B_GT) cc = CC_G;
+  else if (cond->builtin == B_GE) cc = CC_GE;
+  else if (cond->builtin == B_EQ) cc = CC_E;
+  else cc = CC_NE;
+  *out_cc = cc;
+  *out_imm = imm;
+  return 1;
+}
 
 static void assign_slots_pat(FuncInst *fn, Pat *p);
 static void assign_slots_e(FuncInst *fn, E *e);
@@ -11627,6 +11735,71 @@ static void assign_slots_e(FuncInst *fn, E *e) {
   if (e->pat) assign_slots_pat(fn, e->pat);
 }
 
+/* Callee-saved register pool for local variables in native codegen. */
+static const int g_var_regs[] = { R_12, R_13, R_14, R_15, R_BX };
+#define N_VAR_REGS ((int)(sizeof(g_var_regs) / sizeof(g_var_regs[0])))
+
+static void mark_addr_taken_vars(E *e) {
+  if (!e) return;
+  if (e->kind == E_VAR) {
+    if (e->var) e->var->addr_taken = 1;
+    return;
+  }
+  mark_addr_taken_vars(e->a);
+  mark_addr_taken_vars(e->b);
+  mark_addr_taken_vars(e->c);
+  for (int i = 0; i < e->nargs; i++) mark_addr_taken_vars(e->args[i]);
+  for (int i = 0; i < e->narms; i++) {
+    mark_addr_taken_vars(e->arms[i].guard);
+    mark_addr_taken_vars(e->arms[i].body);
+  }
+}
+
+static void scan_addr_taken_e(E *e) {
+  if (!e) return;
+  if (e->kind == E_ADDR) mark_addr_taken_vars(e->a);
+  scan_addr_taken_e(e->a);
+  scan_addr_taken_e(e->b);
+  scan_addr_taken_e(e->c);
+  for (int i = 0; i < e->nargs; i++) scan_addr_taken_e(e->args[i]);
+  for (int i = 0; i < e->narms; i++) {
+    scan_addr_taken_e(e->arms[i].guard);
+    scan_addr_taken_e(e->arms[i].body);
+  }
+}
+
+static void assign_regs(FuncInst *fn) {
+  scan_addr_taken_e(fn->body_expr);
+  int next = 0;
+  for (int i = 0; i < fn->nlocals && next < N_VAR_REGS; i++) {
+    Var *v = fn->locals[i];
+    if (!v || v->owner != fn || v->is_captured || v->addr_taken) continue;
+    if (v->is_global_const || v->is_closure_var || v->mode == V_EDIT) continue;
+    if (v->slot < 0) continue;
+    v->reg = g_var_regs[next++];
+  }
+}
+
+static int var_reg_save_slot(FuncInst *fn, int reg) {
+  for (int i = 0; i < N_VAR_REGS; i++)
+    if (g_var_regs[i] == reg) return fn->n_slots + 256 + i;
+  return -1;
+}
+
+static void emit_var_save_regs(FuncInst *fn, int save) {
+  for (int i = 0; i < N_VAR_REGS; i++) {
+    int used = 0;
+    for (int j = 0; j < fn->nlocals; j++) {
+      Var *v = fn->locals[j];
+      if (v && v->owner == fn && v->reg == g_var_regs[i]) { used = 1; break; }
+    }
+    if (!used) continue;
+    int slot = fn->n_slots + 256 + i;
+    if (save) emit_store_slot(slot, g_var_regs[i]);
+    else emit_load_slot(g_var_regs[i], slot);
+  }
+}
+
 static void emit_expr(FuncInst *fn, E *e);
 static void ensure_const_data(ConstDecl *c);
 static void emit_to_text(FuncInst *fn, E *e);
@@ -11641,20 +11814,35 @@ static void emit_var_cell_ptr(FuncInst *fn, Var *v, int dst) {
     emit_mov_r_mem(dst, dst, 8 + 8 * idx);
   }
 }
-static void emit_var_load(FuncInst *fn, Var *v) {
-  if (v->owner == fn && v->is_captured) {
-    emit_load_slot(R_AX, v->slot);
-    emit_mov_r_mem(R_AX, R_AX, 0);
-  } else if (v->owner != fn) {
-    emit_var_cell_ptr(fn, v, R_AX);
-    emit_mov_r_mem(R_AX, R_AX, 0);
-  } else {
-    emit_load_slot(R_AX, v->slot);
+static void emit_var_load_reg(FuncInst *fn, Var *v, int dst) {
+  if (v->owner == fn && v->reg >= 0) {
+    emit_mov_rr(dst, v->reg);
+    return;
   }
+  if (v->owner == fn && v->is_captured) {
+    emit_load_slot(dst, v->slot);
+    emit_mov_r_mem(dst, dst, 0);
+  } else if (v->owner != fn) {
+    int idx = inst_find_capture(fn, v);
+    if (idx < 0) die_fmt("internal: missing capture for '%s' in %s", v->name, fn->name ? fn->name : "?");
+    emit_mov_r_mem(dst, R_BP, 16);
+    emit_mov_r_mem(dst, dst, 8 + 8 * idx);
+    emit_mov_r_mem(dst, dst, 0);
+  } else {
+    emit_load_slot(dst, v->slot);
+  }
+}
+static void emit_var_load(FuncInst *fn, Var *v) {
+  emit_var_load_reg(fn, v, R_AX);
 }
 static void emit_var_store(FuncInst *fn, Var *v) {
   /* value in RAX */
   if (v->mode == V_EDIT) {
+    if (v->owner == fn && v->reg >= 0) {
+      emit_mov_rr(R_CX, v->reg);
+      emit_mov_mem_r(R_CX, 0, R_AX);
+      return;
+    }
     emit_push(R_AX);
     emit_var_load(fn, v); /* stored edit pointer */
     emit_mov_rr(R_CX, R_AX);
@@ -11662,7 +11850,9 @@ static void emit_var_store(FuncInst *fn, Var *v) {
     emit_mov_mem_r(R_CX, 0, R_AX);
     return;
   }
-  if (v->owner == fn && v->is_captured) {
+  if (v->owner == fn && v->reg >= 0) {
+    emit_mov_rr(v->reg, R_AX);
+  } else if (v->owner == fn && v->is_captured) {
     emit_load_slot(R_CX, v->slot);
     emit_mov_mem_r(R_CX, 0, R_AX);
   } else if (v->owner != fn) {
@@ -11674,7 +11864,9 @@ static void emit_var_store(FuncInst *fn, Var *v) {
 }
 static void emit_var_init(FuncInst *fn, Var *v) {
   /* value in RAX; allocates a fresh cell if captured in this function */
-  if (v->owner == fn && v->is_captured) {
+  if (v->owner == fn && v->reg >= 0) {
+    emit_mov_rr(v->reg, R_AX);
+  } else if (v->owner == fn && v->is_captured) {
     emit_push(R_AX);
     emit_mov_r_imm32(R_DI, 8);
     emit_call_label(RT.alloc);
@@ -11689,6 +11881,8 @@ static void emit_var_init(FuncInst *fn, Var *v) {
 }
 static void emit_var_addr(FuncInst *fn, Var *v) {
   /* address of the value storage */
+  if (v->owner == fn && v->reg >= 0)
+    die_fmt("internal: address taken of register variable '%s'", v->name);
   if (v->owner == fn && v->is_captured) {
     emit_load_slot(R_AX, v->slot);
   } else if (v->owner != fn) {
@@ -11697,6 +11891,383 @@ static void emit_var_addr(FuncInst *fn, Var *v) {
     emit_lea(R_AX, R_BP, slot_disp(v->slot));
   }
 }
+
+static void emit_mov_imm_reg(int dst, uint64_t v) {
+  if (v <= 0xffffffffULL) emit_mov_r_imm32(dst, (uint32_t)v);
+  else emit_mov_r_imm64(dst, v);
+}
+
+static int int_const_i32(E *e, int32_t *out);
+
+static int expr_is_simple(E *e) {
+  if (!e) return 0;
+  switch (e->kind) {
+    case E_INT: case E_UINT: case E_FLOAT: case E_BOOL: case E_CHAR:
+    case E_STR: case E_UNIT: case E_CONST: case E_FUNC_VALUE: case E_VAR:
+      return 1;
+    case E_BUILTIN:
+      if (e->nargs == 1 && (e->builtin == B_LIST_LEN || e->builtin == B_TEXT_LEN))
+        return expr_is_simple(e->args[0]);
+      if (e->nargs == 2 && (e->builtin == B_ADD || e->builtin == B_SUB)) {
+        Type *ty = type_resolve(e->ty);
+        int32_t iv = 0;
+        if (ty && ty->kind != TY_FLOAT && int_const_i32(e->args[1], &iv) &&
+            expr_is_simple(e->args[0]))
+          return 1;
+      }
+      return 0;
+    default:
+      return 0;
+  }
+}
+
+/* Emit a side-effect-free leaf expression into dst without clobbering other
+   caller-saved registers. Returns 0 without emitting if unsupported. */
+static int emit_simple_to_reg(FuncInst *fn, E *e, int dst) {
+  if (!e) return 0;
+  switch (e->kind) {
+    case E_INT:
+      emit_mov_imm_reg(dst, (uint64_t)e->ival);
+      return 1;
+    case E_UINT:
+      emit_mov_imm_reg(dst, e->uval);
+      return 1;
+    case E_FLOAT: {
+      uint64_t bits = 0;
+      memcpy(&bits, &e->fval, 8);
+      emit_mov_imm_reg(dst, bits);
+      return 1;
+    }
+    case E_BOOL:
+      emit_mov_r_imm32(dst, e->bval ? 1 : 0);
+      return 1;
+    case E_CHAR:
+      emit_mov_r_imm32(dst, (uint32_t)e->ch);
+      return 1;
+    case E_UNIT:
+      emit_xor_rr(dst, dst);
+      return 1;
+    case E_STR: {
+      int l = intern_text_label(e->str, e->slen);
+      emit_mov_r_label(dst, l, 0);
+      return 1;
+    }
+    case E_FUNC_VALUE: {
+      int cl = func_closure_label(e->callee);
+      emit_mov_r_label(dst, cl, 0);
+      return 1;
+    }
+    case E_CONST: {
+      ConstDecl *c = e->const_decl;
+      if (!c->data_label) ensure_const_data(c);
+      if (!c->data_label) die_loc(e->loc, "internal: uninitialized constant %s", c->name);
+      emit_mov_r_label(dst, c->data_label, 0);
+      emit_mov_r_mem(dst, dst, 0);
+      return 1;
+    }
+    case E_VAR:
+      emit_var_load_reg(fn, e->var, dst);
+      return 1;
+    case E_BUILTIN:
+      if (e->nargs == 1 && (e->builtin == B_LIST_LEN || e->builtin == B_TEXT_LEN)) {
+        if (!expr_is_simple(e->args[0])) return 0;
+        emit_simple_to_reg(fn, e->args[0], dst);
+        emit_mov_r_mem(dst, dst, 0);
+        return 1;
+      }
+      if (e->nargs == 2 && (e->builtin == B_ADD || e->builtin == B_SUB)) {
+        Type *ty = type_resolve(e->ty);
+        int32_t iv = 0;
+        if ((!ty || ty->kind == TY_FLOAT) ||
+            !int_const_i32(e->args[1], &iv) || !expr_is_simple(e->args[0]))
+          return 0;
+        E *left = e->args[0];
+        if (e->builtin == B_ADD) {
+          if (left->kind == E_VAR && left->var->owner == fn && left->var->reg >= 0) {
+            emit_lea(dst, left->var->reg, iv);
+          } else {
+            emit_simple_to_reg(fn, left, dst);
+            emit_add_imm(dst, iv);
+          }
+        } else {
+          if (left->kind == E_VAR && left->var->owner == fn && left->var->reg >= 0) {
+            if (iv != INT32_MIN) emit_lea(dst, left->var->reg, -iv);
+            else {
+              emit_mov_rr(dst, left->var->reg);
+              emit_sub_imm(dst, iv);
+            }
+          } else {
+            emit_simple_to_reg(fn, left, dst);
+            emit_sub_imm(dst, iv);
+          }
+        }
+        return 1;
+      }
+      return 0;
+    default:
+      return 0;
+  }
+}
+
+static int int_const_i32(E *e, int32_t *out) {
+  if (!e) return 0;
+  if (e->kind == E_INT && e->ival >= INT32_MIN && e->ival <= INT32_MAX) {
+    *out = (int32_t)e->ival;
+    return 1;
+  }
+  if (e->kind == E_UINT && e->uval <= (uint64_t)INT32_MAX) {
+    *out = (int32_t)e->uval;
+    return 1;
+  }
+  return 0;
+}
+
+static void emit_cmp_operands(FuncInst *fn, E *e, int allow_imm,
+                              int *right_imm, int32_t *immval) {
+  E *left = e->args[0];
+  E *right = e->args[1];
+  *right_imm = 0;
+  if (expr_is_simple(right)) {
+    if (expr_is_simple(left)) emit_simple_to_reg(fn, left, R_8);
+    else {
+      emit_expr(fn, left);
+      emit_mov_rr(R_8, R_AX);
+    }
+    if (allow_imm && int_const_i32(right, immval)) {
+      *right_imm = 1;
+      return;
+    }
+    emit_simple_to_reg(fn, right, R_9);
+    return;
+  }
+  if (expr_is_simple(left)) emit_simple_to_reg(fn, left, R_AX);
+  else emit_expr(fn, left);
+  emit_push(R_AX);
+  emit_expr(fn, right);
+  emit_mov_rr(R_9, R_AX);
+  emit_pop(R_8);
+}
+
+static int cc_inverse(int cc) {
+  if (cc == CC_L) return CC_GE;
+  if (cc == CC_LE) return CC_G;
+  if (cc == CC_G) return CC_LE;
+  if (cc == CC_GE) return CC_L;
+  if (cc == CC_E) return CC_NE;
+  return CC_E;
+}
+
+static void emit_cond_jump(FuncInst *fn, E *cond, int lbl, int jump_true) {
+  if (cond && cond->kind == E_BUILTIN &&
+      cond->builtin >= B_LT && cond->builtin <= B_NE) {
+    Type *ot = type_resolve(cond->args[0]->ty);
+    if (ot->kind == TY_VIEW || ot->kind == TY_EDIT) ot = type_resolve(ot->elem);
+    int is_text_eq = ot->kind == TY_TEXT &&
+                     (cond->builtin == B_EQ || cond->builtin == B_NE);
+    if (!is_text_eq && ot->kind != TY_FLOAT) {
+      int cc = CC_E;
+      if (cond->builtin == B_LT) cc = CC_L;
+      else if (cond->builtin == B_LE) cc = CC_LE;
+      else if (cond->builtin == B_GT) cc = CC_G;
+      else if (cond->builtin == B_GE) cc = CC_GE;
+      else if (cond->builtin == B_EQ) cc = CC_E;
+      else cc = CC_NE;
+      int jcc = jump_true ? cc : cc_inverse(cc);
+      E *left = cond->args[0];
+      E *right = cond->args[1];
+      int lreg = (left->kind == E_VAR && left->var->owner == fn &&
+                  left->var->reg >= 0) ? left->var->reg : -1;
+      int32_t imm = 0;
+      if (lreg >= 0 && int_const_i32(right, &imm)) {
+        emit_cmp_imm(lreg, imm);
+        emit_jcc_label(jcc, lbl);
+        return;
+      }
+      if (lreg >= 0 && expr_is_simple(right)) {
+        int rreg = (right->kind == E_VAR && right->var->owner == fn &&
+                    right->var->reg >= 0) ? right->var->reg : -1;
+        if (rreg >= 0) emit_cmp_rr(lreg, rreg);
+        else {
+          emit_simple_to_reg(fn, right, R_9);
+          emit_cmp_rr(lreg, R_9);
+        }
+        emit_jcc_label(jcc, lbl);
+        return;
+      }
+      int right_imm = 0;
+      emit_cmp_operands(fn, cond, 1, &right_imm, &imm);
+      if (right_imm) emit_cmp_imm(R_8, imm);
+      else emit_cmp_rr(R_8, R_9);
+      emit_jcc_label(jcc, lbl);
+      return;
+    }
+  }
+  emit_expr(fn, cond);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(jump_true ? CC_NE : CC_E, lbl);
+}
+
+static int expr_writes_var(E *e, Var *v) {
+  if (!e) return 0;
+  if (e->kind == E_ASSIGN_VAR && e->var == v) return 1;
+  if (expr_writes_var(e->a, v) || expr_writes_var(e->b, v) ||
+      expr_writes_var(e->c, v)) return 1;
+  for (int i = 0; i < e->nargs; i++)
+    if (expr_writes_var(e->args[i], v)) return 1;
+  for (int i = 0; i < e->narms; i++)
+    if (expr_writes_var(e->arms[i].guard, v) ||
+        expr_writes_var(e->arms[i].body, v)) return 1;
+  return 0;
+}
+
+static void emit_list_push_inline(int list_reg, int val_reg) {
+  int slow = asm_new_label(), done = asm_new_label();
+  emit_mov_r_mem(R_AX, list_reg, 0);
+  emit_mov_r_mem(R_CX, list_reg, 8);
+  emit_cmp_rr(R_AX, R_CX);
+  emit_jcc_label(CC_GE, slow);
+  emit_mov_r_mem(R_DX, list_reg, 16);
+  emit_mov_mem_index_r(R_DX, R_AX, 3, 0, val_reg);
+  emit_add_imm(R_AX, 1);
+  emit_mov_mem_r(list_reg, 0, R_AX);
+  emit_jmp_label(done);
+  asm_bind_code(slow);
+  emit_mov_rr(R_DI, list_reg);
+  emit_mov_rr(R_SI, val_reg);
+  emit_call_label(RT.list_push);
+  asm_bind_code(done);
+}
+
+static void emit_builtin_push(FuncInst *fn, E *e) {
+  if (expr_is_simple(e->args[0]) && expr_is_simple(e->args[1])) {
+    int lreg = R_DI, vreg = R_SI;
+    if (e->args[0]->kind == E_VAR && e->args[0]->var->owner == fn &&
+        e->args[0]->var->reg >= 0)
+      lreg = e->args[0]->var->reg;
+    else
+      emit_simple_to_reg(fn, e->args[0], R_DI);
+    if (e->args[1]->kind == E_VAR && e->args[1]->var->owner == fn &&
+        e->args[1]->var->reg >= 0)
+      vreg = e->args[1]->var->reg;
+    else
+      emit_simple_to_reg(fn, e->args[1], R_SI);
+    emit_list_push_inline(lreg, vreg);
+    return;
+  }
+  emit_expr(fn, e->args[0]);
+  emit_push(R_AX);
+  emit_expr(fn, e->args[1]);
+  emit_mov_rr(R_SI, R_AX);
+  emit_pop(R_DI);
+  emit_list_push_inline(R_DI, R_SI);
+}
+
+static void emit_expr_stmt(FuncInst *fn, E *e) {
+  if (!e) return;
+  if (e->kind == E_DO) {
+    for (int i = 0; i < e->nargs; i++) emit_expr_stmt(fn, e->args[i]);
+    return;
+  }
+  if (e->kind == E_BUILTIN && e->builtin == B_PUSH) {
+    emit_builtin_push(fn, e);
+    return;
+  }
+  if (e->kind == E_ASSIGN_VAR) {
+    Var *v = e->var;
+    E *rhs = e->a;
+    if (v->owner == fn && v->reg >= 0 && rhs && rhs->kind == E_BUILTIN &&
+        rhs->nargs == 2 && rhs->args[0]->kind == E_VAR &&
+        rhs->args[0]->var == v &&
+        (rhs->builtin == B_ADD || rhs->builtin == B_SUB ||
+         rhs->builtin == B_MUL || rhs->builtin == B_DIV ||
+         rhs->builtin == B_MOD)) {
+      E *right = rhs->args[1];
+      if (expr_is_simple(right)) {
+        int32_t iv = 0;
+        if ((rhs->builtin == B_ADD || rhs->builtin == B_SUB) &&
+            int_const_i32(right, &iv)) {
+          if (rhs->builtin == B_ADD) emit_add_imm(v->reg, iv);
+          else emit_sub_imm(v->reg, iv);
+          return;
+        }
+        if (rhs->builtin == B_ADD) {
+          if (right->kind == E_VAR && right->var->owner == fn && right->var->reg >= 0)
+            emit_add_rr(v->reg, right->var->reg);
+          else {
+            emit_simple_to_reg(fn, right, R_9);
+            emit_add_rr(v->reg, R_9);
+          }
+          return;
+        }
+        if (rhs->builtin == B_SUB) {
+          if (right->kind == E_VAR && right->var->owner == fn && right->var->reg >= 0)
+            emit_sub_rr(v->reg, right->var->reg);
+          else {
+            emit_simple_to_reg(fn, right, R_9);
+            emit_sub_rr(v->reg, R_9);
+          }
+          return;
+        }
+        if (rhs->builtin == B_MUL) {
+          if (right->kind == E_VAR && right->var->owner == fn && right->var->reg >= 0)
+            emit_imul_rr(v->reg, right->var->reg);
+          else {
+            emit_simple_to_reg(fn, right, R_9);
+            emit_imul_rr(v->reg, R_9);
+          }
+          return;
+        }
+        if (rhs->builtin == B_DIV || rhs->builtin == B_MOD) {
+          Type *ty = type_resolve(rhs->ty);
+          int is_u64 = ty && ty->kind == TY_U64;
+          emit_mov_rr(R_AX, v->reg);
+          emit_simple_to_reg(fn, right, R_CX);
+          emit_div_r(R_CX, !is_u64);
+          emit_mov_rr(v->reg, rhs->builtin == B_MOD ? R_DX : R_AX);
+          return;
+        }
+      } else if (!expr_writes_var(right, v)) {
+        emit_expr(fn, right);
+        if (rhs->builtin == B_ADD) {
+          emit_add_rr(R_AX, v->reg);
+          emit_mov_rr(v->reg, R_AX);
+          return;
+        }
+        if (rhs->builtin == B_MUL) {
+          emit_imul_rr(R_AX, v->reg);
+          emit_mov_rr(v->reg, R_AX);
+          return;
+        }
+        if (rhs->builtin == B_SUB) {
+          emit_mov_rr(R_9, R_AX);
+          emit_mov_rr(R_AX, v->reg);
+          emit_sub_rr(R_AX, R_9);
+          emit_mov_rr(v->reg, R_AX);
+          return;
+        }
+        if (rhs->builtin == B_DIV || rhs->builtin == B_MOD) {
+          Type *ty = type_resolve(rhs->ty);
+          int is_u64 = ty && ty->kind == TY_U64;
+          emit_mov_rr(R_CX, R_AX);
+          emit_mov_rr(R_AX, v->reg);
+          emit_div_r(R_CX, !is_u64);
+          emit_mov_rr(v->reg, rhs->builtin == B_MOD ? R_DX : R_AX);
+          return;
+        }
+      }
+    }
+    emit_expr(fn, e->a);
+    emit_var_store(fn, v);
+    return;
+  }
+  if (e->kind == E_LET) {
+    emit_expr(fn, e->a);
+    emit_var_init(fn, e->var);
+    return;
+  }
+  emit_expr(fn, e);
+}
+
 static void emit_lvalue_addr(FuncInst *fn, E *e) {
   if (e->kind == E_VAR) {
     emit_var_addr(fn, e->var);
@@ -12034,6 +12605,7 @@ static void emit_to_text(FuncInst *fn, E *e) {
     emit_mov_r_mem(R_AX, R_AX, 0);
     t = type_resolve(t->elem);
   }
+  if (t->kind == TY_TEXT) return;
   int prev = fn->scratch_next;
   int slot = scratch_new(fn);
   emit_store_slot(slot, R_AX);
@@ -12133,13 +12705,12 @@ static void emit_expr(FuncInst *fn, E *e) {
       return;
     case E_DO:
       if (e->nargs == 0) { emit_xor_eax_eax(); return; }
-      for (int i = 0; i < e->nargs; i++) emit_expr(fn, e->args[i]);
+      for (int i = 0; i < e->nargs - 1; i++) emit_expr_stmt(fn, e->args[i]);
+      emit_expr(fn, e->args[e->nargs - 1]);
       return;
     case E_IF: {
       int lelse = asm_new_label(), lend = asm_new_label();
-      emit_expr(fn, e->a);
-      emit_test_rr(R_AX, R_AX);
-      emit_jcc_label(CC_E, lelse);
+      emit_cond_jump(fn, e->a, lelse, 0);
       emit_expr(fn, e->b);
       emit_jmp_label(lend);
       asm_bind_code(lelse);
@@ -12148,15 +12719,14 @@ static void emit_expr(FuncInst *fn, E *e) {
       return;
     }
     case E_WHILE: {
-      int lstart = asm_new_label(), lend = asm_new_label();
+      int lcheck = asm_new_label(), lbody = asm_new_label(), lend = asm_new_label();
       e->asm_break_lbl = lend;
-      e->asm_continue_lbl = lstart;
-      asm_bind_code(lstart);
-      emit_expr(fn, e->a);
-      emit_test_rr(R_AX, R_AX);
-      emit_jcc_label(CC_E, lend);
-      emit_expr(fn, e->b);
-      emit_jmp_label(lstart);
+      e->asm_continue_lbl = lcheck;
+      emit_jmp_label(lcheck);
+      asm_bind_code(lbody);
+      emit_expr_stmt(fn, e->b);
+      asm_bind_code(lcheck);
+      emit_cond_jump(fn, e->a, lbody, 1);
       asm_bind_code(lend);
       emit_xor_eax_eax();
       return;
@@ -12192,6 +12762,47 @@ static void emit_expr(FuncInst *fn, E *e) {
       emit_call_label(RT.panic);
       return;
     case E_CALL: {
+      if (call_uses_fast_entry(fn, e->callee)) {
+        int fl = func_fast_label(e->callee);
+        if (e->nargs == 0) {
+          emit_call_label(fl);
+          return;
+        }
+        if (e->nargs == 1) {
+          if (expr_is_simple(e->args[0])) emit_simple_to_reg(fn, e->args[0], R_DI);
+          else {
+            emit_expr(fn, e->args[0]);
+            emit_mov_rr(R_DI, R_AX);
+          }
+          int gcc = 0; int32_t gimm = 0;
+          if (func_base_guard(e->callee, &gcc, &gimm)) {
+            int lcall = asm_new_label(), ldone = asm_new_label();
+            emit_cmp_imm(R_DI, gimm);
+            emit_jcc_label(cc_inverse(gcc), lcall);
+            emit_mov_rr(R_AX, R_DI);
+            emit_jmp_label(ldone);
+            asm_bind_code(lcall);
+            emit_call_label(fl);
+            asm_bind_code(ldone);
+            return;
+          }
+          emit_call_label(fl);
+          return;
+        }
+        emit_args_ltr_slots(fn, e->args, e->nargs);
+        for (int i = 0; i < e->nargs && i < 6; i++)
+          emit_load_slot(g_call_arg_regs[i], e->args[i]->slot);
+        emit_call_label(fl);
+        return;
+      }
+      if (e->nargs == 1) {
+        emit_expr(fn, e->args[0]);
+        emit_push(R_AX);
+        emit_push_zero();
+        emit_call_label(func_code_label(e->callee));
+        emit_add_rsp(16);
+        return;
+      }
       emit_args_ltr_slots(fn, e->args, e->nargs);
       emit_push_args_reverse(e->args, e->nargs);
       emit_push_zero();
@@ -12396,6 +13007,64 @@ static void emit_expr(FuncInst *fn, E *e) {
         emit_float_bin(fn, e, op);
         return;
       }
+      if (e->nargs == 2) {
+        E *left = e->args[0];
+        E *right = e->args[1];
+        int32_t iv = 0;
+        if ((e->builtin == B_ADD || e->builtin == B_SUB) && int_const_i32(right, &iv)) {
+          if (left->kind == E_VAR && left->var->owner == fn && left->var->reg >= 0) {
+            if (e->builtin == B_ADD)
+              emit_lea(R_AX, left->var->reg, iv);
+            else if (iv != INT32_MIN)
+              emit_lea(R_AX, left->var->reg, -iv);
+            else {
+              emit_mov_rr(R_AX, left->var->reg);
+              emit_sub_imm(R_AX, iv);
+            }
+            return;
+          }
+          if (expr_is_simple(left)) emit_simple_to_reg(fn, left, R_AX);
+          else emit_expr(fn, left);
+          if (e->builtin == B_ADD) emit_add_imm(R_AX, iv);
+          else emit_sub_imm(R_AX, iv);
+          return;
+        }
+        if (expr_is_simple(right)) {
+          if (expr_is_simple(left)) emit_simple_to_reg(fn, left, R_AX);
+          else emit_expr(fn, left);
+          if (e->builtin == B_DIV || e->builtin == B_MOD) {
+            emit_simple_to_reg(fn, right, R_CX);
+            emit_div_r(R_CX, !is_u64);
+            if (e->builtin == B_MOD) emit_mov_rr(R_AX, R_DX);
+            return;
+          }
+          emit_simple_to_reg(fn, right, R_9);
+          if (e->builtin == B_ADD) emit_add_rr(R_AX, R_9);
+          else if (e->builtin == B_SUB) emit_sub_rr(R_AX, R_9);
+          else emit_imul_rr(R_AX, R_9);
+          return;
+        }
+        if (expr_is_simple(left)) emit_simple_to_reg(fn, left, R_AX);
+        else emit_expr(fn, left);
+        emit_push(R_AX);
+        emit_expr(fn, right);
+        if (e->builtin == B_ADD || e->builtin == B_MUL) {
+          emit_pop(R_8);
+          if (e->builtin == B_ADD) emit_add_rr(R_AX, R_8);
+          else emit_imul_rr(R_AX, R_8);
+          return;
+        }
+        emit_mov_rr(R_9, R_AX);
+        emit_pop(R_8);
+        emit_mov_rr(R_AX, R_8);
+        if (e->builtin == B_SUB) emit_sub_rr(R_AX, R_9);
+        else {
+          emit_mov_rr(R_CX, R_9);
+          emit_div_r(R_CX, !is_u64);
+          if (e->builtin == B_MOD) emit_mov_rr(R_AX, R_DX);
+        }
+        return;
+      }
       emit_expr(fn, e->args[0]);
       for (int i = 1; i < e->nargs; i++) {
         emit_push(R_AX);
@@ -12417,12 +13086,11 @@ static void emit_expr(FuncInst *fn, E *e) {
     case B_LT: case B_LE: case B_GT: case B_GE: case B_EQ: case B_NE: {
       Type *ot = type_resolve(e->args[0]->ty);
       if (ot->kind == TY_VIEW || ot->kind == TY_EDIT) ot = type_resolve(ot->elem);
-      emit_expr(fn, e->args[0]);
-      emit_push(R_AX);
-      emit_expr(fn, e->args[1]);
-      emit_mov_rr(R_9, R_AX);
-      emit_pop(R_8);
-      if (ot->kind == TY_TEXT && (e->builtin == B_EQ || e->builtin == B_NE)) {
+      int is_text_eq = ot->kind == TY_TEXT && (e->builtin == B_EQ || e->builtin == B_NE);
+      int allow_imm = !is_text_eq && ot->kind != TY_FLOAT;
+      int right_imm = 0; int32_t imm = 0;
+      emit_cmp_operands(fn, e, allow_imm, &right_imm, &imm);
+      if (is_text_eq) {
         emit_mov_rr(R_DI, R_8);
         emit_mov_rr(R_SI, R_9);
         emit_call_label(RT.text_eq);
@@ -12438,7 +13106,6 @@ static void emit_expr(FuncInst *fn, E *e) {
         emit_movq_xmm0_rax();
         emit_mov_rr(R_AX, R_9);
         emit_movq_xmm1_rax();
-        emit_xor_eax_eax();
         emit_ucomisd();
         int cc = CC_E;
         if (e->builtin == B_LT) cc = CC_B;
@@ -12458,8 +13125,8 @@ static void emit_expr(FuncInst *fn, E *e) {
       else if (e->builtin == B_GE) cc = CC_GE;
       else if (e->builtin == B_EQ) cc = CC_E;
       else cc = CC_NE;
-      emit_xor_eax_eax();
-      emit_cmp_rr(R_8, R_9);
+      if (right_imm) emit_cmp_imm(R_8, imm);
+      else emit_cmp_rr(R_8, R_9);
       emit_setcc_al(cc);
       emit_movzx_eax_al();
       return;
@@ -12616,11 +13283,24 @@ static void emit_expr(FuncInst *fn, E *e) {
     case B_AT: {
       Type *ct = type_resolve(e->args[0]->ty);
       if (ct->kind == TY_VIEW || ct->kind == TY_EDIT) ct = type_resolve(ct->elem);
-      emit_expr(fn, e->args[0]);
-      emit_push(R_AX);
-      emit_expr(fn, e->args[1]);
-      emit_mov_rr(R_SI, R_AX);
-      emit_pop(R_DI);
+      if (ct->kind != TY_TEXT &&
+          expr_is_simple(e->args[0]) && expr_is_simple(e->args[1])) {
+        emit_simple_to_reg(fn, e->args[0], R_AX);
+        emit_simple_to_reg(fn, e->args[1], R_9);
+        emit_mov_r_mem(R_AX, R_AX, 16);
+        emit_mov_r_mem_index(R_AX, R_AX, R_9, 3, 0);
+        return;
+      }
+      if (expr_is_simple(e->args[0]) && expr_is_simple(e->args[1])) {
+        emit_simple_to_reg(fn, e->args[0], R_DI);
+        emit_simple_to_reg(fn, e->args[1], R_SI);
+      } else {
+        emit_expr(fn, e->args[0]);
+        emit_push(R_AX);
+        emit_expr(fn, e->args[1]);
+        emit_mov_rr(R_SI, R_AX);
+        emit_pop(R_DI);
+      }
       if (ct->kind == TY_TEXT) emit_call_label(RT.text_at);
       else emit_call_label(RT.list_at);
       return;
@@ -12639,12 +13319,7 @@ static void emit_expr(FuncInst *fn, E *e) {
       return;
     }
     case B_PUSH:
-      emit_expr(fn, e->args[0]);
-      emit_push(R_AX);
-      emit_expr(fn, e->args[1]);
-      emit_mov_rr(R_SI, R_AX);
-      emit_pop(R_DI);
-      emit_call_label(RT.list_push);
+      emit_builtin_push(fn, e);
       emit_xor_eax_eax();
       return;
     case B_POP:
@@ -12844,12 +13519,393 @@ static void emit_expr(FuncInst *fn, E *e) {
   }
 }
 
+typedef struct OptEnv {
+  Var *vars[64];
+  int64_t vals[64];
+  int n;
+} OptEnv;
+
+static int opt_env_get(OptEnv *env, Var *v, int64_t *out) {
+  for (int i = 0; i < env->n; i++) {
+    if (env->vars[i] == v) { *out = env->vals[i]; return 1; }
+  }
+  return 0;
+}
+static void opt_env_set(OptEnv *env, Var *v, int64_t val) {
+  for (int i = 0; i < env->n; i++) {
+    if (env->vars[i] == v) { env->vals[i] = val; return; }
+  }
+  if (env->n < 64) {
+    env->vars[env->n] = v;
+    env->vals[env->n] = val;
+    env->n++;
+  }
+}
+static void opt_env_del(OptEnv *env, Var *v) {
+  for (int i = 0; i < env->n; i++) {
+    if (env->vars[i] == v) {
+      env->vars[i] = env->vars[env->n - 1];
+      env->vals[i] = env->vals[env->n - 1];
+      env->n--;
+      return;
+    }
+  }
+}
+static int opt_var_safe(Var *v) {
+  if (!v || v->is_captured || v->addr_taken || v->is_global_const ||
+      v->is_closure_var || v->mode == V_EDIT || v->mode == V_VIEW) return 0;
+  Type *t = type_resolve(v->type);
+  return t && t->kind == TY_INT;
+}
+static int opt_const_eval(E *e, OptEnv *env, int64_t *out) {
+  if (!e) return 0;
+  if (e->kind == E_INT) { *out = e->ival; return 1; }
+  if (e->kind == E_UINT && e->uval <= (uint64_t)INT64_MAX) {
+    *out = (int64_t)e->uval;
+    return 1;
+  }
+  if (e->kind == E_VAR && opt_var_safe(e->var))
+    return opt_env_get(env, e->var, out);
+  return 0;
+}
+static int opt_int_literal(E *e, int64_t *out) {
+  if (!e) return 0;
+  if (e->kind == E_INT) { *out = e->ival; return 1; }
+  if (e->kind == E_UINT && e->uval <= (uint64_t)INT64_MAX) {
+    *out = (int64_t)e->uval;
+    return 1;
+  }
+  return 0;
+}
+static void opt_collect_stmts(E *e, E **st, int *ns, int max) {
+  if (!e || *ns >= max) return;
+  if (e->kind == E_DO) {
+    for (int i = 0; i < e->nargs; i++) opt_collect_stmts(e->args[i], st, ns, max);
+  } else {
+    st[(*ns)++] = e;
+  }
+}
+static int opt_range_sum(int64_t first, int64_t last, uint64_t count, uint64_t *out) {
+  if (first < 0 || last < first) return 0;
+  uint64_t a = count;
+  uint64_t b = (uint64_t)first + (uint64_t)last;
+  if ((uint64_t)last > UINT64_MAX - (uint64_t)first) return 0;
+  if ((a & 1) == 0) a >>= 1;
+  else if ((b & 1) == 0) b >>= 1;
+  else return 0;
+  if (a != 0 && b > UINT64_MAX / a) return 0;
+  *out = a * b;
+  return 1;
+}
+static int try_fold_while(FuncInst *fn, E *e, OptEnv *env) {
+  if (!e || e->kind != E_WHILE || !e->a || e->a->kind != E_BUILTIN ||
+      e->a->builtin != B_LT || e->a->nargs != 2) return 0;
+  E *lv = e->a->args[0];
+  if (!lv || lv->kind != E_VAR || !lv->var) return 0;
+  Var *iv = lv->var;
+  if (iv->owner != fn || !opt_var_safe(iv)) return 0;
+  Type *it = type_resolve(iv->type);
+  if (!it || it->kind != TY_INT) return 0;
+  int64_t bound = 0;
+  if (!opt_int_literal(e->a->args[1], &bound) || bound < 0) return 0;
+  int64_t start = 0;
+  if (!opt_env_get(env, iv, &start) || start < 0 || start >= bound) return 0;
+  E *st[4];
+  int ns = 0;
+  opt_collect_stmts(e->b, st, &ns, 4);
+  if (ns != 2) return 0;
+  E *inc_stmt = NULL, *acc_stmt = NULL;
+  int inc_idx = -1, acc_idx = -1;
+  for (int i = 0; i < 2; i++) {
+    E *s = st[i];
+    if (!s || s->kind != E_ASSIGN_VAR || !s->var || !s->a ||
+        s->a->kind != E_BUILTIN || s->a->builtin != B_ADD || s->a->nargs != 2)
+      return 0;
+  }
+  for (int i = 0; i < 2; i++) {
+    E *s = st[i];
+    E *a0 = s->a->args[0], *a1 = s->a->args[1];
+    int64_t one = 0;
+    int is_inc = 0;
+    if (a0 && a0->kind == E_VAR && a0->var == s->var &&
+        opt_int_literal(a1, &one) && one == 1) is_inc = 1;
+    if (a1 && a1->kind == E_VAR && a1->var == s->var &&
+        opt_int_literal(a0, &one) && one == 1) is_inc = 1;
+    if (is_inc) {
+      if (inc_stmt) return 0;
+      inc_stmt = s;
+      inc_idx = i;
+    }
+  }
+  if (!inc_stmt) return 0;
+  Var *inc_var = inc_stmt->var;
+  for (int i = 0; i < 2; i++) {
+    if (i == inc_idx) continue;
+    E *s = st[i];
+    if (!s->var || s->var == inc_var || !opt_var_safe(s->var)) return 0;
+    Type *at = type_resolve(s->var->type);
+    if (!at || at->kind != TY_INT) return 0;
+    E *a0 = s->a->args[0], *a1 = s->a->args[1];
+    int ok = 0;
+    if (a0 && a0->kind == E_VAR && a0->var == s->var &&
+        a1 && a1->kind == E_VAR && a1->var == inc_var) ok = 1;
+    if (a1 && a1->kind == E_VAR && a1->var == s->var &&
+        a0 && a0->kind == E_VAR && a0->var == inc_var) ok = 1;
+    if (!ok) return 0;
+    acc_stmt = s;
+    acc_idx = i;
+  }
+  if (!acc_stmt) return 0;
+  Var *acc = acc_stmt->var;
+  int64_t acc0 = 0;
+  if (!opt_env_get(env, acc, &acc0) || acc0 < 0) return 0;
+  uint64_t count = (uint64_t)bound - (uint64_t)start;
+  int acc_first = acc_idx < inc_idx;
+  int64_t first = acc_first ? start : start + 1;
+  int64_t last = acc_first ? bound - 1 : bound;
+  uint64_t sum = 0;
+  if (!opt_range_sum(first, last, count, &sum)) return 0;
+  if (sum > (uint64_t)INT64_MAX || (uint64_t)acc0 > (uint64_t)INT64_MAX - sum)
+    return 0;
+  int64_t final_acc = acc0 + (int64_t)sum;
+  int64_t final_iv = bound;
+  E *nacc = e_new(E_ASSIGN_VAR, e->loc, ty_unit);
+  nacc->var = acc;
+  E *vacc = e_new(E_INT, e->loc, acc->type);
+  vacc->ival = final_acc;
+  nacc->a = vacc;
+  E *niv = e_new(E_ASSIGN_VAR, e->loc, ty_unit);
+  niv->var = inc_var;
+  E *viv = e_new(E_INT, e->loc, inc_var->type);
+  viv->ival = final_iv;
+  niv->a = viv;
+  e->kind = E_DO;
+  e->a = NULL;
+  e->b = NULL;
+  e->c = NULL;
+  e->pat = NULL;
+  e->nargs = 2;
+  e->args = xmalloc(sizeof(E *) * 2);
+  e->args[0] = nacc;
+  e->args[1] = niv;
+  opt_env_set(env, acc, final_acc);
+  opt_env_set(env, inc_var, final_iv);
+  return 1;
+}
+
+static void opt_expr(FuncInst *fn, E *e, OptEnv *env);
+
+static void opt_leaf_update(FuncInst *fn, E *e, OptEnv *env) {
+  if (!e) return;
+  if (e->kind == E_LET) {
+    E *rhs = e->a;
+    if (rhs && (rhs->kind == E_INT || rhs->kind == E_UINT)) {
+      if (opt_var_safe(e->var)) {
+        int64_t v = 0;
+        if (opt_const_eval(rhs, env, &v)) opt_env_set(env, e->var, v);
+        else opt_env_del(env, e->var);
+      }
+    } else if (rhs && rhs->kind == E_VAR) {
+      OptEnv tmp = *env;
+      opt_expr(fn, rhs, &tmp);
+      int64_t v = 0;
+      if (opt_var_safe(e->var) && opt_const_eval(rhs, &tmp, &v))
+        opt_env_set(env, e->var, v);
+      else if (e->var) opt_env_del(env, e->var);
+    } else {
+      OptEnv tmp = *env;
+      opt_expr(fn, rhs, &tmp);
+      env->n = 0;
+      int64_t v = 0;
+      if (opt_var_safe(e->var) && opt_const_eval(rhs, env, &v))
+        opt_env_set(env, e->var, v);
+    }
+  } else if (e->kind == E_ASSIGN_VAR) {
+    E *rhs = e->a;
+    if (rhs && (rhs->kind == E_INT || rhs->kind == E_UINT)) {
+      if (opt_var_safe(e->var)) {
+        int64_t v = 0;
+        if (opt_const_eval(rhs, env, &v)) opt_env_set(env, e->var, v);
+        else opt_env_del(env, e->var);
+      }
+    } else if (rhs && rhs->kind == E_VAR) {
+      int64_t v = 0;
+      if (opt_var_safe(e->var) && opt_const_eval(rhs, env, &v))
+        opt_env_set(env, e->var, v);
+      else if (e->var) opt_env_del(env, e->var);
+    } else {
+      OptEnv tmp = *env;
+      opt_expr(fn, rhs, &tmp);
+      env->n = 0;
+      int64_t v = 0;
+      if (opt_var_safe(e->var) && opt_const_eval(rhs, env, &v))
+        opt_env_set(env, e->var, v);
+    }
+  }
+}
+
+static void opt_expr(FuncInst *fn, E *e, OptEnv *env) {
+  if (!e) return;
+  switch (e->kind) {
+    case E_DO:
+      for (int i = 0; i < e->nargs; i++) opt_expr(fn, e->args[i], env);
+      return;
+    case E_LET:
+    case E_ASSIGN_VAR:
+      opt_leaf_update(fn, e, env);
+      return;
+    case E_WHILE:
+      if (!try_fold_while(fn, e, env)) {
+        OptEnv ce = *env;
+        opt_expr(fn, e->a, &ce);
+        OptEnv be = *env;
+        opt_expr(fn, e->b, &be);
+        env->n = 0;
+      }
+      return;
+    case E_IF:
+      opt_expr(fn, e->a, env);
+      {
+        OptEnv e1 = *env, e2 = *env;
+        opt_expr(fn, e->b, &e1);
+        opt_expr(fn, e->c, &e2);
+      }
+      env->n = 0;
+      return;
+    case E_LOOP:
+      {
+        OptEnv be = *env;
+        opt_expr(fn, e->b, &be);
+      }
+      env->n = 0;
+      return;
+    case E_FOR:
+      {
+        OptEnv ce = *env, be = *env;
+        opt_expr(fn, e->a, &ce);
+        opt_expr(fn, e->b, &be);
+      }
+      env->n = 0;
+      return;
+    case E_MATCH:
+      opt_expr(fn, e->a, env);
+      for (int i = 0; i < e->narms; i++) {
+        OptEnv ae = *env;
+        opt_expr(fn, e->arms[i].guard, &ae);
+        opt_expr(fn, e->arms[i].body, &ae);
+      }
+      env->n = 0;
+      return;
+    case E_TRY:
+      {
+        OptEnv te = *env;
+        opt_expr(fn, e->a, &te);
+      }
+      env->n = 0;
+      return;
+    case E_RETURN:
+    case E_PANIC:
+    case E_BREAK:
+    case E_CONTINUE:
+      if (e->a) {
+        OptEnv te = *env;
+        opt_expr(fn, e->a, &te);
+      }
+      return;
+    default: {
+      OptEnv te = *env;
+      opt_expr(fn, e->a, &te);
+      opt_expr(fn, e->b, &te);
+      opt_expr(fn, e->c, &te);
+      for (int i = 0; i < e->nargs; i++) opt_expr(fn, e->args[i], &te);
+      for (int i = 0; i < e->narms; i++) {
+        opt_expr(fn, e->arms[i].guard, &te);
+        opt_expr(fn, e->arms[i].body, &te);
+      }
+      return;
+    }
+  }
+}
+
+static void optimize_function(FuncInst *fn) {
+  if (!fn || !fn->body_expr) return;
+  scan_addr_taken_e(fn->body_expr);
+  OptEnv env;
+  env.n = 0;
+  opt_expr(fn, fn->body_expr, &env);
+}
+
+static int to_text_is_slot_free(E *e) {
+  while (e && e->kind == E_TO_TEXT) e = e->a;
+  if (!e) return 0;
+  Type *t = type_resolve(e->ty);
+  if (!t) return 0;
+  if (t->kind == TY_VIEW || t->kind == TY_EDIT) t = type_resolve(t->elem);
+  return t && t->kind == TY_TEXT;
+}
+
+static int expr_fits_frameless(FuncInst *fn, E *e) {
+  if (!e) return 1;
+  switch (e->kind) {
+    case E_CALL:
+      if (e->nargs > 1) return 0;
+      break;
+    case E_CALL_CLOSURE: case E_EXTERN: case E_RECORD: case E_CHOICE:
+    case E_TRY: case E_MATCH: case E_FOR: case E_MAKE_CLOSURE:
+    case E_SET_FIELD: case E_ADDR:
+      return 0;
+    case E_TO_TEXT:
+      if (!to_text_is_slot_free(e)) return 0;
+      break;
+    default:
+      break;
+  }
+  if (e->kind == E_BUILTIN) {
+    switch (e->builtin) {
+      case B_FORMAT: case B_TEXT_CONCAT: case B_TEXT_SLICE:
+      case B_TEXT_STARTS: case B_TEXT_ENDS: case B_TEXT_CONTAINS:
+      case B_TEXT_SPLIT: case B_SET_AT: case B_LIST_LITERAL:
+      case B_PROBLEM: case B_LIBRARY_CALL:
+        return 0;
+      case B_PRINTLN: case B_PANIC:
+        if (!e->nargs || !to_text_is_slot_free(e->args[0])) return 0;
+        break;
+      default:
+        break;
+    }
+  }
+  if (!expr_fits_frameless(fn, e->a) ||
+      !expr_fits_frameless(fn, e->b) ||
+      !expr_fits_frameless(fn, e->c)) return 0;
+  for (int i = 0; i < e->nargs; i++)
+    if (!expr_fits_frameless(fn, e->args[i])) return 0;
+  for (int i = 0; i < e->narms; i++)
+    if (!expr_fits_frameless(fn, e->arms[i].guard) ||
+        !expr_fits_frameless(fn, e->arms[i].body)) return 0;
+  return 1;
+}
+
+static int fn_fits_frameless(FuncInst *fn) {
+  if (!fn || fn->is_closure || fn->ncaptures > 0 || fn->is_extern) return 0;
+  for (int i = 0; i < fn->nlocals; i++) {
+    Var *v = fn->locals[i];
+    if (v && v->owner == fn && v->reg < 0) return 0;
+  }
+  for (int i = 0; i < fn->nparams; i++) {
+    Var *v = fn->param_vars[i];
+    if (!v || v->owner != fn || v->reg < 0) return 0;
+  }
+  return expr_fits_frameless(fn, fn->body_expr);
+}
+
 static void emit_func(FuncInst *fn) {
   if (!fn || fn->emitted || !fn->body_expr || fn->is_extern) return;
   fn->emitted = 1;
+  optimize_function(fn);
   assign_slots_e(fn, fn->body_expr);
+  assign_regs(fn);
   fn->scratch_next = 0;
-  int frame_bytes = 8 * (fn->n_slots + 256);
+  int frame_bytes = 8 * (fn->n_slots + 256 + N_VAR_REGS);
   frame_bytes = (frame_bytes + 15) & ~15;
   if (frame_bytes < 16) frame_bytes = 16;
   int code_lbl = func_code_label(fn);
@@ -12864,20 +13920,98 @@ static void emit_func(FuncInst *fn) {
     sym_record(code_lbl, sym_name);
     debug_record_func(code_lbl, fn);
   }
-  emit_push(R_BP);
-  emit_mov_rr(R_BP, R_SP);
-  emit_sub_rsp(frame_bytes);
+  int frameless = fn_fits_frameless(fn);
+  int used_regs[N_VAR_REGS];
+  int nused_regs = 0;
+  for (int i = 0; i < N_VAR_REGS; i++) {
+    used_regs[i] = 0;
+    if (!frameless) continue;
+    for (int j = 0; j < fn->nlocals; j++) {
+      Var *v = fn->locals[j];
+      if (v && v->owner == fn && v->reg == g_var_regs[i]) {
+        used_regs[i] = 1;
+        nused_regs++;
+        break;
+      }
+    }
+  }
   FuncInst *prev_fn = g_cur_fn;
   int prev_epi = g_cur_epilogue;
+  int prev_frameless = g_cur_frameless;
   g_cur_fn = fn;
   g_cur_epilogue = asm_new_label();
-  for (int i = 0; i < fn->nparams; i++) {
-    emit_mov_r_mem(R_AX, R_BP, 24 + 8 * i);
-    emit_var_init(fn, fn->param_vars[i]);
+  int fast_entry = func_can_fast_entry(fn);
+  int body_lbl = -1;
+  if (fast_entry) body_lbl = asm_new_label();
+  if (frameless) {
+    for (int i = 0; i < N_VAR_REGS; i++)
+      if (used_regs[i]) emit_push(g_var_regs[i]);
+    int pad = 0;
+    if (nused_regs % 2 == 0) {
+      emit_sub_rsp(8);
+      pad = 8;
+    }
+    int off = 8 * nused_regs + pad + 16;
+    for (int i = 0; i < fn->nparams; i++) {
+      Var *v = fn->param_vars[i];
+      if (!v || v->reg < 0) die_fmt("internal: frameless parameter without register");
+      emit_mov_r_mem(v->reg, R_SP, off + 8 * i);
+    }
+    if (fast_entry) {
+      emit_jmp_label(body_lbl);
+      asm_bind_code(func_fast_label(fn));
+      for (int i = 0; i < N_VAR_REGS; i++)
+        if (used_regs[i]) emit_push(g_var_regs[i]);
+      if (nused_regs % 2 == 0) emit_sub_rsp(8);
+      for (int i = 0; i < fn->nparams; i++) {
+        Var *v = fn->param_vars[i];
+        if (!v || v->reg < 0) die_fmt("internal: frameless fast parameter without register");
+        emit_mov_rr(v->reg, g_call_arg_regs[i]);
+      }
+      asm_bind_code(body_lbl);
+    }
+  } else {
+    emit_push(R_BP);
+    emit_mov_rr(R_BP, R_SP);
+    emit_sub_rsp(frame_bytes);
+    emit_var_save_regs(fn, 1);
+    for (int i = 0; i < fn->nparams; i++) {
+      Var *v = fn->param_vars[i];
+      if (v->owner == fn && v->reg >= 0) {
+        emit_mov_r_mem(v->reg, R_BP, 24 + 8 * i);
+      } else {
+        emit_mov_r_mem(R_AX, R_BP, 24 + 8 * i);
+        emit_var_init(fn, v);
+      }
+    }
+    if (fast_entry) {
+      emit_jmp_label(body_lbl);
+      asm_bind_code(func_fast_label(fn));
+      emit_push(R_BP);
+      emit_mov_rr(R_BP, R_SP);
+      emit_sub_rsp(frame_bytes);
+      emit_var_save_regs(fn, 1);
+      for (int i = 0; i < fn->nparams; i++) {
+        Var *v = fn->param_vars[i];
+        if (v->owner == fn && v->reg >= 0) emit_mov_rr(v->reg, g_call_arg_regs[i]);
+        else emit_store_slot(v->slot, g_call_arg_regs[i]);
+      }
+      asm_bind_code(body_lbl);
+    }
   }
+  g_cur_frameless = frameless;
   emit_expr(fn, fn->body_expr);
+  g_cur_frameless = prev_frameless;
   asm_bind_code(g_cur_epilogue);
-  emit_leave_ret();
+  if (frameless) {
+    if (nused_regs % 2 == 0) emit_add_rsp(8);
+    for (int i = N_VAR_REGS - 1; i >= 0; i--)
+      if (used_regs[i]) emit_pop(g_var_regs[i]);
+    emit_ret();
+  } else {
+    emit_var_save_regs(fn, 0);
+    emit_leave_ret();
+  }
   g_cur_fn = prev_fn;
   g_cur_epilogue = prev_epi;
 }
@@ -12943,7 +14077,7 @@ static void emit_start_code(void) {
   emit_add_rr(R_AX, R_DX);
   emit_mov_r_label(R_10, RT.envp_ptr, 0);
   emit_mov_mem_r(R_10, 0, R_AX);
-  /* mmap heap arena: 256 MiB */
+  /* mmap heap arena: 1 GiB */
   emit_mov_r_imm32(R_AX, 9);
   emit_mov_r_imm32(R_DI, 0);
   emit_mov_r_imm32(R_SI, 1073741824);

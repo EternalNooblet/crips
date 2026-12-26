@@ -1,0 +1,228 @@
+(set Http2Demo
+  (export main)
+  (use Concurrency
+    (TcpListener TcpStream tcp-listen tcp-local-port tcp-accept tcp-connect tcp-close!))
+  (use Tls
+    (Tls12Connection Tls13Connection
+     tls12-client tls12-server tls12-close tls12-alpn
+     tls13-client tls13-server tls13-close tls13-alpn))
+  (use X509 (x509-parse-ec-private-key))
+  (use Http (Header Response))
+  (use Https
+    (Http2Connection Http2Request
+     http2-client-new http2-server-new
+     http2-pump-frame http2-pump-frame-13
+     http2-request-on http2-request-on-13
+     http2-server-next-request http2-server-next-request-13
+     http2-server-respond http2-server-respond-13
+     https2-get))
+  (use Time (sleep))
+
+  (cane load-bytes ((path (view Text))) -> (List Int)
+    (match (read-file path)
+      ((Ok t) (text-to-bytes t))
+      ((Err e) (list))))
+
+  (cane header-value ((hs (view (List Header))) (name (view Text))) -> Text
+    (var out "")
+    (var i 0)
+    (var found false)
+    (while (and (< i (len hs)) (not found))
+      (let h (at hs i))
+      (if (== (get h name) name)
+          (do (put! out (get h value)) (put! found true))
+          ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane repeat-byte-text ((b Int) (n Int)) -> Text
+    (var out (List Int) (list))
+    (var i 0)
+    (while (< i n)
+      (push! out b)
+      (put! i (+ i 1)))
+    (text-from-bytes out))
+
+  (cane drain-tls12 ((tls (edit Tls12Connection)) (h2 (edit Http2Connection))) -> ()
+    (var draining true)
+    (while draining
+      (match (http2-pump-frame tls h2)
+        ((Ok _) ())
+        ((Err e) (put! draining false))))
+    ())
+
+  (cane drain-tls13 ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))) -> ()
+    (var draining true)
+    (while draining
+      (match (http2-pump-frame-13 tls h2)
+        ((Ok _) ())
+        ((Err e) (put! draining false))))
+    ())
+
+  (cane ensure-certs () -> ()
+    (let rc (system "mkdir -p build/compiler-tests/certs && if [ ! -f build/compiler-tests/certs/ec.der ]; then openssl ecparam -name prime256v1 -genkey -noout -out build/compiler-tests/certs/ec.key >/dev/null 2>&1 && openssl req -new -x509 -key build/compiler-tests/certs/ec.key -out build/compiler-tests/certs/ec.pem -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1 && openssl x509 -in build/compiler-tests/certs/ec.pem -outform DER -out build/compiler-tests/certs/ec.der && openssl ec -in build/compiler-tests/certs/ec.key -outform DER -out build/compiler-tests/certs/ec.key.der >/dev/null 2>&1; fi"))
+    ())
+
+  (cane run-tls12 () -> ()
+    (let cert (load-bytes "build/compiler-tests/certs/ec.der"))
+    (let keyder (load-bytes "build/compiler-tests/certs/ec.key.der"))
+    (let priv (match (x509-parse-ec-private-key keyder) ((Ok k) k) ((Err e) (list))))
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Int
+      (do
+        (let backlog (tcp-accept listener))
+        (match (tls12-server backlog cert 2 priv (list "h2"))
+          ((Ok sconn)
+            (do
+              (var tls sconn)
+              (var h2 (http2-server-new))
+              (let r1 (match (http2-server-next-request tls h2)
+                        ((Ok req) req)
+                        ((Err e) (Http2Request 0 "ERR" "" "" "" (list) ""))))
+              (let r1-ok (and (== (get r1 method) "POST")
+                              (== (get r1 path) "/echo")
+                              (== (header-value (get r1 headers) "x-request") "one")
+                              (== (get r1 body) "hello http2")))
+              (let resp1 (text-concat "echo:" (get r1 body)))
+              (let s1 (http2-server-respond tls h2 (get r1 stream-id) 200
+                          (list (Header "x-test" "yes")) resp1))
+              (let r2 (match (http2-server-next-request tls h2)
+                        ((Ok req) req)
+                        ((Err e) (Http2Request 0 "ERR" "" "" "" (list) ""))))
+              (let r2-ok (and (== (get r2 method) "GET")
+                              (== (get r2 path) "/second")))
+              (let s2 (http2-server-respond tls h2 (get r2 stream-id) 200
+                          (list) "second"))
+              (drain-tls12 tls h2)
+              (tcp-close! backlog)
+              (if (and r1-ok r2-ok) 1 0)))
+          ((Err e)
+            (do
+              (println (format "tls12-server-err=~a" (get e message)))
+              (tcp-close! backlog)
+              0)))))))
+    (sleep 20)
+    (let stream (tcp-connect "127.0.0.1" port))
+    (match (tls12-client stream "localhost" (list "h2"))
+      ((Ok cconn)
+        (do
+          (var tls cconn)
+          (var h2 (http2-client-new))
+          (let alpn (tls12-alpn tls))
+          (let r1 (http2-request-on tls h2 "localhost" "POST" "/echo"
+                                   (list (Header "x-request" "one")) "hello http2"))
+          (let r2 (http2-request-on tls h2 "localhost" "GET" "/second"
+                                   (list) ""))
+          (let s1 (match r1
+                    ((Ok r) (format "~a,~a,~a" (get r status) (get r body)
+                                    (header-value (get r headers) "x-test")))
+                    ((Err e) (format "err:~a" (get e message)))))
+          (let s2 (match r2
+                    ((Ok r) (format "~a,~a" (get r status) (get r body)))
+                    ((Err e) (format "err:~a" (get e message)))))
+          (let closed (tls12-close tls))
+          (let sres (await server))
+          (println (format "tls12=~a,~a,~a,server=~a" alpn s1 s2 sres))))
+      ((Err e)
+        (do
+          (println (format "tls12-client-err=~a" (get e message)))
+          (tcp-close! stream)
+          (let sres (await server))
+          (println (format "tls12-server=~a" sres))))))
+
+  (cane run-tls13 () -> ()
+    (let cert (load-bytes "build/compiler-tests/certs/ec.der"))
+    (let keyder (load-bytes "build/compiler-tests/certs/ec.key.der"))
+    (let priv (match (x509-parse-ec-private-key keyder) ((Ok k) k) ((Err e) (list))))
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Int
+      (do
+        (let backlog (tcp-accept listener))
+        (match (tls13-server backlog cert 2 priv (list "h2"))
+          ((Ok sconn)
+            (do
+              (var tls sconn)
+              (var h2 (http2-server-new))
+              (let r (match (http2-server-next-request-13 tls h2)
+                       ((Ok req) req)
+                       ((Err e) (Http2Request 0 "ERR" "" "" "" (list) ""))))
+              (let ok (and (== (get r method) "POST")
+                           (== (get r path) "/tls13")
+                           (== (get r body) "hello13")))
+              (let resp (text-concat "tls13:" (get r body)))
+              (let s (http2-server-respond-13 tls h2 (get r stream-id) 200
+                         (list (Header "x-13" "yes")) resp))
+              (drain-tls13 tls h2)
+              (tcp-close! backlog)
+              (if ok 1 0)))
+          ((Err e)
+            (do
+              (println (format "tls13-server-err=~a" (get e message)))
+              (tcp-close! backlog)
+              0)))))))
+    (sleep 20)
+    (let stream (tcp-connect "127.0.0.1" port))
+    (match (tls13-client stream "localhost" (list "h2"))
+      ((Ok cconn)
+        (do
+          (var tls cconn)
+          (var h2 (http2-client-new))
+          (let alpn (tls13-alpn tls))
+          (let r (http2-request-on-13 tls h2 "localhost" "POST" "/tls13"
+                                       (list) "hello13"))
+          (let s (match r
+                   ((Ok resp) (format "~a,~a,~a" (get resp status) (get resp body)
+                                      (header-value (get resp headers) "x-13")))
+                   ((Err e) (format "err:~a" (get e message)))))
+          (let closed (tls13-close tls))
+          (let sres (await server))
+          (println (format "tls13=~a,~a,server=~a" alpn s sres))))
+      ((Err e)
+        (do
+          (println (format "tls13-client-err=~a" (get e message)))
+          (tcp-close! stream)
+          (let sres (await server))
+          (println (format "tls13-server=~a" sres))))))
+
+  (cane run-convenience () -> ()
+    (let cert (load-bytes "build/compiler-tests/certs/ec.der"))
+    (let keyder (load-bytes "build/compiler-tests/certs/ec.key.der"))
+    (let priv (match (x509-parse-ec-private-key keyder) ((Ok k) k) ((Err e) (list))))
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Int
+      (do
+        (let backlog (tcp-accept listener))
+        (match (tls12-server backlog cert 2 priv (list "h2"))
+          ((Ok sconn)
+            (do
+              (var tls sconn)
+              (var h2 (http2-server-new))
+              (let r (match (http2-server-next-request tls h2)
+                       ((Ok req) req)
+                       ((Err e) (Http2Request 0 "ERR" "" "" "" (list) ""))))
+              (let ok (and (== (get r method) "GET") (== (get r path) "/conv")))
+              (let s (http2-server-respond tls h2 (get r stream-id) 200
+                         (list) "convenient"))
+              (drain-tls12 tls h2)
+              (tcp-close! backlog)
+              (if ok 1 0)))
+          ((Err e)
+            (do
+              (println (format "conv-server-err=~a" (get e message)))
+              (tcp-close! backlog)
+              0)))))))
+    (sleep 20)
+    (let r (https2-get "localhost" port "/conv"))
+    (let sres (await server))
+    (match r
+      ((Ok resp) (println (format "convenience=~a,~a,~a" (get resp status) (get resp body) sres)))
+      ((Err e) (println (format "convenience-err=~a,~a" (get e message) sres)))))
+
+  (cane main () -> ()
+    (ensure-certs)
+    (run-tls12)
+    (run-tls13)
+    (run-convenience)))

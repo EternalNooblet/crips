@@ -1,0 +1,122 @@
+(set HpackDemo
+  (export main)
+  (use Ecc (hex-bytes))
+  (use Http (Header))
+  (use Https
+    (HpackContext HpackInt
+     hpack-context-new hpack-set-max-size!
+     hpack-context-size hpack-context-count hpack-dynamic-entry
+     hpack-encode-integer hpack-decode-integer
+     hpack-huffman-encode hpack-huffman-decode
+     hpack-encode-headers hpack-decode-headers))
+
+  (cane bytes-equal? ((a (view (List Int))) (b (view (List Int)))) -> Bool
+    (if (not (== (len a) (len b)))
+        false
+        (do
+          (var ok true)
+          (var i 0)
+          (while (< i (len a))
+            (if (not (== (at a i) (at b i))) (put! ok false) ())
+            (put! i (+ i 1)))
+          ok)))
+
+  (cane header-text ((h (view Header))) -> Text
+    (text-concat (get h name) (text-concat ":" (get h value))))
+
+  (cane header-at ((hs (view (List Header))) (i Int)) -> Text
+    (if (or (< i 0) (>= i (len hs)))
+        ""
+        (header-text (at hs i))))
+
+  (cane main () -> ()
+    (let i1 (hpack-encode-integer 10 5 0))
+    (let i2 (hpack-encode-integer 1337 5 0))
+    (let i3 (hpack-encode-integer 42 8 0))
+    (println (format "int=~a,~a,~a" (bytes-equal? i1 (list 10))
+                     (bytes-equal? i2 (list 31 154 10))
+                     (bytes-equal? i3 (list 42))))
+    (let d2 (match (hpack-decode-integer i2 0 5) ((Ok r) (get r value)) ((Err e) -1)))
+    (let dnext (match (hpack-decode-integer i2 0 5) ((Ok r) (get r next)) ((Err e) -1)))
+    (println (format "intdec=~a,~a" d2 dnext))
+
+    (let h1 (hpack-huffman-encode (text-to-bytes "www.example.com")))
+    (println (format "huffenc=~a" (bytes-equal? h1 (hex-bytes "f1e3c2e5f23a6ba0ab90f4ff"))))
+    (let hd (match (hpack-huffman-decode (hex-bytes "f1e3c2e5f23a6ba0ab90f4ff"))
+              ((Ok t) t)
+              ((Err e) "ERR")))
+    (println (format "huffdec=~a" hd))
+    (let all (range 0 256))
+    (let allenc (hpack-huffman-encode all))
+    (let alltext (match (hpack-huffman-decode allenc) ((Ok t) (text-to-bytes t)) ((Err e) (list))))
+    (println (format "huffall=~a" (bytes-equal? all alltext)))
+    (let badhuff (match (hpack-huffman-decode (list 0))
+                   ((Ok t) false)
+                   ((Err e) true)))
+    (println (format "huffbad=~a" badhuff))
+
+    (var dec (hpack-context-new))
+    (let blk1 (hex-bytes "828684418cf1e3c2e5f23a6ba0ab90f4ff"))
+    (let hs1 (match (hpack-decode-headers dec blk1) ((Ok hs) hs) ((Err e) (list))))
+    (println (format "c41=~a|~a|~a|~a|~a|~a|~a"
+                     (len hs1) (header-at hs1 0) (header-at hs1 1)
+                     (header-at hs1 2) (header-at hs1 3)
+                     (hpack-context-count dec) (hpack-context-size dec)))
+    (let hs2 (match (hpack-decode-headers dec (hex-bytes "828684be5886a8eb10649cbf"))
+                ((Ok hs) hs) ((Err e) (list))))
+    (println (format "c42=~a,~a,~a,~a"
+                     (len hs2) (header-at hs2 4)
+                     (hpack-context-size dec)
+                     (hpack-context-count dec)))
+    (match (hpack-dynamic-entry dec 0)
+      ((Some h) (println (format "dyn0=~a" (header-text h))))
+      ((None) (println "dyn0=none")))
+    (let szupd (match (hpack-decode-headers dec (list 32)) ((Ok hs) (len hs)) ((Err e) -1)))
+    (println (format "sizeupd=~a,~a,~a" szupd (hpack-context-size dec) (hpack-context-count dec)))
+
+    (var enc (hpack-context-new))
+    (let hdrs1 (list
+                 (Header ":method" "GET")
+                 (Header ":scheme" "http")
+                 (Header ":path" "/")
+                 (Header ":authority" "www.example.com")))
+    (let e1 (hpack-encode-headers enc hdrs1))
+    (println (format "enc1=~a" (bytes-equal? e1 blk1)))
+    (let hdrs2 (list
+                 (Header ":method" "GET")
+                 (Header ":scheme" "http")
+                 (Header ":path" "/")
+                 (Header ":authority" "www.example.com")
+                 (Header "cache-control" "no-cache")))
+    (let e2 (hpack-encode-headers enc hdrs2))
+    (println (format "enc2=~a" (bytes-equal? e2 (hex-bytes "828684be5886a8eb10649cbf"))))
+    (var td (hpack-context-new))
+    (let tdh1 (hpack-decode-headers td e1))
+    (let hs3 (match (hpack-decode-headers td e2) ((Ok hs) hs) ((Err e) (list))))
+    (println (format "rt=~a" (and (== (len hs3) 5) (== (header-at hs3 4) "cache-control:no-cache"))))
+
+    (var c21 (hpack-context-new))
+    (let h21 (match (hpack-decode-headers c21
+                   (hex-bytes "400a637573746f6d2d6b65790d637573746f6d2d686561646572"))
+                ((Ok hs) hs) ((Err e) (list))))
+    (println (format "c21=~a,~a,~a" (header-at h21 0) (hpack-context-count c21)
+                     (hpack-context-size c21)))
+    (var c22 (hpack-context-new))
+    (let h22 (match (hpack-decode-headers c22 (hex-bytes "040c2f73616d706c652f70617468"))
+                ((Ok hs) hs) ((Err e) (list))))
+    (println (format "c22=~a,~a" (header-at h22 0) (hpack-context-count c22)))
+    (var c23 (hpack-context-new))
+    (let h23 (match (hpack-decode-headers c23
+                   (hex-bytes "100870617373776f726406736563726574"))
+                ((Ok hs) hs) ((Err e) (list))))
+    (println (format "c23=~a,~a" (header-at h23 0) (hpack-context-count c23)))
+    (var c24 (hpack-context-new))
+    (let h24 (match (hpack-decode-headers c24 (hex-bytes "82"))
+                ((Ok hs) hs) ((Err e) (list))))
+    (println (format "c24=~a" (header-at h24 0)))
+
+    (var ev (hpack-context-new))
+    (hpack-set-max-size! ev 50)
+    (let evb (hpack-encode-headers ev (list (Header "x-a" "12345678901234567890"))))
+    (let evb2 (hpack-encode-headers ev (list (Header "x-b" "abc"))))
+    (println (format "evict=~a,~a,~a" (hpack-context-count ev) (len evb) (len evb2)))))

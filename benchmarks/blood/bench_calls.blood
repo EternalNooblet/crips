@@ -1,11 +1,6 @@
-; Blood comparison kernel (equivalent to benchmarks/bench_calls.crips).
-(set BenchCalls
-  (export main)
+// Blood comparison kernel (equivalent to benchmarks/bench_calls.crips).
+namespace bench.calls
 
-  (cane fib ((n Int)) -> Int
-    (if (< n 2)
-        n
-        (+ (fib (- n 1)) (fib (- n 2)))))
-
-  (cane main () -> ()
-    (println (format "fib=~a" (fib 25)))))
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("fib=${fib(25)}\n")?
+}

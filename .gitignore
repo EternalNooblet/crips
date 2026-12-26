@@ -1,4 +1,5 @@
 .tools/
+.work/
 .gauntlet/
 node_modules/
 .bar/

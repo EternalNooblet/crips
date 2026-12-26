@@ -1,11 +1,12 @@
-; Blood comparison kernel (equivalent to benchmarks/bench_loop.crips).
-(set BenchLoop
-  (export main)
+// Blood comparison kernel (equivalent to benchmarks/bench_loop.crips).
+namespace bench.loop
 
-  (cane main () -> ()
-    (var sum 0)
-    (var i 0)
-    (while (< i 1000000)
-      (put! sum (+ sum i))
-      (put! i (+ i 1)))
-    (println (format "sum=~a" sum))))
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < 1000000 {
+        sum = sum + i
+        i = i + 1
+    }
+    std.sys.Stdio.write_out("sum=$sum\n")?
+}
