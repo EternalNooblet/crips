@@ -21,12 +21,7 @@ the committed benchmark artifacts meet the speed/size requirement.
 
 ### Remaining work and open gaps
 
-This is the consolidated remaining-work list. Earlier audit defects
-(loop-carried moves, closure/stored-view escapes, mutable-capture divergence,
-arithmetic parity/safety, `static`/`const` initialization identity, detached
-async helpers, and feature/benchmark/sanitizer coverage) are fixed and
-regression-tested; their evidence is summarized in `docs/ARCHITECTURE.md` §6.1.
-The items below are not claimed fixed.
+This is the consolidated remaining-work list. The items below are not claimed fixed.
 
 **1. True crips-compiler parity (retiring the Rust seed as active oracle).** The end
 goal is crips in crips: `compiler/` is already the primary native compiler and
