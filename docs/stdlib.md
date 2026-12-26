@@ -135,6 +135,46 @@ Source: `lib/Async.crips`
 - `UdpSocket`
 
 
+# BigInt
+
+Source: `lib/BigInt.crips`
+
+## Exports
+
+`ModCtx`, `mod-ctx-new`, `mod-add`, `mod-sub`, `mod-mul`, `mod-sqr`, `mod-pow`, `mod-inv`, `to-mont`, `from-mont`, `bi-from-bytes`, `bi-to-bytes`, `bi-from-int`, `bi-cmp`, `bi-add`, `bi-sub`, `bi-mul`, `bi-normalize`, `bi-bit-len`, `bi-get-bit`, `bi-zero?`, `bi-byte-len`
+
+## Functions
+
+- `ints-empty() -> (List Int)`
+- `bi-normalize((a (view (List Int)))) -> (List Int)`
+- `bi-zero?((a (view (List Int)))) -> Bool`
+- `bi-from-int((x Int)) -> (List Int)`
+- `bi-cmp((a (view (List Int))) (b (view (List Int)))) -> Int`
+- `bi-add((a (view (List Int))) (b (view (List Int)))) -> (List Int)`
+- `bi-sub((a (view (List Int))) (b (view (List Int)))) -> (List Int)`
+- `bi-mul((a (view (List Int))) (b (view (List Int)))) -> (List Int)`
+- `bi-bit-len((a (view (List Int)))) -> Int`
+- `bi-byte-len((a (view (List Int)))) -> Int`
+- `bi-get-bit((a (view (List Int))) (idx Int)) -> Int`
+- `bi-from-bytes((bs (view (List Int)))) -> (List Int)`
+- `bi-to-bytes((a (view (List Int))) (nbytes Int)) -> (List Int)`
+- `mod-add-raw((a (view (List Int))) (b (view (List Int))) (m (view (List Int)))) -> (List Int)`
+- `mod-ctx-new((m0 (view (List Int)))) -> ModCtx`
+- `mont-reduce((ctx (view ModCtx)) (prod (view (List Int)))) -> (List Int)`
+- `mod-mul((ctx (view ModCtx)) (a (view (List Int))) (b (view (List Int)))) -> (List Int)`
+- `mod-sqr((ctx (view ModCtx)) (a (view (List Int)))) -> (List Int)`
+- `mod-add((ctx (view ModCtx)) (a (view (List Int))) (b (view (List Int)))) -> (List Int)`
+- `mod-sub((ctx (view ModCtx)) (a (view (List Int))) (b (view (List Int)))) -> (List Int)`
+- `to-mont((ctx (view ModCtx)) (a (view (List Int)))) -> (List Int)`
+- `from-mont((ctx (view ModCtx)) (a (view (List Int)))) -> (List Int)`
+- `mod-pow((ctx (view ModCtx)) (base (view (List Int))) (exp (view (List Int)))) -> (List Int)`
+- `mod-inv((ctx (view ModCtx)) (a (view (List Int)))) -> (List Int)`
+
+## Blueprints
+
+- `ModCtx`
+
+
 # Bitset
 
 Source: `lib/Bitset.crips`
@@ -242,14 +282,67 @@ Source: `lib/Compression.crips`
 
 ## Exports
 
-`rle-encode`, `rle-decode`, `compress`, `decompress`
+`rle-encode`, `rle-decode`, `compress`, `decompress`, `deflate-compress-bytes`, `deflate-decompress-bytes`, `gzip-compress-bytes`, `gzip-decompress-bytes`, `zstd-compress-bytes`, `zstd-decompress-bytes`, `deflate-compress`, `deflate-decompress`, `gzip-compress`, `gzip-decompress`, `zstd-compress`, `zstd-decompress`
 
 ## Functions
 
-- `rle-encode((s (view Text))) -> Text`
-- `rle-decode((s (view Text))) -> (Outcome Text Problem)`
+- `copy-bytes((a (view (List Int)))) -> (List Int)`
+- `bytes-equal?((a (view (List Int))) (b (view (List Int)))) -> Bool`
+- `append-bytes((dst (edit (List Int))) (src (view (List Int)))) -> ()`
+- `slice-bytes((a (view (List Int))) (start Int) (end Int)) -> (List Int)`
+- `bw-new() -> BitWriter`
+- `bw-put-bits((bw (edit BitWriter)) (val Int) (n Int)) -> ()`
+- `bw-flush((bw (edit BitWriter))) -> ()`
+- `reverse-bits((code Int) (n Int)) -> Int`
+- `br-new((data (view (List Int)))) -> BitReader`
+- `br-read-bit((br (edit BitReader))) -> Int`
+- `br-read-bits((br (edit BitReader)) (n Int)) -> Int`
+- `br-align((br (edit BitReader))) -> ()`
+- `huff-build((lengths (view (List Int)))) -> HuffTable`
+- `huff-decode((br (edit BitReader)) (h (view HuffTable))) -> Int`
+- `fixed-litlen-table() -> HuffTable`
+- `fixed-dist-table() -> HuffTable`
+- `length-base((sym Int)) -> Int`
+- `length-extra-bits((sym Int)) -> Int`
+- `distance-base((sym Int)) -> Int`
+- `distance-extra-bits((sym Int)) -> Int`
+- `encode-length-sym((len Int)) -> Int`
+- `encode-distance-sym((dist Int)) -> Int`
+- `emit-fixed-litlen((bw (edit BitWriter)) (sym Int)) -> ()`
+- `emit-fixed-dist((bw (edit BitWriter)) (sym Int)) -> ()`
+- `inflate-huffman-block((br (edit BitReader)) (lit-tab (view HuffTable)) (dist-tab (view HuffTable)) (out (edit (List Int)))) -> Text`
+- `inflate-dynamic-tables((br (edit BitReader))) -> (Outcome HuffPair Problem)`
+- `inflate-bytes((data (view (List Int)))) -> (Outcome InflateResult Problem)`
+- `deflate-decompress-bytes((data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `deflate-compress-bytes((data (view (List Int)))) -> (List Int)`
+- `crc32((data (view (List Int)))) -> Int`
+- `append-u32le((dst (edit (List Int))) (v Int)) -> ()`
+- `read-u32le((data (view (List Int))) (pos Int)) -> Int`
+- `gzip-compress-bytes((data (view (List Int)))) -> (List Int)`
+- `err-bytes((msg Text)) -> (Outcome (List Int) Problem)`
+- `gzip-decompress-bytes((data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `append-varint((dst (edit (List Int))) (v0 Int)) -> ()`
+- `read-varint((data (view (List Int))) (pos0 Int)) -> (List Int)`
+- `zstd-compress-bytes((data (view (List Int)))) -> (List Int)`
+- `zstd-decompress-bytes((data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `deflate-compress((s (view Text))) -> Text`
+- `deflate-decompress((s (view Text))) -> (Outcome Text Problem)`
+- `gzip-compress((s (view Text))) -> Text`
+- `gzip-decompress((s (view Text))) -> (Outcome Text Problem)`
+- `zstd-compress((s (view Text))) -> Text`
+- `zstd-decompress((s (view Text))) -> (Outcome Text Problem)`
 - `compress((s (view Text))) -> Text`
 - `decompress((s (view Text))) -> (Outcome Text Problem)`
+- `rle-encode((s (view Text))) -> Text`
+- `rle-decode((s (view Text))) -> (Outcome Text Problem)`
+
+## Blueprints
+
+- `BitWriter`
+- `BitReader`
+- `HuffTable`
+- `InflateResult`
+- `HuffPair`
 
 
 # Concurrency
@@ -353,6 +446,43 @@ Source: `lib/Csv.crips`
 - `join((parts (view (List Text))) (sep (view Text))) -> Text`
 
 
+# Ecc
+
+Source: `lib/Ecc.crips`
+
+## Exports
+
+`Curve`, `p256`, `Point`, `Affine`, `point-infinity`, `point-is-inf?`, `point-double`, `point-add`, `point-affine`, `scalar-mult`, `base-point`, `point-from-affine`, `point-on-curve?`, `ecdsa-verify`, `ecdsa-sign`, `ecdh-shared`, `random-scalar`, `public-key-bytes`, `hex-bytes`
+
+## Functions
+
+- `hex-val((c Int)) -> Int`
+- `hex-bytes((s (view Text))) -> (List Int)`
+- `p256() -> Curve`
+- `point-infinity() -> Point`
+- `point-is-inf?((p (view Point))) -> Bool`
+- `point-copy((p (view Point))) -> Point`
+- `point-double((c (view Curve)) (p (view Point))) -> Point`
+- `point-add((c (view Curve)) (p (view Point)) (q (view Point))) -> Point`
+- `point-affine((c (view Curve)) (p (view Point))) -> Affine`
+- `scalar-mult((c (view Curve)) (k (view (List Int))) (p (view Point))) -> Point`
+- `base-point((c (view Curve))) -> Point`
+- `point-from-affine((c (view Curve)) (a (view Affine))) -> Point`
+- `point-on-curve?((c (view Curve)) (a (view Affine))) -> Bool`
+- `reduce-mod-n((c (view Curve)) (x (view (List Int)))) -> (List Int)`
+- `ecdsa-verify((c (view Curve)) (pubx (view (List Int))) (puby (view (List Int))) (hash (view (List Int))) (rb (view (List Int))) (sb (view (List Int)))) -> Bool`
+- `ecdsa-sign((c (view Curve)) (priv (view (List Int))) (hash (view (List Int))) (seed (view (List Int)))) -> (List Int)`
+- `ecdh-shared((c (view Curve)) (priv (view (List Int))) (peerx (view (List Int))) (peery (view (List Int)))) -> (List Int)`
+- `random-scalar((c (view Curve)) (seed (view (List Int)))) -> (List Int)`
+- `public-key-bytes((c (view Curve)) (priv (view (List Int)))) -> (List Int)`
+
+## Blueprints
+
+- `Curve`
+- `Point`
+- `Affine`
+
+
 # Encoding
 
 Source: `lib/Encoding.crips`
@@ -449,7 +579,7 @@ Source: `lib/Http.crips`
 
 ## Exports
 
-`Request`, `request`, `build`, `status-code`, `reason`, `body`
+`Request`, `Header`, `Response`, `request`, `build`, `status-code`, `reason`, `body`, `parse-response`, `header`, `header?`, `decode-chunked`, `chunked?`, `redirect?`, `location`, `keep-alive?`, `header-value`
 
 ## Functions
 
@@ -457,11 +587,30 @@ Source: `lib/Http.crips`
 - `build((req (view Request))) -> Text`
 - `status-code((response (view Text))) -> Int`
 - `reason((response (view Text))) -> Text`
+- `ascii-lower((c Int)) -> Int`
+- `text-ci-equal?((a (view Text)) (b (view Text))) -> Bool`
+- `text-ci-contains?((hay (view Text)) (needle (view Text))) -> Bool`
+- `find-crlf((s (view Text)) (start Int)) -> Int`
+- `find-header-end((s (view Text))) -> Int`
+- `parse-headers((lines (view (List Text)))) -> (List Header)`
+- `header-value((headers (view (List Header))) (name (view Text))) -> Text`
+- `hex-digit((c Int)) -> Int`
+- `parse-hex((s (view Text))) -> Int`
+- `decode-chunked((raw (view Text))) -> (Outcome Text Problem)`
+- `parse-response((raw (view Text))) -> Response`
 - `body((response (view Text))) -> Text`
+- `header((resp (view Response)) (name (view Text))) -> (Maybe Text)`
+- `header?((resp (view Response)) (name (view Text))) -> Bool`
+- `chunked?((resp (view Response))) -> Bool`
+- `redirect?((resp (view Response))) -> Bool`
+- `location((resp (view Response))) -> Text`
+- `keep-alive?((resp (view Response))) -> Bool`
 
 ## Blueprints
 
 - `Request`
+- `Header`
+- `Response`
 
 
 # Https
@@ -470,7 +619,7 @@ Source: `lib/Https.crips`
 
 ## Exports
 
-`https-psk-request`, `https-psk-get`, `https-psk-post`
+`https-psk-request`, `https-psk-get`, `https-psk-post`, `https12-request`, `https12-request-on`, `https12-get`, `https12-post`, `https12-get-follow`
 
 ## Functions
 
@@ -479,6 +628,16 @@ Source: `lib/Https.crips`
 - `https-psk-request((host (view Text)) (port Int) (psk (view Text)) (method (view Text)) (path (view Text)) (body (view Text))) -> (Outcome Text Problem)`
 - `https-psk-get((host (view Text)) (port Int) (psk (view Text)) (path (view Text))) -> (Outcome Text Problem)`
 - `https-psk-post((host (view Text)) (port Int) (psk (view Text)) (path (view Text)) (body (view Text))) -> (Outcome Text Problem)`
+- `find-header-end((s (view Text))) -> Int`
+- `response-complete?((raw (view Text))) -> Bool`
+- `read-tls12-response((conn (edit Tls12Connection))) -> (Outcome Text Problem)`
+- `build-http-request((host (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Text))) (body (view Text))) -> Text`
+- `https12-request-on((conn (edit Tls12Connection)) (host (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Text))) (body (view Text))) -> (Outcome Response Problem)`
+- `https12-request((host (view Text)) (port Int) (method (view Text)) (path (view Text)) (headers (view (List Text))) (body (view Text))) -> (Outcome Response Problem)`
+- `https12-get((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)`
+- `https12-post((host (view Text)) (port Int) (path (view Text)) (body (view Text))) -> (Outcome Response Problem)`
+- `redirect-path((loc (view Text))) -> Text`
+- `https12-get-follow((host (view Text)) (port Int) (path (view Text)) (max-redirects Int)) -> (Outcome Response Problem)`
 
 
 # Io
@@ -861,6 +1020,28 @@ Source: `lib/Result.crips`
 - `(map-err T E F)((o (take (Outcome T E))) (f (Cane (E) -> F))) -> (Outcome T F)`
 
 
+# Rsa
+
+Source: `lib/Rsa.crips`
+
+## Exports
+
+`rsa-verify-pkcs1-sha256`, `rsa-sign-pkcs1-sha256`, `rsa-encrypt-pkcs1`, `rsa-decrypt-pkcs1`, `rsa-modulus-bytes`
+
+## Functions
+
+- `bytes-equal?((a (view (List Int))) (b (view (List Int)))) -> Bool`
+- `append-bytes((dst (edit (List Int))) (src (view (List Int)))) -> ()`
+- `sha256-digest-info() -> (List Int)`
+- `rsa-modulus-bytes((n (view (List Int)))) -> Int`
+- `rsa-pad-sha256((keylen Int) (hash (view (List Int)))) -> (List Int)`
+- `rsa-verify-pkcs1-sha256((n (view (List Int))) (e (view (List Int))) (sig (view (List Int))) (hash (view (List Int)))) -> Bool`
+- `rsa-sign-pkcs1-sha256((n (view (List Int))) (d (view (List Int))) (keylen Int) (hash (view (List Int)))) -> (List Int)`
+- `nonzero-padding((seed (view (List Int))) (need Int)) -> (List Int)`
+- `rsa-encrypt-pkcs1((n (view (List Int))) (e (view (List Int))) (msg (view (List Int))) (seed (view (List Int)))) -> (List Int)`
+- `rsa-decrypt-pkcs1((n (view (List Int))) (d (view (List Int))) (ct (view (List Int)))) -> (Outcome (List Int) Problem)`
+
+
 # SmartPointers
 
 Source: `lib/SmartPointers.crips`
@@ -945,22 +1126,73 @@ Source: `lib/Storage.crips`
 
 ## Exports
 
-`Entry`, `load`, `save`, `lookup`, `put-entry!`, `remove!`, `contains?`
+`Entry`, `load`, `save`, `lookup`, `put-entry!`, `remove!`, `contains?`, `Db`, `WalOp`, `db-open`, `db-close`, `db-begin`, `db-commit`, `db-rollback`, `db-get`, `db-put!`, `db-delete!`, `db-keys`, `db-count`, `db-recover`
 
 ## Functions
 
 - `escape((s (view Text))) -> Text`
 - `unescape((s (view Text))) -> Text`
-- `load((path (view Text))) -> (Outcome (List Entry) Problem)`
-- `save((path (view Text)) (entries (view (List Entry)))) -> (Outcome () Problem)`
+- `load-flat((path (view Text))) -> (Outcome (List Entry) Problem)`
+- `save-flat((path (view Text)) (entries (view (List Entry)))) -> (Outcome () Problem)`
 - `lookup((entries (view (List Entry))) (key (view Text))) -> (Maybe Text)`
 - `contains?((entries (view (List Entry))) (key (view Text))) -> Bool`
 - `put-entry!((entries (edit (List Entry))) (key (view Text)) (value (view Text))) -> ()`
 - `remove!((entries (edit (List Entry))) (key (view Text))) -> Bool`
+- `read-u16((bs (view (List Int))) (pos Int)) -> Int`
+- `read-u32((bs (view (List Int))) (pos Int)) -> Int`
+- `write-u16((bs (edit (List Int))) (pos Int) (v Int)) -> ()`
+- `write-u32((bs (edit (List Int))) (pos Int) (v Int)) -> ()`
+- `copy-bytes((a (view (List Int)))) -> (List Int)`
+- `slice-bytes((a (view (List Int))) (start Int) (end Int)) -> (List Int)`
+- `append-bytes((dst (edit (List Int))) (src (view (List Int)))) -> ()`
+- `bytes-equal?((a (view (List Int))) (b (view (List Int)))) -> Bool`
+- `new-page() -> (List Int)`
+- `copy-page((pg (view (List Int)))) -> (List Int)`
+- `page-copy((db (view Db)) (pno Int)) -> (List Int)`
+- `set-page((db (edit Db)) (pno Int) (pg (view (List Int)))) -> ()`
+- `copy-pages((pages (view (List (List Int))))) -> (List (List Int))`
+- `hash-key((key (view Text))) -> Int`
+- `page-entries-end((pg (view (List Int)))) -> Int`
+- `page-find-offset((pg (view (List Int))) (key (view Text))) -> Int`
+- `page-get((pg (view (List Int))) (key (view Text))) -> (Maybe Text)`
+- `page-put-entry((pg (edit (List Int))) (key (view Text)) (val (view Text))) -> Bool`
+- `page-delete-entry((pg (edit (List Int))) (key (view Text))) -> Bool`
+- `page-keys((pg (view (List Int)))) -> (List Text)`
+- `alloc-page((db (edit Db))) -> Int`
+- `free-page((db (edit Db)) (pno Int)) -> ()`
+- `db-put-raw((db (edit Db)) (key (view Text)) (val (view Text))) -> Bool`
+- `db-get-raw((db (view Db)) (key (view Text))) -> (Maybe Text)`
+- `db-delete-raw((db (edit Db)) (key (view Text))) -> Bool`
+- `db-keys-raw((db (view Db))) -> (List Text)`
+- `db-serialize((db (view Db))) -> (List Int)`
+- `ok-unit() -> (Outcome () Problem)`
+- `err-unit((msg Text)) -> (Outcome () Problem)`
+- `err-db((msg Text)) -> (Outcome Db Problem)`
+- `db-write-main((db (view Db))) -> (Outcome () Problem)`
+- `db-write-wal((db (view Db)) (committed Bool)) -> ()`
+- `db-remove-wal((db (view Db))) -> ()`
+- `parse-wal((bytes (view (List Int)))) -> (Outcome WalData Problem)`
+- `apply-wal-ops((db (edit Db)) (ops (view (List WalOp)))) -> ()`
+- `db-open((path (view Text))) -> (Outcome Db Problem)`
+- `db-begin((db (edit Db))) -> ()`
+- `db-put!((db (edit Db)) (key (view Text)) (value (view Text))) -> (Outcome () Problem)`
+- `db-delete!((db (edit Db)) (key (view Text))) -> Bool`
+- `db-commit((db (edit Db))) -> (Outcome () Problem)`
+- `db-rollback((db (edit Db))) -> ()`
+- `db-close((db (edit Db))) -> ()`
+- `db-get((db (view Db)) (key (view Text))) -> (Maybe Text)`
+- `db-keys((db (view Db))) -> (List Text)`
+- `db-count((db (view Db))) -> Int`
+- `db-recover((path (view Text))) -> (Outcome () Problem)`
+- `load((path (view Text))) -> (Outcome (List Entry) Problem)`
+- `save((path (view Text)) (entries (view (List Entry)))) -> (Outcome () Problem)`
 
 ## Blueprints
 
 - `Entry`
+- `WalOp`
+- `Db`
+- `WalData`
 
 
 # Strings
@@ -1063,7 +1295,7 @@ Source: `lib/Tls.crips`
 
 ## Exports
 
-`TlsConnection`, `TlsRecord`, `tls-psk-client`, `tls-psk-server`, `tls-write`, `tls-read`, `tls-close`
+`TlsConnection`, `TlsRecord`, `Tls12Connection`, `tls-psk-client`, `tls-psk-server`, `tls-write`, `tls-read`, `tls-close`, `tls12-client`, `tls12-server`, `tls12-write`, `tls12-read`, `tls12-close`, `tls12-alpn`
 
 ## Functions
 
@@ -1095,11 +1327,39 @@ Source: `lib/Tls.crips`
 - `tls-write((conn (edit TlsConnection)) (data (view Text))) -> (Outcome () Problem)`
 - `tls-read((conn (edit TlsConnection)) (max-bytes Int)) -> (Outcome Text Problem)`
 - `tls-close((conn (edit TlsConnection))) -> Bool`
+- `append-u24((dst (edit (List Int))) (v Int)) -> ()`
+- `make-keys12((stream (view TcpStream)) (is-client Bool) (master (view (List Int))) (client-random (view (List Int))) (server-random (view (List Int))) (alpn Text)) -> Tls12Connection`
+- `tls12-send-encrypted((conn (edit Tls12Connection)) (rtype Int) (payload (view (List Int)))) -> (Outcome () Problem)`
+- `tls12-recv-encrypted((conn (edit Tls12Connection))) -> (Outcome TlsRecord Problem)`
+- `hs-next((conn (edit Tls12Connection))) -> (Outcome (List Int) Problem)`
+- `parse-alpn-list((data (view (List Int)))) -> (List Text)`
+- `parse-server-hello((msg (view (List Int)))) -> (Outcome ServerHelloInfo Problem)`
+- `parse-client-hello((msg (view (List Int)))) -> (Outcome ClientHelloInfo Problem)`
+- `parse-cert-chain((msg (view (List Int)))) -> (Outcome (List (List Int)) Problem)`
+- `parse-ske((msg (view (List Int)))) -> (Outcome SkeInfo Problem)`
+- `verify-ske((cert (view X509Cert)) (client-random (view (List Int))) (server-random (view (List Int))) (ske (view SkeInfo))) -> Bool`
+- `der-int-encode((raw (view (List Int)))) -> (List Int)`
+- `der-ecdsa-sig((rs (view (List Int)))) -> (List Int)`
+- `sign-ske((cert (view X509Cert)) (key-kind Int) (priv (view (List Int))) (client-random (view (List Int))) (server-random (view (List Int))) (params (view (List Int)))) -> (List Int)`
+- `build-client-hello((client-random (view (List Int))) (alpn (view (List Text)))) -> (List Int)`
+- `tls12-client((stream (view TcpStream)) (host (view Text)) (alpn (view (List Text)))) -> (Outcome Tls12Connection Problem)`
+- `list-has-int((xs (view (List Int))) (v Int)) -> Bool`
+- `list-has-text((xs (view (List Text))) (v (view Text))) -> Bool`
+- `choose-alpn((server (view (List Text))) (client (view (List Text)))) -> Text`
+- `tls12-server((stream (view TcpStream)) (cert-der (view (List Int))) (key-kind Int) (priv (view (List Int))) (alpn-list (view (List Text)))) -> (Outcome Tls12Connection Problem)`
+- `tls12-write((conn (edit Tls12Connection)) (data (view Text))) -> (Outcome () Problem)`
+- `tls12-read((conn (edit Tls12Connection)) (max-bytes Int)) -> (Outcome Text Problem)`
+- `tls12-close((conn (edit Tls12Connection))) -> Bool`
+- `tls12-alpn((conn (view Tls12Connection))) -> Text`
 
 ## Blueprints
 
 - `TlsRecord`
 - `TlsConnection`
+- `Tls12Connection`
+- `ServerHelloInfo`
+- `ClientHelloInfo`
+- `SkeInfo`
 
 
 # Unicode
@@ -1127,5 +1387,54 @@ Source: `lib/Unicode.crips`
 - `is-lower-code((n Int)) -> Bool`
 - `is-alpha-code((n Int)) -> Bool`
 - `is-space-code((n Int)) -> Bool`
+
+
+# X509
+
+Source: `lib/X509.crips`
+
+## Exports
+
+`Tlv`, `X509Cert`, `RsaPrivateKey`, `x509-parse`, `x509-verify-chain`, `x509-verify-with-key`, `x509-valid-time?`, `x509-hostname?`, `x509-public-key`, `der-scan-oid`, `der-find-san`, `parse-ecdsa-sig`, `x509-parse-ec-private-key`, `x509-parse-rsa-private-key`
+
+## Functions
+
+- `bytes-equal?((a (view (List Int))) (b (view (List Int)))) -> Bool`
+- `slice-bytes((bs (view (List Int))) (start Int) (end Int)) -> (List Int)`
+- `append-bytes((dst (edit (List Int))) (src (view (List Int)))) -> ()`
+- `der-tlv((bs (view (List Int))) (pos Int)) -> (Outcome Tlv Problem)`
+- `der-slice((bs (view (List Int))) (t (view Tlv))) -> (List Int)`
+- `der-raw-slice((bs (view (List Int))) (t (view Tlv))) -> (List Int)`
+- `der-int-bytes((bs (view (List Int))) (t (view Tlv))) -> (List Int)`
+- `der-bitstring-bytes((bs (view (List Int))) (t (view Tlv))) -> (List Int)`
+- `der-string-text((bs (view (List Int))) (t (view Tlv))) -> Text`
+- `der-scan-oid((bs (view (List Int))) (oid (view (List Int)))) -> Int`
+- `der-find-cn((bs (view (List Int))) (oid (view (List Int)))) -> Text`
+- `der-find-san((bs (view (List Int))) (oid (view (List Int)))) -> (List Text)`
+- `digits-to-int((bs (view (List Int))) (start Int) (count Int)) -> Int`
+- `days-from-civil((y0 Int) (m Int) (d Int)) -> Int`
+- `der-time-unix((bs (view (List Int))) (t (view Tlv))) -> Int`
+- `parse-alg-oid((bs (view (List Int))) (t (view Tlv))) -> (List Int)`
+- `parse-validity((der (view (List Int))) (val (view Tlv))) -> (Outcome Validity Problem)`
+- `parse-spki((der (view (List Int))) (spki (view Tlv))) -> (Outcome Spki Problem)`
+- `parse-cert((der (view (List Int)))) -> (Outcome X509Cert Problem)`
+- `x509-parse((der (view (List Int)))) -> (Outcome X509Cert Problem)`
+- `x509-parse-ec-private-key((der (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `x509-parse-rsa-private-key((der (view (List Int)))) -> (Outcome RsaPrivateKey Problem)`
+- `parse-ecdsa-sig((sig (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `x509-verify-with-key((cert (view X509Cert)) (issuer (view X509Cert))) -> Bool`
+- `x509-valid-time?((cert (view X509Cert))) -> Bool`
+- `host-match((pattern (view Text)) (host (view Text))) -> Bool`
+- `x509-hostname?((cert (view X509Cert)) (host (view Text))) -> Bool`
+- `x509-verify-chain((chain (view (List (List Int)))) (host (view Text))) -> Bool`
+- `x509-public-key((cert (view X509Cert))) -> (List Int)`
+
+## Blueprints
+
+- `Tlv`
+- `RsaPrivateKey`
+- `Spki`
+- `Validity`
+- `X509Cert`
 
 

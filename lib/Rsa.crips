@@ -1,0 +1,134 @@
+(set Rsa
+  (export rsa-verify-pkcs1-sha256 rsa-sign-pkcs1-sha256
+          rsa-encrypt-pkcs1 rsa-decrypt-pkcs1 rsa-modulus-bytes)
+
+  (use BigInt
+    (ModCtx mod-ctx-new mod-pow to-mont from-mont
+     bi-from-bytes bi-to-bytes bi-cmp bi-byte-len))
+  (use Crypto (sha-256-bytes))
+  (use Ecc (hex-bytes))
+
+  (cane bytes-equal? ((a (view (List Int))) (b (view (List Int)))) -> Bool
+    (if (not (== (len a) (len b)))
+        false
+        (do
+          (var diff 0)
+          (var i 0)
+          (while (< i (len a))
+            (put! diff (| diff (^ (at a i) (at b i))))
+            (put! i (+ i 1)))
+          (== diff 0))))
+
+  (cane append-bytes ((dst (edit (List Int))) (src (view (List Int)))) -> ()
+    (var i 0)
+    (while (< i (len src))
+      (push! dst (at src i))
+      (put! i (+ i 1))))
+
+  (cane sha256-digest-info () -> (List Int)
+    (hex-bytes "3031300d060960864801650304020105000420"))
+
+  (cane rsa-modulus-bytes ((n (view (List Int)))) -> Int
+    (bi-byte-len n))
+
+  (cane rsa-pad-sha256 ((keylen Int) (hash (view (List Int)))) -> (List Int)
+    (let prefix (sha256-digest-info))
+    (let padlen (- keylen (+ 3 (+ (len prefix) (len hash)))))
+    (var out (List Int) (list))
+    (push! out 0)
+    (push! out 1)
+    (var i 0)
+    (while (< i padlen)
+      (push! out 255)
+      (put! i (+ i 1)))
+    (push! out 0)
+    (append-bytes out prefix)
+    (append-bytes out hash)
+    out)
+
+  (cane rsa-verify-pkcs1-sha256 ((n (view (List Int))) (e (view (List Int)))
+                                 (sig (view (List Int))) (hash (view (List Int)))) -> Bool
+    (let keylen (len sig))
+    (let prefix (sha256-digest-info))
+    (let padlen (- keylen (+ 3 (+ (len prefix) (len hash)))))
+    (if (or (< padlen 8) (< keylen 54))
+        false
+        (do
+          (let s (bi-from-bytes sig))
+          (if (>= (bi-cmp s n) 0)
+              false
+              (do
+                (let ctx (mod-ctx-new n))
+                (let m (from-mont ctx (mod-pow ctx (to-mont ctx s) e)))
+                (let mb (bi-to-bytes m keylen))
+                (let expected (rsa-pad-sha256 keylen hash))
+                (bytes-equal? mb expected))))))
+
+  (cane rsa-sign-pkcs1-sha256 ((n (view (List Int))) (d (view (List Int)))
+                               (keylen Int) (hash (view (List Int)))) -> (List Int)
+    (let padded (rsa-pad-sha256 keylen hash))
+    (let m (bi-from-bytes padded))
+    (let ctx (mod-ctx-new n))
+    (let s (from-mont ctx (mod-pow ctx (to-mont ctx m) d)))
+    (bi-to-bytes s keylen))
+
+  (cane nonzero-padding ((seed (view (List Int))) (need Int)) -> (List Int)
+    (var out (List Int) (list))
+    (var counter 0)
+    (while (< (len out) need)
+      (var input (List Int) (list))
+      (append-bytes input seed)
+      (push! input (& counter 255))
+      (push! input (& (>> counter 8) 255))
+      (let block (sha-256-bytes input))
+      (var i 0)
+      (while (and (< i (len block)) (< (len out) need))
+        (var b (at block i))
+        (if (== b 0) (put! b 1) ())
+        (push! out b)
+        (put! i (+ i 1)))
+      (put! counter (+ counter 1)))
+    out)
+
+  (cane rsa-encrypt-pkcs1 ((n (view (List Int))) (e (view (List Int)))
+                           (msg (view (List Int))) (seed (view (List Int)))) -> (List Int)
+    (let keylen (bi-byte-len n))
+    (let padlen (- keylen (+ 3 (len msg))))
+    (var padded (List Int) (list))
+    (push! padded 0)
+    (push! padded 2)
+    (append-bytes padded (nonzero-padding seed padlen))
+    (push! padded 0)
+    (append-bytes padded msg)
+    (let m (bi-from-bytes padded))
+    (let ctx (mod-ctx-new n))
+    (let c (from-mont ctx (mod-pow ctx (to-mont ctx m) e)))
+    (bi-to-bytes c keylen))
+
+  (cane rsa-decrypt-pkcs1 ((n (view (List Int))) (d (view (List Int)))
+                           (ct (view (List Int)))) -> (Outcome (List Int) Problem)
+    (let keylen (bi-byte-len n))
+    (let c (bi-from-bytes ct))
+    (if (>= (bi-cmp c n) 0)
+        (Err (problem "rsa ciphertext out of range"))
+        (do
+          (let ctx (mod-ctx-new n))
+          (let m (from-mont ctx (mod-pow ctx (to-mont ctx c) d)))
+          (let mb (bi-to-bytes m keylen))
+          (if (or (< keylen 11) (not (== (at mb 0) 0)) (not (== (at mb 1) 2)))
+              (Err (problem "invalid rsa padding"))
+              (do
+                (var sep -1)
+                (var i 2)
+                (while (and (< i keylen) (< sep 0))
+                  (if (== (at mb i) 0) (put! sep i) ())
+                  (put! i (+ i 1)))
+                (if (or (< sep 0) (< (- sep 2) 8))
+                    (Err (problem "invalid rsa padding separator"))
+                    (do
+                      (var out (List Int) (list))
+                      (var j (+ sep 1))
+                      (while (< j keylen)
+                        (push! out (at mb j))
+                        (put! j (+ j 1)))
+                      (Ok out)))))))))

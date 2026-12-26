@@ -1,0 +1,4 @@
+bigint=15
+twoG=true,true
+ecdh=true
+ecdsa=true,false

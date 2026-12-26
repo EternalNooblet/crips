@@ -1,0 +1,4 @@
+chunk=200,hello world,true,true
+hdr=yes
+redir=true,/next,false
+follow=200,done,yes,1

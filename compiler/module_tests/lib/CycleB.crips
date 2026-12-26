@@ -1,0 +1,5 @@
+(set CycleB
+  (export b-val)
+  (use CycleA (a-base))
+  (cane b-val () -> Int
+    (+ (a-base) 2)))

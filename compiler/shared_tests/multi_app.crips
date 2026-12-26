@@ -1,0 +1,11 @@
+(set SharedMultiApp
+  (export main)
+  (cane main () -> ()
+    (let base (library-load "build/compiler-tests/libsharedmath.so"))
+    (if (< base 0)
+        (println "shared-load-failed")
+        (do
+          (let fn (library-symbol base "SharedMath.add3"))
+          (if (== fn 0)
+              (println "shared-symbol-failed")
+              (println (format "multi=~a" (library-call fn 10 20 12))))))))

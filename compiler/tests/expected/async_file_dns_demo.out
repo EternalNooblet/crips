@@ -1,0 +1,4 @@
+write=ok
+read=hello-async
+fifo=0,fifo-data
+dns=127.0.0.1,127.0.0.1

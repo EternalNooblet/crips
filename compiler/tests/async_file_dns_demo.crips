@@ -1,0 +1,26 @@
+(set AsyncFileDnsDemo
+  (export main)
+  (use Async
+    (read-text-start read-text-async write-text-async write-text-start
+     job-status job-await job-result-text job-release!
+     dns-resolve-start dns-resolve))
+  (cane main () -> ()
+    (let w (write-text-async "build/compiler-tests/async_file.txt" "hello-async"))
+    (println (format "write=~a" (match w ((Ok _) "ok") ((Err e) (get e message)))))
+    (match (read-text-async "build/compiler-tests/async_file.txt")
+      ((Ok t) (println (format "read=~a" t)))
+      ((Err e) (println (format "read-err=~a" (get e message)))))
+    (let rc (system "rm -f build/compiler-tests/async_fifo build/compiler-tests/async_fifo_out && mkfifo build/compiler-tests/async_fifo"))
+    (let job (write-text-start "build/compiler-tests/async_fifo" "fifo-data"))
+    (let st (job-status job))
+    (let cat (system "cat build/compiler-tests/async_fifo > build/compiler-tests/async_fifo_out"))
+    (job-await job)
+    (job-release! job)
+    (let got (match (read-text-async "build/compiler-tests/async_fifo_out") ((Ok t) t) ((Err e) "?")))
+    (println (format "fifo=~a,~a" st got))
+    (let dj (dns-resolve-start "localhost"))
+    (job-await dj)
+    (let ip (match (job-result-text dj) ((Ok t) t) ((Err e) "?")))
+    (job-release! dj)
+    (let ip2 (match (dns-resolve "127.0.0.1") ((Ok t) t) ((Err e) "?")))
+    (println (format "dns=~a,~a" ip ip2))))

@@ -1,0 +1,5 @@
+(set CycleApp
+  (export main)
+  (use CycleA (a-val))
+  (cane main () -> ()
+    (println (format "cycle=~a" (a-val)))))

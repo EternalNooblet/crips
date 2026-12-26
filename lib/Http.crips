@@ -1,11 +1,25 @@
 (set Http
-  (export Request request build status-code reason body)
+  (export Request Header Response request build status-code reason body
+          parse-response header header? decode-chunked chunked? redirect?
+          location keep-alive? header-value)
 
   (blueprint Request
     (method Text)
     (path Text)
     (headers (List Text))
     (body Text))
+
+  (blueprint Header
+    (name Text)
+    (value Text))
+
+  (blueprint Response
+    (status Int)
+    (reason Text)
+    (headers (List Header))
+    (body Text)
+    (chunked Bool)
+    (keep-alive Bool))
 
   (cane request ((method (take Text)) (path (take Text))) -> Request
     (Request method path (list) ""))
@@ -35,8 +49,231 @@
         ""
         (at parts 2)))
 
+  (cane ascii-lower ((c Int)) -> Int
+    (if (and (>= c 65) (<= c 90)) (+ c 32) c))
+
+  (cane text-ci-equal? ((a (view Text)) (b (view Text))) -> Bool
+    (if (not (== (text-len a) (text-len b)))
+        false
+        (do
+          (var ok true)
+          (var i 0)
+          (while (and (< i (text-len a)) ok)
+            (if (not (== (ascii-lower (char-code (at a i)))
+                         (ascii-lower (char-code (at b i)))))
+                (put! ok false)
+                ())
+            (put! i (+ i 1)))
+          ok)))
+
+  (cane text-ci-contains? ((hay (view Text)) (needle (view Text))) -> Bool
+    (let n (text-len hay))
+    (let m (text-len needle))
+    (if (or (== m 0) (> m n))
+        (== m 0)
+        (do
+          (var found false)
+          (var i 0)
+          (while (and (<= (+ i m) n) (not found))
+            (var ok true)
+            (var j 0)
+            (while (and (< j m) ok)
+              (if (not (== (ascii-lower (char-code (at hay (+ i j))))
+                           (ascii-lower (char-code (at needle j)))))
+                  (put! ok false)
+                  ())
+              (put! j (+ j 1)))
+            (if ok (put! found true) ())
+            (put! i (+ i 1)))
+          found)))
+
+  (cane find-crlf ((s (view Text)) (start Int)) -> Int
+    (var i start)
+    (var found -1)
+    (let n (text-len s))
+    (while (and (< (+ i 1) n) (< found 0))
+      (if (and (== (char-code (at s i)) 13) (== (char-code (at s (+ i 1))) 10))
+          (put! found i)
+          (put! i (+ i 1))))
+    found)
+
+  (cane find-header-end ((s (view Text))) -> Int
+    (var i 0)
+    (var found -1)
+    (let n (text-len s))
+    (while (and (< (+ i 3) n) (< found 0))
+      (if (and (== (char-code (at s i)) 13)
+               (== (char-code (at s (+ i 1))) 10)
+               (== (char-code (at s (+ i 2))) 13)
+               (== (char-code (at s (+ i 3))) 10))
+          (put! found i)
+          (put! i (+ i 1))))
+    found)
+
+  (cane parse-headers ((lines (view (List Text)))) -> (List Header)
+    (var out (List Header) (list))
+    (var i 1)
+    (while (< i (len lines))
+      (let line (at lines i))
+      (if (empty? line)
+          ()
+          (do
+            (var colon -1)
+            (var j 0)
+            (while (and (< j (text-len line)) (< colon 0))
+              (if (== (char-code (at line j)) 58) (put! colon j) ())
+              (put! j (+ j 1)))
+            (if (> colon 0)
+                (push! out (Header (text-trim (text-slice line 0 colon))
+                                   (text-trim (text-slice line (+ colon 1) (text-len line)))))
+                ())))
+      (put! i (+ i 1)))
+    out)
+
+  (cane header-value ((headers (view (List Header))) (name (view Text))) -> Text
+    (var result "")
+    (var found false)
+    (var i 0)
+    (while (and (< i (len headers)) (not found))
+      (let h (at headers i))
+      (if (text-ci-equal? (get h name) name)
+          (do
+            (put! result (get h value))
+            (put! found true))
+          ())
+      (put! i (+ i 1)))
+    result)
+
+  (cane hex-digit ((c Int)) -> Int
+    (if (and (>= c 48) (<= c 57))
+        (- c 48)
+        (if (and (>= c 65) (<= c 70))
+            (+ (- c 65) 10)
+            (if (and (>= c 97) (<= c 102))
+                (+ (- c 97) 10)
+                -1))))
+
+  (cane parse-hex ((s (view Text))) -> Int
+    (var v 0)
+    (var ok true)
+    (var i 0)
+    (while (and (< i (text-len s)) ok)
+      (let d (hex-digit (char-code (at s i))))
+      (if (< d 0)
+          (put! ok false)
+          (put! v (+ (* v 16) d)))
+      (put! i (+ i 1)))
+    (if ok v -1))
+
+  (cane decode-chunked ((raw (view Text))) -> (Outcome Text Problem)
+    (var out "")
+    (var pos 0)
+    (var done false)
+    (var err "")
+    (let n (text-len raw))
+    (while (and (not done) (empty? err))
+      (let lineend (find-crlf raw pos))
+      (if (< lineend 0)
+          (do (put! err "truncated chunk header") (put! done true))
+          (do
+            (var line (text-slice raw pos lineend))
+            (var semi -1)
+            (var k 0)
+            (while (and (< k (text-len line)) (< semi 0))
+              (if (== (char-code (at line k)) 59) (put! semi k) ())
+              (put! k (+ k 1)))
+            (if (> semi 0) (put! line (text-slice line 0 semi)) ())
+            (let size (parse-hex (text-trim line)))
+            (if (< size 0)
+                (do (put! err "invalid chunk size") (put! done true))
+                (if (== size 0)
+                    (put! done true)
+                    (do
+                      (let dstart (+ lineend 2))
+                      (if (> (+ (+ dstart size) 2) n)
+                          (do (put! err "truncated chunk data") (put! done true))
+                          (do
+                            (put! out (text-concat out (text-slice raw dstart (+ dstart size))))
+                            (put! pos (+ (+ dstart size) 2))))))))))
+    (if (empty? err) (Ok out) (Err (problem err))))
+
+  (cane parse-response ((raw (view Text))) -> Response
+    (let hend (find-header-end raw))
+    (var head raw)
+    (var body-raw "")
+    (if (>= hend 0)
+        (do
+          (put! head (text-slice raw 0 hend))
+          (put! body-raw (text-slice raw (+ hend 4) (text-len raw))))
+        ())
+    (let lines (text-split head "\r\n"))
+    (let status-line (if (> (len lines) 0) (at lines 0) ""))
+    (let parts (text-split status-line " "))
+    (var status 0)
+    (if (>= (len parts) 2)
+        (match (parse-int (at parts 1))
+          ((Ok n) (put! status n))
+          ((Err e) ()))
+        ())
+    (var reason-text "")
+    (if (>= (len parts) 3)
+        (do
+          (var ri 2)
+          (while (< ri (len parts))
+            (if (> ri 2) (put! reason-text (text-concat reason-text " ")) ())
+            (put! reason-text (text-concat reason-text (at parts ri)))
+            (put! ri (+ ri 1))))
+        ())
+    (let headers (parse-headers lines))
+    (let te (header-value headers "Transfer-Encoding"))
+    (let chunked (text-ci-contains? te "chunked"))
+    (var decoded body-raw)
+    (if chunked
+        (match (decode-chunked body-raw)
+          ((Ok t) (put! decoded t))
+          ((Err e) ()))
+        (do
+          (let clraw (header-value headers "Content-Length"))
+          (if (not (empty? clraw))
+              (match (parse-int clraw)
+                ((Ok cl)
+                  (if (and (>= cl 0) (<= cl (text-len body-raw)))
+                      (put! decoded (text-slice body-raw 0 cl))
+                      ()))
+                ((Err e) ()))
+              ())))
+    (let conn (header-value headers "Connection"))
+    (var ka true)
+    (if (text-starts-with status-line "HTTP/1.0")
+        (put! ka (text-ci-contains? conn "keep-alive"))
+        (if (text-ci-contains? conn "close") (put! ka false) ()))
+    (Response status reason-text headers decoded chunked ka))
+
   (cane body ((response (view Text))) -> Text
-    (let parts (text-split response "\r\n\r\n"))
-    (if (< (len parts) 2)
-        ""
-        (at parts 1))))
+    (let resp (parse-response response))
+    (get resp body))
+
+  (cane header ((resp (view Response)) (name (view Text))) -> (Maybe Text)
+    (let headers (get resp headers))
+    (let v (header-value headers name))
+    (if (empty? v) (None) (Some v)))
+
+  (cane header? ((resp (view Response)) (name (view Text))) -> Bool
+    (match (header resp name)
+      ((Some v) true)
+      ((None) false)))
+
+  (cane chunked? ((resp (view Response))) -> Bool
+    (get resp chunked))
+
+  (cane redirect? ((resp (view Response))) -> Bool
+    (let st (get resp status))
+    (and (or (== st 301) (or (== st 302) (or (== st 303) (or (== st 307) (== st 308)))))
+         (header? resp "Location")))
+
+  (cane location ((resp (view Response))) -> Text
+    (let headers (get resp headers))
+    (header-value headers "Location"))
+
+  (cane keep-alive? ((resp (view Response))) -> Bool
+    (get resp keep-alive)))

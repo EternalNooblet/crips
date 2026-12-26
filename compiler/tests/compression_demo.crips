@@ -1,0 +1,36 @@
+(set CompressionDemo
+  (export main)
+  (use Compression
+    (deflate-compress-bytes deflate-decompress-bytes
+     gzip-compress-bytes gzip-decompress-bytes
+     zstd-compress-bytes zstd-decompress-bytes compress decompress))
+  (use Ecc (hex-bytes))
+  (cane bytes-equal? ((a (view (List Int))) (b (view (List Int)))) -> Bool
+    (if (not (== (len a) (len b)))
+        false
+        (do
+          (var ok true)
+          (var i 0)
+          (while (< i (len a))
+            (if (not (== (at a i) (at b i))) (put! ok false) ())
+            (put! i (+ i 1)))
+          ok)))
+  (cane main () -> ()
+    (let hello (text-to-bytes "hello"))
+    (let raw (hex-bytes "cb48cdc9c90700"))
+    (let gz (hex-bytes "1f8b08000000000002ffcb48cdc9c9070086a6103605000000"))
+    (let raw-out (match (deflate-decompress-bytes raw) ((Ok b) b) ((Err e) (list))))
+    (let gz-out (match (gzip-decompress-bytes gz) ((Ok b) b) ((Err e) (list))))
+    (println (format "vectors=~a,~a" (bytes-equal? raw-out hello) (bytes-equal? gz-out hello)))
+    (let text "the quick brown fox jumps over the lazy dog. the quick brown fox jumps over the lazy dog. the quick brown fox jumps over the lazy dog.")
+    (let data (text-to-bytes text))
+    (let d (deflate-compress-bytes data))
+    (let dr (match (deflate-decompress-bytes d) ((Ok b) b) ((Err e) (list))))
+    (let g (gzip-compress-bytes data))
+    (let gr (match (gzip-decompress-bytes g) ((Ok b) b) ((Err e) (list))))
+    (let z (zstd-compress-bytes data))
+    (let zr (match (zstd-decompress-bytes z) ((Ok b) b) ((Err e) (list))))
+    (println (format "roundtrip=~a,~a,~a" (bytes-equal? dr data) (bytes-equal? gr data) (bytes-equal? zr data)))
+    (match (decompress (compress text))
+      ((Ok t) (println (format "text=~a" (== t text))))
+      ((Err e) (println (format "text-err=~a" (get e message)))))))

@@ -1,0 +1,2 @@
+ec=http/1.1,echo:ping,1
+rsa=http/1.1,echo:ping,1

@@ -1,0 +1,6 @@
+(set WeakApp
+  (export main)
+  (use WeakA (weak-a))
+  (use WeakB (weak-b))
+  (cane main () -> ()
+    (println (format "weak=~a,~a" (weak-a 10) (weak-b 10)))))

@@ -1,0 +1,23 @@
+(set OsslClient
+  (export main)
+  (use Concurrency (TcpStream tcp-connect tcp-close!))
+  (use Tls (Tls12Connection tls12-client tls12-write tls12-read tls12-close tls12-alpn))
+  (cane main () -> ()
+    (let stream (tcp-connect "127.0.0.1" 18443))
+    (match (tls12-client stream "localhost" (list "http/1.1"))
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (let alpn (tls12-alpn conn))
+          (tls12-write conn "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+          (let reply (match (tls12-read conn 4096)
+            ((Ok t) t)
+            ((Err e) (text-concat "error:" (get e message)))))
+          (let closed (tls12-close conn))
+          (tcp-close! stream)
+          (println (format "alpn=~a ok=~a" alpn (text-contains reply "HTTP/1.0 200 ok")))))
+      ((Err e)
+        (do
+          (println (format "client-err=~a" (get e message)))
+          (tcp-close! stream)
+          ())))))

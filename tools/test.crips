@@ -103,6 +103,32 @@
           ())
       (put! i (+ i 1))))
 
+  (cane record-check ((counter (edit Counter)) (ok Bool) (msg Text)) -> ()
+    (if ok
+        (do
+          (println (text-concat "PASS " msg))
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println (text-concat "FAIL " msg))
+          (put! counter failures (+ (get counter failures) 1))))
+    ())
+
+  (cane ensure-certs () -> ()
+    (let rc (system "mkdir -p build/compiler-tests/certs && if [ ! -f build/compiler-tests/certs/ec.der ]; then openssl ecparam -name prime256v1 -genkey -noout -out build/compiler-tests/certs/ec.key >/dev/null 2>&1 && openssl req -new -x509 -key build/compiler-tests/certs/ec.key -out build/compiler-tests/certs/ec.pem -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1 && openssl x509 -in build/compiler-tests/certs/ec.pem -outform DER -out build/compiler-tests/certs/ec.der && openssl ec -in build/compiler-tests/certs/ec.key -outform DER -out build/compiler-tests/certs/ec.key.der >/dev/null 2>&1; fi && if [ ! -f build/compiler-tests/certs/rsa.der ]; then openssl genrsa -out build/compiler-tests/certs/rsa.key 2048 >/dev/null 2>&1 && openssl req -new -x509 -key build/compiler-tests/certs/rsa.key -out build/compiler-tests/certs/rsa.pem -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1 && openssl x509 -in build/compiler-tests/certs/rsa.pem -outform DER -out build/compiler-tests/certs/rsa.der && openssl rsa -in build/compiler-tests/certs/rsa.key -traditional -outform DER -out build/compiler-tests/certs/rsa.key.der >/dev/null 2>&1; fi"))
+    ())
+
+  (cane patch-std-so () -> ()
+    (match (read-file "build/compiler-tests/libsharedmath.so")
+      ((Ok t)
+        (let bytes (text-to-bytes t))
+        (var i 256)
+        (while (< i 320)
+          (set-at! bytes i 0)
+          (put! i (+ i 1)))
+        (let wr (write-file "build/compiler-tests/libsharedmath_std.so" (text-from-bytes bytes))))
+      ((Err e) ()))
+    ())
+
   (cane run-toolchain-checks ((compiler (view Text)) (counter (edit Counter))) -> ()
     (let obj "build/compiler-tests/toolchain_hello.o")
     (let bin "build/compiler-tests/toolchain_hello")
@@ -213,7 +239,94 @@
           (put! counter passes (+ (get counter passes) 1)))
         (do
           (println "FAIL toolchain windows dll")
-          (put! counter failures (+ (get counter failures) 1)))))
+          (put! counter failures (+ (get counter failures) 1))))
+    (let dobj "build/compiler-tests/dbg_loops.o")
+    (let dbin "build/compiler-tests/dbg_loops_linked")
+    (let dinfo "build/compiler-tests/dbg_loops.info")
+    (let drel "build/compiler-tests/dbg_loops.rel")
+    (let dcmd (text-concat compiler " --debug --emit-object compiler/tests/loops_demo.crips -o " dobj
+                              " && readelf --debug-dump=info " dobj " > " dinfo
+                              " && readelf -rW " dobj " > " drel
+                              " && " compiler " link " dobj " -o " dbin
+                              " && timeout 5 " dbin " > " dbin ".out"))
+    (let drc (system dcmd))
+    (let dinfo-text (read-text-or-empty dinfo))
+    (let drel-text (read-text-or-empty drel))
+    (let dout-text (read-text-or-empty (text-concat dbin ".out")))
+    (record-check counter
+      (and (== drc 0)
+           (text-contains dinfo-text "DW_TAG_subprogram")
+           (text-contains dinfo-text "DW_TAG_variable")
+           (text-contains dinfo-text "DW_TAG_base_type")
+           (text-contains dinfo-text "DW_TAG_structure_type")
+           (text-contains drel-text ".rela.debug_info")
+           (text-contains drel-text "R_X86_64_64")
+           (== dout-text (read-text-or-empty "compiler/tests/expected/loops_demo.out")))
+      "toolchain dwarf object info")
+    (let wcmd (text-concat compiler " build --emit-object --module ModuleMath --lib compiler/module_tests/lib compiler/module_tests/lib/ModuleMath.crips -o build/compiler-tests/weak_math.o"
+                            " && " compiler " build --emit-object --module WeakA --lib compiler/module_tests/lib compiler/module_tests/lib/WeakA.crips -o build/compiler-tests/weak_a.o"
+                            " && " compiler " build --emit-object --module WeakB --lib compiler/module_tests/lib compiler/module_tests/lib/WeakB.crips -o build/compiler-tests/weak_b.o"
+                            " && " compiler " build --emit-object --module WeakApp --lib compiler/module_tests/lib compiler/module_tests/weak_app.crips -o build/compiler-tests/weak_app.o"
+                            " && " compiler " link build/compiler-tests/weak_app.o build/compiler-tests/weak_a.o build/compiler-tests/weak_b.o build/compiler-tests/weak_math.o -o build/compiler-tests/weak_app"
+                            " && timeout 5 build/compiler-tests/weak_app > build/compiler-tests/weak_app.out"))
+    (let wrc (system wcmd))
+    (record-check counter (and (== wrc 0) (== (read-text-or-empty "build/compiler-tests/weak_app.out") "weak=10,12\n"))
+                  "toolchain weak generic coalescing")
+    (let ccmd (text-concat compiler " build --emit-object --module CycleA --lib compiler/module_tests/lib compiler/module_tests/lib/CycleA.crips -o build/compiler-tests/cycle_a.o"
+                            " && " compiler " build --emit-object --module CycleB --lib compiler/module_tests/lib compiler/module_tests/lib/CycleB.crips -o build/compiler-tests/cycle_b.o"
+                            " && " compiler " build --emit-object --module CycleApp --lib compiler/module_tests/lib compiler/module_tests/cycle_app.crips -o build/compiler-tests/cycle_app.o"
+                            " && " compiler " ar -o build/compiler-tests/libcycle_a.a build/compiler-tests/cycle_a.o"
+                            " && " compiler " ar -o build/compiler-tests/libcycle_b.a build/compiler-tests/cycle_b.o"
+                            " && " compiler " link build/compiler-tests/cycle_app.o build/compiler-tests/libcycle_a.a build/compiler-tests/libcycle_b.a -o build/compiler-tests/cycle_app"
+                            " && timeout 5 build/compiler-tests/cycle_app > build/compiler-tests/cycle_app.out"))
+    (let crc (system ccmd))
+    (record-check counter (and (== crc 0) (== (read-text-or-empty "build/compiler-tests/cycle_app.out") "cycle=4\n"))
+                  "toolchain cyclic archives")
+    (let mcmd (text-concat compiler " build --emit-shared compiler/shared_tests/lib/SharedMath.crips -o build/compiler-tests/libsharedmath.so"
+                            " && " compiler " build compiler/shared_tests/multi_app.crips -o build/compiler-tests/shared_multi_app"
+                            " && timeout 5 build/compiler-tests/shared_multi_app > build/compiler-tests/shared_multi_app.out"))
+    (let mrc (system mcmd))
+    (record-check counter (and (== mrc 0) (== (read-text-or-empty "build/compiler-tests/shared_multi_app.out") "multi=42\n"))
+                  "toolchain shared multiarg call")
+    (patch-std-so)
+    (let scmd (text-concat compiler " build compiler/shared_tests/std_app.crips -o build/compiler-tests/shared_std_app"
+                            " && timeout 5 build/compiler-tests/shared_std_app > build/compiler-tests/shared_std_app.out"))
+    (let src (system scmd))
+    (record-check counter (and (== src 0) (== (read-text-or-empty "build/compiler-tests/shared_std_app.out") "std=6\n"))
+                  "toolchain standard elf loader")
+    (let pyrc (system "python3 -c \"import ctypes; lib=ctypes.CDLL('build/compiler-tests/libsharedmath.so'); print(ctypes.cast(lib['SharedMath.add3'], ctypes.c_void_p).value != 0)\" > build/compiler-tests/shared_ctypes.out 2>&1"))
+    (record-check counter (and (== pyrc 0) (text-contains (read-text-or-empty "build/compiler-tests/shared_ctypes.out") "True"))
+                  "toolchain standard dlopen")
+    (ensure-certs)
+    (let ocmd (text-concat compiler " build compiler/openssl_tests/client.crips -o build/compiler-tests/ossl_client"
+                            " && " compiler " build compiler/openssl_tests/server.crips -o build/compiler-tests/ossl_server"
+                            " && " compiler " build compiler/openssl_tests/rsa_check.crips -o build/compiler-tests/ossl_rsa_check"))
+    (let orc (system ocmd))
+    (let ecsrv (system "openssl s_server -accept 18443 -cert build/compiler-tests/certs/ec.pem -key build/compiler-tests/certs/ec.key -tls1_2 -cipher ECDHE-ECDSA-AES128-SHA256 -alpn http/1.1 -www > build/compiler-tests/ossl_ec.log 2>&1 & echo $! > build/compiler-tests/ossl.pid"))
+    (let ecrun (system "sleep 0.4; timeout 8 build/compiler-tests/ossl_client > build/compiler-tests/ossl_client_ec.out 2>&1; rc=$?; kill $(cat build/compiler-tests/ossl.pid) 2>/dev/null; exit $rc"))
+    (record-check counter (and (== orc 0) (== ecrun 0) (text-contains (read-text-or-empty "build/compiler-tests/ossl_client_ec.out") "ok=true"))
+                  "toolchain openssl client ecdsa")
+    (let rsasrv (system "openssl s_server -accept 18443 -cert build/compiler-tests/certs/rsa.pem -key build/compiler-tests/certs/rsa.key -tls1_2 -cipher ECDHE-RSA-AES128-SHA256 -alpn http/1.1 -www > build/compiler-tests/ossl_rsa.log 2>&1 & echo $! > build/compiler-tests/ossl.pid"))
+    (let rsarun (system "sleep 0.4; timeout 8 build/compiler-tests/ossl_client > build/compiler-tests/ossl_client_rsa.out 2>&1; rc=$?; kill $(cat build/compiler-tests/ossl.pid) 2>/dev/null; exit $rc"))
+    (record-check counter (and (== rsarun 0) (text-contains (read-text-or-empty "build/compiler-tests/ossl_client_rsa.out") "ok=true"))
+                  "toolchain openssl client rsa")
+    (let csrv (system "timeout 8 build/compiler-tests/ossl_server > build/compiler-tests/ossl_server.out 2>&1 & echo $! > build/compiler-tests/crips_srv.pid"))
+    (let crun (system "sleep 0.4; printf 'ping' | timeout 8 openssl s_client -connect 127.0.0.1:18444 -tls1_2 -cipher ECDHE-ECDSA-AES128-SHA256 -alpn http/1.1 -CAfile build/compiler-tests/certs/ec.pem -quiet > build/compiler-tests/ossl_sclient.out 2>build/compiler-tests/ossl_sclient.err; rc=$?; sleep 0.2; kill $(cat build/compiler-tests/crips_srv.pid) 2>/dev/null; exit $rc"))
+    (record-check counter (and (== crun 0)
+                               (text-contains (read-text-or-empty "build/compiler-tests/ossl_sclient.out") "pong")
+                               (text-contains (read-text-or-empty "build/compiler-tests/ossl_server.out") "server=http/1.1,ping"))
+                  "toolchain openssl server")
+    (let rrun (system "timeout 8 build/compiler-tests/ossl_rsa_check > build/compiler-tests/ossl_rsa_check.out 2>&1"))
+    (let rprep (system "printf hello > build/compiler-tests/certs/msg.txt && openssl x509 -in build/compiler-tests/certs/rsa.pem -pubkey -noout > build/compiler-tests/certs/pub.pem"))
+    (let rver (system "openssl dgst -sha256 -verify build/compiler-tests/certs/pub.pem -signature build/compiler-tests/certs/our.sig build/compiler-tests/certs/msg.txt > build/compiler-tests/certs/verify.out 2>&1"))
+    (let rdec (system "openssl pkeyutl -decrypt -inkey build/compiler-tests/certs/rsa.key -in build/compiler-tests/certs/our.ct -pkeyopt rsa_padding_mode:pkcs1 > build/compiler-tests/certs/dec.out 2>&1"))
+    (record-check counter (and (== rrun 0)
+                               (text-contains (read-text-or-empty "build/compiler-tests/ossl_rsa_check.out") "rsa=ok")
+                               (== rver 0)
+                               (text-contains (read-text-or-empty "build/compiler-tests/certs/verify.out") "Verified OK")
+                               (== rdec 0)
+                               (== (read-text-or-empty "build/compiler-tests/certs/dec.out") "secret"))
+                  "toolchain openssl rsa interop"))
 
   (cane main () -> ()
     (let args-list (args))

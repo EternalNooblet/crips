@@ -1,0 +1,5 @@
+(set WeakA
+  (export weak-a)
+  (use ModuleMath (pick))
+  (cane weak-a ((x Int)) -> Int
+    (pick x (+ x 1) true)))

@@ -1,8 +1,13 @@
 (set Https
-  (export https-psk-request https-psk-get https-psk-post)
+  (export https-psk-request https-psk-get https-psk-post
+          https12-request https12-request-on https12-get https12-post
+          https12-get-follow)
 
   (use Concurrency (TcpStream tcp-connect))
-  (use Tls (TlsConnection tls-psk-client tls-write tls-read tls-close))
+  (use Tls (TlsConnection Tls12Connection tls-psk-client tls-write tls-read tls-close
+            tls12-client tls12-write tls12-read tls12-close))
+  (use Http (Response parse-response header-value keep-alive? redirect? location
+             chunked? decode-chunked))
 
   (cane response-content-length ((head (view Text))) -> Int
     (let lines (text-split head "\r\n"))
@@ -32,16 +37,7 @@
               (put! done true)
               (do
                 (put! out (text-concat out chunk))
-                (let parts (text-split out "\r\n\r\n"))
-                (if (>= (len parts) 2)
-                    (do
-                      (let head (at parts 0))
-                      (let body (at parts 1))
-                      (let cl (response-content-length head))
-                      (if (>= cl 0)
-                          (if (>= (text-len body) cl) (put! done true) ())
-                          (put! done true)))
-                    ())))
+                (if (response-complete? out) (put! done true) ())))
           (put! reads (+ reads 1)))
         ((Err e)
           (if (and (> (text-len out) 0) (== (get e message) "unexpected eof"))
@@ -80,4 +76,164 @@
     (https-psk-request host port psk "GET" path ""))
 
   (cane https-psk-post ((host (view Text)) (port Int) (psk (view Text)) (path (view Text)) (body (view Text))) -> (Outcome Text Problem)
-    (https-psk-request host port psk "POST" path body)))
+    (https-psk-request host port psk "POST" path body))
+
+  (cane find-header-end ((s (view Text))) -> Int
+    (var i 0)
+    (var found -1)
+    (let n (text-len s))
+    (while (and (< (+ i 3) n) (< found 0))
+      (if (and (== (char-code (at s i)) 13)
+               (== (char-code (at s (+ i 1))) 10)
+               (== (char-code (at s (+ i 2))) 13)
+               (== (char-code (at s (+ i 3))) 10))
+          (put! found i)
+          (put! i (+ i 1))))
+    found)
+
+  (cane response-complete? ((raw (view Text))) -> Bool
+    (let hend (find-header-end raw))
+    (if (< hend 0)
+        false
+        (do
+          (let resp (parse-response raw))
+          (if (chunked? resp)
+              (do
+                (let body-raw (text-slice raw (+ hend 4) (text-len raw)))
+                (match (decode-chunked body-raw)
+                  ((Ok t) true)
+                  ((Err e) false)))
+              (do
+                (let headers (get resp headers))
+                (let clraw (header-value headers "Content-Length"))
+                (if (empty? clraw)
+                    false
+                    (match (parse-int clraw)
+                      ((Ok cl)
+                        (let body-raw (text-slice raw (+ hend 4) (text-len raw)))
+                        (>= (text-len body-raw) cl))
+                      ((Err e) true))))))))
+
+  (cane read-tls12-response ((conn (edit Tls12Connection))) -> (Outcome Text Problem)
+    (var out "")
+    (var done false)
+    (var err "")
+    (var reads 0)
+    (while (and (not done) (empty? err) (< reads 256))
+      (match (tls12-read conn 4096)
+        ((Ok chunk)
+          (if (empty? chunk)
+              (put! done true)
+              (do
+                (put! out (text-concat out chunk))
+                (if (response-complete? out) (put! done true) ())))
+          (put! reads (+ reads 1)))
+        ((Err e)
+          (let msg (get e message))
+          (if (and (> (text-len out) 0)
+                   (or (== msg "tls12 alert") (== msg "unexpected eof")))
+              (put! done true)
+              (do
+                (put! err msg)
+                (put! done true))))))
+    (if (empty? err) (Ok out) (Err (problem err))))
+
+  (cane build-http-request ((host (view Text)) (method (view Text)) (path (view Text))
+                            (headers (view (List Text))) (body (view Text))) -> Text
+    (let blen (len (text-to-bytes body)))
+    (var out (format "~a ~a HTTP/1.1\r\nHost: ~a\r\nConnection: keep-alive\r\nContent-Length: ~a\r\n"
+                     method path host blen))
+    (var i 0)
+    (while (< i (len headers))
+      (put! out (text-concat out (format "~a\r\n" (at headers i))))
+      (put! i (+ i 1)))
+    (text-concat out (format "\r\n~a" body)))
+
+  (cane https12-request-on ((conn (edit Tls12Connection)) (host (view Text))
+                             (method (view Text)) (path (view Text))
+                             (headers (view (List Text))) (body (view Text))) -> (Outcome Response Problem)
+    (let req (build-http-request host method path headers body))
+    (match (tls12-write conn req)
+      ((Ok _)
+        (match (read-tls12-response conn)
+          ((Ok raw) (Ok (parse-response raw)))
+          ((Err e) (Err e))))
+      ((Err e) (Err e))))
+
+  (cane https12-request ((host (view Text)) (port Int) (method (view Text))
+                         (path (view Text)) (headers (view (List Text)))
+                         (body (view Text))) -> (Outcome Response Problem)
+    (let stream (tcp-connect host port))
+    (match (tls12-client stream host (list "http/1.1"))
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (let result (https12-request-on conn host method path headers body))
+          (let closed (tls12-close conn))
+          result))
+      ((Err e) (Err e))))
+
+  (cane https12-get ((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)
+    (https12-request host port "GET" path (list) ""))
+
+  (cane https12-post ((host (view Text)) (port Int) (path (view Text)) (body (view Text))) -> (Outcome Response Problem)
+    (https12-request host port "POST" path (list) body))
+
+  (cane redirect-path ((loc (view Text))) -> Text
+    (if (text-starts-with loc "/")
+        loc
+        (if (text-starts-with loc "https://")
+            (do
+              (let rest (text-slice loc 8 (text-len loc)))
+              (var slash -1)
+              (var i 0)
+              (while (and (< i (text-len rest)) (< slash 0))
+                (if (== (char-code (at rest i)) 47) (put! slash i) ())
+                (put! i (+ i 1)))
+              (if (< slash 0) "/" (text-slice rest slash (text-len rest))))
+            (if (text-starts-with loc "http://")
+                (do
+                  (let rest (text-slice loc 7 (text-len loc)))
+                  (var slash -1)
+                  (var i 0)
+                  (while (and (< i (text-len rest)) (< slash 0))
+                    (if (== (char-code (at rest i)) 47) (put! slash i) ())
+                    (put! i (+ i 1)))
+                  (if (< slash 0) "/" (text-slice rest slash (text-len rest))))
+                (text-concat "/" loc)))))
+
+  (cane https12-get-follow ((host (view Text)) (port Int) (path (view Text))
+                             (max-redirects Int)) -> (Outcome Response Problem)
+    (let stream (tcp-connect host port))
+    (match (tls12-client stream host (list "http/1.1"))
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (var current path)
+          (var remaining max-redirects)
+          (var done false)
+          (var result (Outcome Response Problem) (Err (problem "redirect loop")))
+          (while (not done)
+            (match (https12-request-on conn host "GET" current (list) "")
+              ((Ok resp)
+                (if (and (redirect? resp) (> remaining 0))
+                    (do
+                      (put! current (redirect-path (location resp)))
+                      (put! remaining (- remaining 1))
+                      (if (not (keep-alive? resp))
+                          (do
+                            (let closed (tls12-close conn))
+                            (let s2 (tcp-connect host port))
+                            (match (tls12-client s2 host (list "http/1.1"))
+                              ((Ok c2) (put! conn c2))
+                              ((Err e) (put! result (Err e)) (put! done true))))
+                          ()))
+                    (do
+                      (put! result (Ok resp))
+                      (put! done true))))
+              ((Err e)
+                (put! result (Err e))
+                (put! done true))))
+          (let closed (tls12-close conn))
+          result))
+      ((Err e) (Err e)))))

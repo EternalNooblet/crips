@@ -2656,6 +2656,13 @@ typedef struct Runtime {
 static Runtime RT;
 
 static int g_debug_symbols;
+typedef struct DebugFuncRec {
+  int label;
+  FuncInst *fn;
+} DebugFuncRec;
+static DebugFuncRec *g_dbg_funcs;
+static int g_ndbg_funcs;
+static void debug_record_func(int label, FuncInst *fn);
 typedef struct LineRec {
   size_t off;
   const char *file;
@@ -2691,6 +2698,12 @@ static void sym_record(int label, const char *name) {
   g_sym_labels[g_nsyms] = label;
   g_sym_names[g_nsyms] = xstrdup(name);
   g_nsyms++;
+}
+static void debug_record_func(int label, FuncInst *fn) {
+  g_dbg_funcs = xrealloc(g_dbg_funcs, sizeof(DebugFuncRec) * (size_t)(g_ndbg_funcs + 1));
+  g_dbg_funcs[g_ndbg_funcs].label = label;
+  g_dbg_funcs[g_ndbg_funcs].fn = fn;
+  g_ndbg_funcs++;
 }
 
 static void emit_runtime(void) {
@@ -2789,7 +2802,7 @@ static void emit_runtime(void) {
     emit_mov_mem_r(R_SP, 0, R_DI);
     emit_mov_r_imm32(R_AX, 9); /* mmap 256 MiB */
     emit_xor_rr(R_DI, R_DI);
-    emit_mov_r_imm32(R_SI, 268435456);
+    emit_mov_r_imm32(R_SI, 1073741824);
     emit_mov_r_imm32(R_DX, 3);
     emit_mov_r_imm32(R_10, 0x22);
     emit_mov_r_imm64(R_8, (uint64_t)-1);
@@ -2798,7 +2811,7 @@ static void emit_runtime(void) {
     emit_mov_r_label(R_10, RT.heap_cur, 0);
     emit_mov_mem_r(R_10, 0, R_AX);
     emit_mov_rr(R_DX, R_AX);
-    emit_mov_r_imm32(R_CX, 268435456);
+    emit_mov_r_imm32(R_CX, 1073741824);
     emit_add_rr(R_DX, R_CX);
     emit_mov_r_label(R_11, RT.heap_end, 0);
     emit_mov_mem_r(R_11, 0, R_DX);
@@ -5706,6 +5719,9 @@ static void emit_prim_async(void) {
   int lbl_err_cancel = intern_text_label("cancelled", 9);
   int lbl_timeout = intern_text_label("timeout", 7);
   int lbl_localhost_ip = intern_text_label("127.0.0.1", 9);
+  int lbl_localhost_name = intern_text_label("localhost", 9);
+  int spawn_worker = asm_new_label();
+  int worker_dispatch = asm_new_label();
   int async_used_lbl = asm_new_label();
   asm_bind_bss(async_used_lbl, 8, 8);
   int epfd_lbl = asm_new_label();
@@ -5753,6 +5769,117 @@ static void emit_prim_async(void) {
   emit_mov_rr(R_AX, R_12);
   emit_pop(R_13); emit_pop(R_12);
   emit_ret();
+
+  /* spawn_worker(rdi=job): create a closure and launch a real worker thread */
+  asm_bind_code(spawn_worker);
+  emit_push(R_12);
+  emit_mov_rr(R_12, R_DI);
+  emit_mov_r_imm32(R_DI, 16);
+  emit_call_label(RT.alloc);
+  emit_mov_rr(R_10, R_AX);
+  emit_mov_r_label(R_AX, worker_dispatch, 0);
+  emit_mov_mem_r(R_10, 0, R_AX);
+  emit_mov_mem_r(R_10, 8, R_12);
+  emit_mov_rr(R_DI, R_10);
+  emit_call_label(RT.spawn);
+  emit_pop(R_12);
+  emit_ret();
+
+  /* worker_dispatch: runs file and DNS jobs off the caller's thread; the
+     hidden closure argument is at [rbp+16] and holds the job at +8. */
+  asm_bind_code(worker_dispatch);
+  emit_push(R_BP);
+  emit_mov_rr(R_BP, R_SP);
+  emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
+  int wd_done = asm_new_label(), wd_read = asm_new_label(), wd_write = asm_new_label();
+  int wd_dns = asm_new_label(), wd_read_err = asm_new_label(), wd_write_err = asm_new_label();
+  int wd_dns_localhost = asm_new_label(), wd_dns_hostip = asm_new_label();
+  int wd_dns_ok = asm_new_label(), wd_dns_err = asm_new_label();
+  emit_mov_r_mem(R_12, R_BP, 16); /* closure */
+  emit_mov_r_mem(R_12, R_12, 8);  /* job */
+  emit_mov_r_mem(R_AX, R_12, 40); /* op */
+  emit_cmp_imm(R_AX, 7); emit_jcc_label(CC_E, wd_read);
+  emit_cmp_imm(R_AX, 8); emit_jcc_label(CC_E, wd_write);
+  emit_cmp_imm(R_AX, 9); emit_jcc_label(CC_E, wd_dns);
+  emit_jmp_label(wd_done);
+  asm_bind_code(wd_read);
+  emit_mov_r_mem(R_DI, R_12, 48);
+  emit_call_label(RT.read_file);
+  emit_mov_rr(R_13, R_AX);
+  emit_mov_r_mem(R_AX, R_12, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_done);
+  emit_mov_r_mem(R_AX, R_13, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_read_err);
+  emit_mov_r_mem(R_AX, R_13, 8);
+  emit_mov_mem_r(R_12, 8, R_AX);
+  emit_mov_mem_imm32(R_12, 0, 1);
+  emit_jmp_label(wd_done);
+  asm_bind_code(wd_read_err);
+  emit_mov_r_mem(R_AX, R_13, 8);
+  emit_mov_r_mem(R_AX, R_AX, 8);
+  emit_mov_mem_r(R_12, 16, R_AX);
+  emit_mov_mem_imm32(R_12, 0, 2);
+  emit_jmp_label(wd_done);
+  asm_bind_code(wd_write);
+  emit_mov_r_mem(R_DI, R_12, 48);
+  emit_mov_r_mem(R_SI, R_12, 56);
+  emit_call_label(RT.write_file);
+  emit_mov_rr(R_13, R_AX);
+  emit_mov_r_mem(R_AX, R_12, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_done);
+  emit_mov_r_mem(R_AX, R_13, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_write_err);
+  emit_mov_mem_imm32(R_12, 0, 1);
+  emit_jmp_label(wd_done);
+  asm_bind_code(wd_write_err);
+  emit_mov_r_mem(R_AX, R_13, 8);
+  emit_mov_r_mem(R_AX, R_AX, 8);
+  emit_mov_mem_r(R_12, 16, R_AX);
+  emit_mov_mem_imm32(R_12, 0, 2);
+  emit_jmp_label(wd_done);
+  asm_bind_code(wd_dns);
+  emit_mov_r_mem(R_13, R_12, 48);
+  emit_mov_r_mem(R_AX, R_12, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_done);
+  emit_mov_rr(R_DI, R_13);
+  emit_mov_r_label(R_SI, lbl_localhost_name, 0);
+  emit_call_label(RT.text_eq);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_dns_localhost);
+  emit_sub_rsp(8);
+  emit_mov_rr(R_DI, R_13);
+  emit_lea(R_SI, R_SP, 0);
+  emit_call_label(g_prim_parse_host);
+  emit_add_rsp(8);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_dns_hostip);
+  emit_jmp_label(wd_dns_err);
+  asm_bind_code(wd_dns_localhost);
+  emit_mov_r_label(R_13, lbl_localhost_ip, 0);
+  emit_jmp_label(wd_dns_ok);
+  asm_bind_code(wd_dns_hostip);
+  asm_bind_code(wd_dns_ok);
+  emit_mov_r_mem(R_AX, R_12, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_done);
+  emit_mov_mem_r(R_12, 8, R_13);
+  emit_mov_mem_imm32(R_12, 0, 1);
+  emit_jmp_label(wd_done);
+  asm_bind_code(wd_dns_err);
+  emit_mov_r_mem(R_AX, R_12, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, wd_done);
+  emit_mov_r_label(R_AX, lbl_err_io, 0);
+  emit_mov_mem_r(R_12, 16, R_AX);
+  emit_mov_mem_imm32(R_12, 0, 2);
+  asm_bind_code(wd_done);
+  emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
+  emit_leave_ret();
 
   /* epoll helpers for non-blocking async socket jobs */
   asm_bind_code(ep_get);
@@ -6008,17 +6135,33 @@ static void emit_prim_async(void) {
   int arf = prim_define("crips_async_read_file");
   prim_alias("crips_async_read_file_timeout", arf);
   asm_bind_code(arf);
-  emit_call_label(RT.read_file);
-  emit_mov_rr(R_DI, R_AX);
-  emit_call_label(job_from_outcome);
+  emit_push(R_12); emit_push(R_13);
+  emit_mov_rr(R_12, R_DI);
+  emit_call_label(job_new);
+  emit_mov_rr(R_13, R_AX);
+  emit_mov_mem_imm32(R_13, 40, 7);
+  emit_mov_mem_r(R_13, 48, R_12);
+  emit_mov_rr(R_DI, R_13);
+  emit_call_label(spawn_worker);
+  emit_mov_rr(R_AX, R_13);
+  emit_pop(R_13); emit_pop(R_12);
   emit_ret();
 
   int awf = prim_define("crips_async_write_file");
   prim_alias("crips_async_write_file_timeout", awf);
   asm_bind_code(awf);
-  emit_call_label(RT.write_file);
-  emit_mov_rr(R_DI, R_AX);
-  emit_call_label(job_from_outcome);
+  emit_push(R_12); emit_push(R_13); emit_push(R_14);
+  emit_mov_rr(R_12, R_DI);
+  emit_mov_rr(R_13, R_SI);
+  emit_call_label(job_new);
+  emit_mov_rr(R_14, R_AX);
+  emit_mov_mem_imm32(R_14, 40, 8);
+  emit_mov_mem_r(R_14, 48, R_12);
+  emit_mov_mem_r(R_14, 56, R_13);
+  emit_mov_rr(R_DI, R_14);
+  emit_call_label(spawn_worker);
+  emit_mov_rr(R_AX, R_14);
+  emit_pop(R_14); emit_pop(R_13); emit_pop(R_12);
   emit_ret();
 
   /* async tcp connect: rdi host, rsi port (extra timeout arg ignored) */
@@ -6477,12 +6620,16 @@ static void emit_prim_async(void) {
   emit_push(R_12); emit_push(R_13);
   int acan_no = asm_new_label(), acan_done = asm_new_label();
   int acan_skip_del = asm_new_label(), acan_no_close = asm_new_label();
+  int acan_worker = asm_new_label();
   emit_test_rr(R_DI, R_DI);
   emit_jcc_label(CC_E, acan_no);
   emit_mov_rr(R_12, R_DI);
   emit_mov_r_mem(R_AX, R_12, 0);
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_NE, acan_no);
+  emit_mov_r_mem(R_AX, R_12, 40);
+  emit_cmp_imm(R_AX, 7);
+  emit_jcc_label(CC_GE, acan_worker);
   emit_mov_r_mem(R_13, R_12, 48);
   emit_test_rr(R_13, R_13);
   emit_jcc_label(CC_LE, acan_skip_del);
@@ -6496,6 +6643,7 @@ static void emit_prim_async(void) {
   emit_syscall();
   asm_bind_code(acan_no_close);
   asm_bind_code(acan_skip_del);
+  asm_bind_code(acan_worker);
   emit_mov_mem_imm32(R_12, 0, 2);
   emit_mov_r_label(R_AX, lbl_err_cancel, 0);
   emit_mov_mem_r(R_12, 16, R_AX);
@@ -6724,41 +6872,16 @@ static void emit_prim_async(void) {
   int adns = prim_define("crips_async_dns_resolve");
   prim_alias("crips_async_dns_resolve_timeout", adns);
   asm_bind_code(adns);
-  emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
+  emit_push(R_12); emit_push(R_13);
   emit_mov_rr(R_12, R_DI); /* host */
   emit_call_label(job_new);
   emit_mov_rr(R_13, R_AX); /* job */
-  /* if host == localhost -> 127.0.0.1 */
-  emit_mov_rr(R_DI, R_12);
-  int lbl_localhost2 = intern_text_label("localhost", 9);
-  emit_mov_r_label(R_SI, lbl_localhost2, 0);
-  emit_call_label(RT.text_eq);
-  emit_test_rr(R_AX, R_AX);
-  int adns_notlocal = asm_new_label(), adns_fail = asm_new_label(), adns_done = asm_new_label();
-  emit_jcc_label(CC_E, adns_notlocal);
-  emit_mov_mem_imm32(R_13, 0, 1);
-  emit_mov_r_label(R_AX, lbl_localhost_ip, 0);
-  emit_mov_mem_r(R_13, 8, R_AX);
-  emit_jmp_label(adns_done);
-  asm_bind_code(adns_notlocal);
-  /* try IPv4 parse */
-  emit_sub_rsp(8);
-  emit_mov_rr(R_DI, R_12);
-  emit_lea(R_SI, R_SP, 0);
-  emit_call_label(g_prim_parse_host);
-  emit_add_rsp(8);
-  emit_test_rr(R_AX, R_AX);
-  emit_jcc_label(CC_E, adns_fail);
-  emit_mov_mem_imm32(R_13, 0, 1);
-  emit_mov_mem_r(R_13, 8, R_12);
-  emit_jmp_label(adns_done);
-  asm_bind_code(adns_fail);
-  emit_mov_mem_imm32(R_13, 0, 2);
-  emit_mov_r_label(R_AX, lbl_err_io, 0);
-  emit_mov_mem_r(R_13, 16, R_AX);
-  asm_bind_code(adns_done);
+  emit_mov_mem_imm32(R_13, 40, 9);
+  emit_mov_mem_r(R_13, 48, R_12);
+  emit_mov_rr(R_DI, R_13);
+  emit_call_label(spawn_worker);
   emit_mov_rr(R_AX, R_13);
-  emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12);
+  emit_pop(R_13); emit_pop(R_12);
   emit_ret();
 }
 
@@ -7087,6 +7210,7 @@ static void emit_prim_shared_loader(void) {
   emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
   int ld_fail = asm_new_label(), ld_read = asm_new_label(), ld_read_done = asm_new_label();
   int ld_reloc = asm_new_label(), ld_done = asm_new_label(), ld_exit = asm_new_label();
+  int ld_standard = asm_new_label(), ld_sfail = asm_new_label(), ld_sexit = asm_new_label();
   emit_mov_rr(R_12, R_DI);
   emit_mov_r_imm32(R_AX, 2); /* open */
   emit_lea(R_DI, R_12, 8);
@@ -7133,16 +7257,16 @@ static void emit_prim_shared_loader(void) {
   emit_mov_r_imm32(R_AX, 3); /* close */
   emit_mov_rr(R_DI, R_13);
   emit_syscall();
-  emit_cmp_imm(R_15, 0xc0);
+  emit_cmp_imm(R_15, 0x140);
   emit_jcc_label(CC_L, ld_fail);
-  emit_mov_r_mem(R_CX, R_14, 0x80);
+  emit_mov_r_mem(R_CX, R_14, 0x100);
   emit_mov_r_imm64(R_AX, 0x54454d5350495243ULL); /* CRIPSMET */
   emit_cmp_rr(R_CX, R_AX);
-  emit_jcc_label(CC_NE, ld_fail);
-  emit_mov_r_mem(R_BX, R_14, 0x88); /* elf_size */
+  emit_jcc_label(CC_NE, ld_standard);
+  emit_mov_r_mem(R_BX, R_14, 0x108); /* elf_size */
   emit_mov_r_imm32(R_AX, 9); /* mmap */
   emit_xor_rr(R_DI, R_DI);
-  emit_mov_r_mem(R_SI, R_14, 0x90); /* memsz */
+  emit_mov_r_mem(R_SI, R_14, 0x110); /* memsz */
   emit_mov_r_imm32(R_DX, 7);
   emit_mov_r_imm32(R_10, 0x22);
   emit_mov_r_imm64(R_8, (uint64_t)-1);
@@ -7156,9 +7280,9 @@ static void emit_prim_shared_loader(void) {
   emit_mov_rr(R_CX, R_BX);
   emit_cld();
   emit_rep_movsb();
-  emit_mov_r_mem(R_13, R_12, 0x98);
+  emit_mov_r_mem(R_13, R_12, 0x118);
   emit_add_rr(R_13, R_12);
-  emit_mov_r_mem(R_15, R_12, 0xa0);
+  emit_mov_r_mem(R_15, R_12, 0x120);
   asm_bind_code(ld_reloc);
   emit_test_rr(R_15, R_15);
   emit_jcc_label(CC_LE, ld_done);
@@ -7173,6 +7297,161 @@ static void emit_prim_shared_loader(void) {
   asm_bind_code(ld_done);
   emit_mov_rr(R_AX, R_12);
   emit_jmp_label(ld_exit);
+
+  /* Standard ELF ET_DYN loader path (no CRIPSMET metadata): parse program
+     headers, map the image, copy load data, and apply DT_RELA relative
+     relocations.  This lets library-load open ordinary shared objects. */
+  asm_bind_code(ld_standard);
+  emit_cmp_imm(R_15, 64);
+  emit_jcc_label(CC_L, ld_fail);
+  emit_mov_r_mem(R_AX, R_14, 0);
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX);
+  emit_mov_r_imm32(R_CX, 0x464c457f);
+  emit_cmp_rr(R_AX, R_CX);
+  emit_jcc_label(CC_NE, ld_fail);
+  emit_mov_r_mem(R_12, R_14, 32); /* e_phoff */
+  emit_add_rr(R_12, R_14);
+  emit_movzx_r16(R_13, R_14, 56); /* e_phnum */
+  emit_sub_rsp(112);
+  /* clear slots: 0 max_memsz, 8 dyn_va, 16 dyn_size, 24 rela, 32 relasz,
+     40 relaent, 48 symtab, 56 strtab, 64 syment, 72 hash, 80 file size */
+  for (int off = 0; off < 80; off += 8) emit_mov_mem_imm32(R_SP, off, 0);
+  emit_mov_mem_r(R_SP, 80, R_15);
+  emit_mov_r_imm32(R_15, 56); /* phentsize */
+  int st_phloop = asm_new_label();
+  int st_notload = asm_new_label(), st_nomax = asm_new_label(), st_notdyn = asm_new_label();
+  int st_phdone = asm_new_label();
+  asm_bind_code(st_phloop);
+  emit_test_rr(R_13, R_13);
+  emit_jcc_label(CC_LE, st_phdone);
+  emit_mov_r_mem(R_AX, R_12, 0); /* p_type */
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX);
+  emit_cmp_imm(R_AX, 1);
+  emit_jcc_label(CC_NE, st_notload);
+  emit_mov_r_mem(R_CX, R_12, 16); /* p_vaddr */
+  emit_mov_r_mem(R_DX, R_12, 40); /* p_memsz */
+  emit_add_rr(R_CX, R_DX);
+  emit_mov_r_mem(R_DX, R_SP, 0);
+  emit_cmp_rr(R_CX, R_DX);
+  emit_jcc_label(CC_BE, st_nomax);
+  emit_mov_mem_r(R_SP, 0, R_CX);
+  asm_bind_code(st_nomax);
+  asm_bind_code(st_notload);
+  emit_cmp_imm(R_AX, 2);
+  emit_jcc_label(CC_NE, st_notdyn);
+  emit_mov_r_mem(R_CX, R_12, 16); /* p_vaddr */
+  emit_mov_mem_r(R_SP, 8, R_CX);
+  emit_mov_r_mem(R_CX, R_12, 32); /* p_filesz */
+  emit_mov_mem_r(R_SP, 16, R_CX);
+  asm_bind_code(st_notdyn);
+  emit_add_rr(R_12, R_15);
+  emit_sub_imm(R_13, 1);
+  emit_jmp_label(st_phloop);
+  asm_bind_code(st_phdone);
+  /* mmap anonymous RWX max_memsz + 0x1000 */
+  emit_mov_r_mem(R_SI, R_SP, 0);
+  emit_add_imm(R_SI, 0x1000);
+  emit_mov_r_imm32(R_AX, 9);
+  emit_xor_rr(R_DI, R_DI);
+  emit_mov_r_imm32(R_DX, 7);
+  emit_mov_r_imm32(R_10, 0x22);
+  emit_mov_r_imm64(R_8, (uint64_t)-1);
+  emit_xor_rr(R_9, R_9);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ld_sfail);
+  emit_mov_rr(R_12, R_AX); /* image base */
+  /* copy file image into mapping */
+  emit_mov_rr(R_DI, R_12);
+  emit_mov_rr(R_SI, R_14);
+  emit_mov_r_mem(R_CX, R_SP, 80);
+  emit_cld();
+  emit_rep_movsb();
+  /* scan PT_DYNAMIC entries */
+  emit_mov_r_mem(R_13, R_SP, 8);
+  emit_test_rr(R_13, R_13);
+  emit_jcc_label(CC_E, ld_sexit);
+  emit_add_rr(R_13, R_12);
+  emit_mov_r_mem(R_14, R_SP, 16);
+  /* dynamic entry count is in R14 bytes; loop by pointer limit */
+  emit_mov_rr(R_15, R_13);
+  emit_add_rr(R_15, R_14);
+  int st_dynloop = asm_new_label(), st_dynnext = asm_new_label(), st_dyndone = asm_new_label();
+  asm_bind_code(st_dynloop);
+  emit_cmp_rr(R_13, R_15);
+  emit_jcc_label(CC_GE, st_dyndone);
+  emit_mov_r_mem(R_AX, R_13, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, st_dyndone);
+  emit_mov_r_mem(R_CX, R_13, 8);
+  int st_t1 = asm_new_label(), st_t2 = asm_new_label(), st_t3 = asm_new_label();
+  int st_t4 = asm_new_label(), st_t5 = asm_new_label(), st_t6 = asm_new_label();
+  int st_t7 = asm_new_label(), st_saved = asm_new_label();
+  emit_cmp_imm(R_AX, 7); emit_jcc_label(CC_E, st_t1);
+  emit_cmp_imm(R_AX, 8); emit_jcc_label(CC_E, st_t2);
+  emit_cmp_imm(R_AX, 9); emit_jcc_label(CC_E, st_t3);
+  emit_cmp_imm(R_AX, 6); emit_jcc_label(CC_E, st_t4);
+  emit_cmp_imm(R_AX, 5); emit_jcc_label(CC_E, st_t5);
+  emit_cmp_imm(R_AX, 11); emit_jcc_label(CC_E, st_t6);
+  emit_cmp_imm(R_AX, 4); emit_jcc_label(CC_E, st_t7);
+  emit_jmp_label(st_dynnext);
+  asm_bind_code(st_t1); emit_mov_mem_r(R_SP, 24, R_CX); emit_jmp_label(st_saved);
+  asm_bind_code(st_t2); emit_mov_mem_r(R_SP, 32, R_CX); emit_jmp_label(st_saved);
+  asm_bind_code(st_t3); emit_mov_mem_r(R_SP, 40, R_CX); emit_jmp_label(st_saved);
+  asm_bind_code(st_t4); emit_mov_mem_r(R_SP, 48, R_CX); emit_jmp_label(st_saved);
+  asm_bind_code(st_t5); emit_mov_mem_r(R_SP, 56, R_CX); emit_jmp_label(st_saved);
+  asm_bind_code(st_t6); emit_mov_mem_r(R_SP, 64, R_CX); emit_jmp_label(st_saved);
+  asm_bind_code(st_t7); emit_mov_mem_r(R_SP, 72, R_CX);
+  asm_bind_code(st_saved);
+  asm_bind_code(st_dynnext);
+  emit_add_imm(R_13, 16);
+  emit_jmp_label(st_dynloop);
+  asm_bind_code(st_dyndone);
+  /* apply DT_RELA relocations (R_X86_64_RELATIVE) */
+  emit_mov_r_mem(R_13, R_SP, 24);
+  emit_test_rr(R_13, R_13);
+  emit_jcc_label(CC_E, ld_sexit);
+  emit_add_rr(R_13, R_12); /* rela ptr */
+  emit_mov_r_mem(R_14, R_SP, 32); /* byte size */
+  emit_test_rr(R_14, R_14);
+  emit_jcc_label(CC_LE, ld_sexit);
+  emit_add_rr(R_14, R_13); /* end ptr */
+  emit_mov_r_mem(R_15, R_SP, 40);
+  emit_test_rr(R_15, R_15);
+  int st_entok = asm_new_label();
+  emit_jcc_label(CC_NE, st_entok);
+  emit_mov_r_imm32(R_15, 24);
+  asm_bind_code(st_entok);
+  int st_relloop = asm_new_label(), st_relskip = asm_new_label(), st_reldone = asm_new_label();
+  int st_badrel = asm_new_label();
+  asm_bind_code(st_relloop);
+  emit_cmp_rr(R_13, R_14);
+  emit_jcc_label(CC_GE, st_reldone);
+  emit_mov_r_mem(R_AX, R_13, 8); /* r_info */
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX); /* r_type */
+  emit_cmp_imm(R_AX, 8); /* R_X86_64_RELATIVE */
+  emit_jcc_label(CC_NE, st_badrel);
+  emit_mov_r_mem(R_CX, R_13, 0); /* r_offset */
+  emit_add_rr(R_CX, R_12);
+  emit_mov_r_mem(R_DX, R_13, 16); /* r_addend */
+  emit_add_rr(R_DX, R_12);
+  emit_mov_mem_r(R_CX, 0, R_DX);
+  emit_jmp_label(st_relskip);
+  asm_bind_code(st_badrel);
+  emit_jmp_label(ld_sfail);
+  asm_bind_code(st_relskip);
+  emit_add_rr(R_13, R_15);
+  emit_jmp_label(st_relloop);
+  asm_bind_code(st_reldone);
+  asm_bind_code(ld_sexit);
+  emit_add_rsp(112);
+  emit_mov_rr(R_AX, R_12);
+  emit_jmp_label(ld_exit);
+  asm_bind_code(ld_sfail);
+  emit_add_rsp(112);
   asm_bind_code(ld_fail);
   emit_mov_r_imm64(R_AX, (uint64_t)-1);
   asm_bind_code(ld_exit);
@@ -7187,12 +7466,17 @@ static void emit_prim_shared_loader(void) {
   emit_add_imm(R_13, 8);
   int ls_loop = asm_new_label(), ls_cmp = asm_new_label(), ls_found = asm_new_label();
   int ls_next = asm_new_label(), ls_none = asm_new_label(), ls_done = asm_new_label();
+  int ls_std = asm_new_label();
   emit_test_rr(R_12, R_12);
   emit_jcc_label(CC_LE, ls_none);
-  emit_mov_r_mem(R_14, R_12, 0xa8);
+  emit_mov_r_mem(R_AX, R_12, 0x100);
+  emit_mov_r_imm64(R_CX, 0x54454d5350495243ULL);
+  emit_cmp_rr(R_AX, R_CX);
+  emit_jcc_label(CC_NE, ls_std);
+  emit_mov_r_mem(R_14, R_12, 0x128);
   emit_add_rr(R_14, R_12);
-  emit_mov_r_mem(R_BX, R_12, 0xb0);
-  emit_mov_r_mem(R_15, R_12, 0xb8);
+  emit_mov_r_mem(R_BX, R_12, 0x130);
+  emit_mov_r_mem(R_15, R_12, 0x138);
   emit_add_rr(R_15, R_12);
   asm_bind_code(ls_loop);
   emit_test_rr(R_BX, R_BX);
@@ -7226,6 +7510,181 @@ static void emit_prim_shared_loader(void) {
   asm_bind_code(ls_done);
   emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
   emit_ret();
+
+  /* Standard ELF dynamic symbol lookup via DT_SYMTAB/DT_STRTAB/DT_HASH. */
+  asm_bind_code(ls_std);
+  emit_sub_rsp(64);
+  for (int off = 0; off < 48; off += 8) emit_mov_mem_imm32(R_SP, off, 0);
+  /* find PT_DYNAMIC program header */
+  emit_mov_r_mem(R_14, R_12, 32);
+  emit_add_rr(R_14, R_12);
+  emit_movzx_r16(R_15, R_12, 56);
+  int ls_phloop = asm_new_label(), ls_phfound = asm_new_label();
+  int ls_std_fail = asm_new_label(), ls_std_done = asm_new_label();
+  int ls_dynloop = asm_new_label(), ls_dyndone = asm_new_label(), ls_dynnext = asm_new_label();
+  int ls_t6 = asm_new_label(), ls_t5 = asm_new_label(), ls_t11 = asm_new_label(), ls_t4 = asm_new_label();
+  int ls_dynsaved = asm_new_label();
+  asm_bind_code(ls_phloop);
+  emit_test_rr(R_15, R_15);
+  emit_jcc_label(CC_LE, ls_std_fail);
+  emit_mov_r_mem(R_AX, R_14, 0);
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX);
+  emit_cmp_imm(R_AX, 2);
+  emit_jcc_label(CC_E, ls_phfound);
+  emit_add_imm(R_14, 56);
+  emit_sub_imm(R_15, 1);
+  emit_jmp_label(ls_phloop);
+  asm_bind_code(ls_phfound);
+  emit_mov_r_mem(R_AX, R_14, 16); /* p_vaddr */
+  emit_mov_r_mem(R_15, R_14, 32); /* p_filesz */
+  emit_add_rr(R_AX, R_12);
+  emit_mov_rr(R_14, R_AX);
+  emit_add_rr(R_15, R_14); /* end */
+  asm_bind_code(ls_dynloop);
+  emit_cmp_rr(R_14, R_15);
+  emit_jcc_label(CC_GE, ls_dyndone);
+  emit_mov_r_mem(R_AX, R_14, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_dyndone);
+  emit_mov_r_mem(R_CX, R_14, 8);
+  emit_cmp_imm(R_AX, 6); emit_jcc_label(CC_E, ls_t6);
+  emit_cmp_imm(R_AX, 5); emit_jcc_label(CC_E, ls_t5);
+  emit_cmp_imm(R_AX, 11); emit_jcc_label(CC_E, ls_t11);
+  emit_cmp_imm(R_AX, 4); emit_jcc_label(CC_E, ls_t4);
+  emit_jmp_label(ls_dynnext);
+  asm_bind_code(ls_t6); emit_mov_mem_r(R_SP, 0, R_CX); emit_jmp_label(ls_dynsaved);
+  asm_bind_code(ls_t5); emit_mov_mem_r(R_SP, 8, R_CX); emit_jmp_label(ls_dynsaved);
+  asm_bind_code(ls_t11); emit_mov_mem_r(R_SP, 24, R_CX); emit_jmp_label(ls_dynsaved);
+  asm_bind_code(ls_t4); emit_mov_mem_r(R_SP, 16, R_CX);
+  asm_bind_code(ls_dynsaved);
+  asm_bind_code(ls_dynnext);
+  emit_add_imm(R_14, 16);
+  emit_jmp_label(ls_dynloop);
+  asm_bind_code(ls_dyndone);
+  /* relocate table values by load base */
+  emit_mov_r_mem(R_AX, R_SP, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_std_fail);
+  emit_add_rr(R_AX, R_12);
+  emit_mov_mem_r(R_SP, 0, R_AX);
+  emit_mov_r_mem(R_AX, R_SP, 8);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_std_fail);
+  emit_add_rr(R_AX, R_12);
+  emit_mov_mem_r(R_SP, 8, R_AX);
+  emit_mov_r_mem(R_AX, R_SP, 16);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_std_fail);
+  emit_add_rr(R_AX, R_12);
+  emit_mov_mem_r(R_SP, 16, R_AX);
+  emit_mov_r_mem(R_AX, R_SP, 24);
+  emit_test_rr(R_AX, R_AX);
+  int ls_syok = asm_new_label();
+  emit_jcc_label(CC_NE, ls_syok);
+  emit_mov_r_imm32(R_AX, 24);
+  asm_bind_code(ls_syok);
+  emit_mov_mem_r(R_SP, 24, R_AX);
+  /* SysV ELF hash of requested name (R13) */
+  emit_xor_rr(R_14, R_14);
+  emit_mov_rr(R_8, R_13);
+  int ls_hloop = asm_new_label(), ls_hdone = asm_new_label(), ls_hskip = asm_new_label();
+  asm_bind_code(ls_hloop);
+  emit_movzx_r8(R_AX, R_8, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_hdone);
+  emit_shl_imm(R_14, 4);
+  emit_add_rr(R_14, R_AX);
+  emit_mov_rr(R_9, R_14);
+  emit_mov_r_imm64(R_10, 0xf0000000ULL);
+  emit_and_rr(R_9, R_10);
+  emit_test_rr(R_9, R_9);
+  emit_jcc_label(CC_E, ls_hskip);
+  emit_mov_rr(R_10, R_9);
+  emit_shr_imm(R_10, 24);
+  emit_xor_rr(R_14, R_10);
+  asm_bind_code(ls_hskip);
+  emit_mov_r_imm64(R_10, 0x0fffffffULL);
+  emit_and_rr(R_14, R_10);
+  emit_add_imm(R_8, 1);
+  emit_jmp_label(ls_hloop);
+  asm_bind_code(ls_hdone);
+  emit_mov_mem_r(R_SP, 32, R_14);
+  /* bucket = hash_table[hash % nbucket] */
+  emit_mov_r_mem(R_BX, R_SP, 16); /* hash table */
+  emit_mov_r_mem(R_AX, R_BX, 0);
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_std_fail);
+  emit_mov_mem_r(R_SP, 40, R_AX); /* nbucket */
+  emit_mov_rr(R_CX, R_AX);
+  emit_mov_rr(R_AX, R_14);
+  emit_xor_rr(R_DX, R_DX);
+  emit_div_r(R_CX, 0);
+  /* rdx = bucket index */
+  emit_shl_imm(R_DX, 2);
+  emit_add_imm(R_BX, 8);
+  emit_add_rr(R_BX, R_DX);
+  emit_mov_r_mem(R_AX, R_BX, 0);
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX);
+  emit_mov_rr(R_BX, R_AX); /* symbol index */
+  int ls_lookup = asm_new_label(), ls_nextsym = asm_new_label();
+  int ls_cmploop = asm_new_label(), ls_foundchk = asm_new_label();
+  asm_bind_code(ls_lookup);
+  emit_test_rr(R_BX, R_BX);
+  emit_jcc_label(CC_E, ls_std_fail);
+  emit_mov_rr(R_AX, R_BX);
+  emit_mov_r_mem(R_CX, R_SP, 24);
+  emit_imul_rr(R_AX, R_CX);
+  emit_mov_r_mem(R_CX, R_SP, 0);
+  emit_add_rr(R_AX, R_CX);
+  emit_mov_rr(R_8, R_AX); /* symbol pointer */
+  emit_mov_r_mem(R_AX, R_8, 0);
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX);
+  emit_mov_r_mem(R_CX, R_SP, 8);
+  emit_add_rr(R_AX, R_CX);
+  emit_mov_rr(R_9, R_AX);
+  emit_mov_rr(R_10, R_13);
+  asm_bind_code(ls_cmploop);
+  emit_movzx_r8(R_AX, R_9, 0);
+  emit_movzx_r8(R_CX, R_10, 0);
+  emit_cmp_rr(R_AX, R_CX);
+  emit_jcc_label(CC_NE, ls_nextsym);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_foundchk);
+  emit_add_imm(R_9, 1);
+  emit_add_imm(R_10, 1);
+  emit_jmp_label(ls_cmploop);
+  asm_bind_code(ls_foundchk);
+  emit_movzx_r16(R_AX, R_8, 6);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, ls_nextsym);
+  emit_mov_r_mem(R_AX, R_8, 8);
+  emit_add_rr(R_AX, R_12);
+  emit_jmp_label(ls_std_done);
+  asm_bind_code(ls_nextsym);
+  /* chains = hash + 8 + 4*nbucket */
+  emit_mov_r_mem(R_AX, R_SP, 16);
+  emit_add_imm(R_AX, 8);
+  emit_mov_r_mem(R_CX, R_SP, 40);
+  emit_shl_imm(R_CX, 2);
+  emit_add_rr(R_AX, R_CX);
+  emit_mov_rr(R_CX, R_BX);
+  emit_shl_imm(R_CX, 2);
+  emit_add_rr(R_AX, R_CX);
+  emit_mov_r_mem(R_AX, R_AX, 0);
+  emit_mov_r_imm32(R_CX, 0xffffffff);
+  emit_and_rr(R_AX, R_CX);
+  emit_mov_rr(R_BX, R_AX);
+  emit_jmp_label(ls_lookup);
+  asm_bind_code(ls_std_fail);
+  emit_xor_rr(R_AX, R_AX);
+  asm_bind_code(ls_std_done);
+  emit_add_rsp(64);
+  emit_jmp_label(ls_done);
 
   /* library-call1(rdi=fn address, rsi=Int arg) -> Int result */
   asm_bind_code(g_lbl_library_call1);
@@ -7270,7 +7729,7 @@ typedef enum BuiltinId {
   B_TOKEN_NEW, B_TOKEN_CANCEL, B_TOKEN_CANCELLED,
   B_UNCHECKED_ADD, B_UNCHECKED_MUL,
   B_ARGS, B_SYSTEM, B_LIST_DIR, B_ENV_GET, B_MONOTONIC_MS, B_MONOTONIC_US, B_UNIX_MS, B_SLEEP_MS,
-  B_LIBRARY_LOAD, B_LIBRARY_SYMBOL, B_LIBRARY_CALL1,
+  B_LIBRARY_LOAD, B_LIBRARY_SYMBOL, B_LIBRARY_CALL1, B_LIBRARY_CALL,
   B_TEXT_FROM_BYTES, B_TEXT_TO_BYTES
 } BuiltinId;
 
@@ -8132,7 +8591,7 @@ static int lookup_builtin_name(const char *name) {
     "__token-new", "__token-cancel!", "__token-cancelled?",
     "unchecked-add", "unchecked-mul", "args", "system", "list-dir",
     "env-get", "monotonic-ms", "monotonic-us", "unix-ms", "sleep-ms",
-    "library-load", "library-symbol", "library-call1",
+    "library-load", "library-symbol", "library-call1", "library-call",
     "text-from-bytes", "text-to-bytes", NULL
   };
   for (int i = 0; names[i]; i++) if (!strcmp(names[i], name)) return 1;
@@ -9733,6 +10192,15 @@ static E *elab_builtin(FuncInst *fn, const char *name, Node *n, Type *expected, 
     E *e = e_builtin(B_LIBRARY_CALL1, loc, ty_int, 2);
     e->args[0] = a;
     e->args[1] = b;
+    return e;
+  }
+  if (!strcmp(name, "library-call")) {
+    if (na < 2) die_loc(loc, "library-call expects a function address and at least one Int argument");
+    E *e = e_builtin(B_LIBRARY_CALL, loc, ty_int, 0);
+    for (int i = 0; i < na; i++) {
+      E *a = coerce_expr(elab_expr(fn, an[i], ty_int, scope), ty_int, loc, 1, "library-call");
+      e = e_builtin_add(e, a);
+    }
     return e;
   }
   if (!strcmp(name, "text-from-bytes")) {
@@ -12342,6 +12810,19 @@ static void emit_expr(FuncInst *fn, E *e) {
       emit_pop(R_DI);
       emit_call_label(g_lbl_library_call1);
       return;
+    case B_LIBRARY_CALL: {
+      int n = e->nargs - 1;
+      emit_args_ltr_slots(fn, e->args, e->nargs);
+      for (int i = n; i >= 1; i--) {
+        emit_load_slot(R_AX, e->args[i]->slot);
+        emit_push(R_AX);
+      }
+      emit_push_zero();
+      emit_load_slot(R_AX, e->args[0]->slot);
+      emit_call_reg(R_AX);
+      emit_add_rsp(8 * (n + 1));
+      return;
+    }
     case B_TEXT_FROM_BYTES:
       emit_expr(fn, e->args[0]);
       emit_mov_rr(R_DI, R_AX);
@@ -12381,6 +12862,7 @@ static void emit_func(FuncInst *fn) {
              fn->mod ? fn->mod->name : "?",
              fn->name ? fn->name : "fn");
     sym_record(code_lbl, sym_name);
+    debug_record_func(code_lbl, fn);
   }
   emit_push(R_BP);
   emit_mov_rr(R_BP, R_SP);
@@ -12464,7 +12946,7 @@ static void emit_start_code(void) {
   /* mmap heap arena: 256 MiB */
   emit_mov_r_imm32(R_AX, 9);
   emit_mov_r_imm32(R_DI, 0);
-  emit_mov_r_imm32(R_SI, 268435456);
+  emit_mov_r_imm32(R_SI, 1073741824);
   emit_mov_r_imm32(R_DX, 3);
   emit_mov_r_imm32(R_10, 0x22);
   emit_mov_r_imm64(R_8, (uint64_t)-1);
@@ -12628,6 +13110,420 @@ static void append_shdr(Buf *b, uint32_t name, uint32_t type, uint64_t flags,
   buf_putn(b, (char *)h, 64);
 }
 
+typedef struct DbgReloc {
+  int section; /* 0 = .debug_info, 1 = .debug_line */
+  size_t off;
+  size_t addend;
+} DbgReloc;
+
+typedef struct DwType {
+  Type *t;
+  char *name;
+  TypeKind kind;
+  int off;
+} DwType;
+
+static DwType *g_dw_types;
+static int g_dw_ntypes;
+
+typedef struct DwPatch {
+  size_t off;
+  int tid;
+  uint32_t raw;
+  int has_raw;
+} DwPatch;
+
+typedef struct DwCtx {
+  Buf *die;
+  int object;
+  uint64_t base_addr;
+  DbgReloc *relocs;
+  int nrelocs;
+  DwPatch *patches;
+  int npatches;
+} DwCtx;
+
+static void dw_put_string(Buf *b, const char *s) {
+  buf_puts(b, s ? s : "");
+  buf_putc(b, 0);
+}
+
+static int dw_type_id(Type *t) {
+  t = type_resolve(t);
+  if (!t) return -1;
+  for (int i = 0; i < g_dw_ntypes; i++)
+    if (g_dw_types[i].t == t) return i;
+  g_dw_types = xrealloc(g_dw_types, sizeof(DwType) * (size_t)(g_dw_ntypes + 1));
+  int id = g_dw_ntypes++;
+  g_dw_types[id].t = t;
+  g_dw_types[id].name = type_name(t);
+  g_dw_types[id].kind = t->kind;
+  g_dw_types[id].off = -1;
+  if (t->kind == TY_TEXT) dw_type_id(ty_char);
+  else if (t->kind == TY_LIST || t->kind == TY_VIEW || t->kind == TY_EDIT ||
+           t->kind == TY_TASK) {
+    if (t->elem) dw_type_id(t->elem);
+  } else if (t->kind == TY_CLOSURE) {
+    if (t->cret) dw_type_id(t->cret);
+  } else if (t->kind == TY_RECORD) {
+    for (int i = 0; i < t->nfields; i++) dw_type_id(t->fields[i].type);
+  }
+  return id;
+}
+
+static void dw_add_patch(DwCtx *c, size_t off, int tid, uint32_t raw, int has_raw) {
+  c->patches = xrealloc(c->patches, sizeof(DwPatch) * (size_t)(c->npatches + 1));
+  c->patches[c->npatches].off = off;
+  c->patches[c->npatches].tid = tid;
+  c->patches[c->npatches].raw = raw;
+  c->patches[c->npatches].has_raw = has_raw;
+  c->npatches++;
+}
+
+static void dw_add_reloc(DwCtx *c, int section, size_t off, size_t addend) {
+  c->relocs = xrealloc(c->relocs, sizeof(DbgReloc) * (size_t)(c->nrelocs + 1));
+  c->relocs[c->nrelocs].section = section;
+  c->relocs[c->nrelocs].off = off;
+  c->relocs[c->nrelocs].addend = addend;
+  c->nrelocs++;
+}
+
+static void dw_emit_typeref(DwCtx *c, Type *t) {
+  int id = dw_type_id(t);
+  size_t off = c->die->len;
+  buf_u32(c->die, 0);
+  if (id < 0) return;
+  if (g_dw_types[id].off >= 0)
+    put_le32((uint8_t *)c->die->data + off, (uint32_t)(11 + g_dw_types[id].off));
+  else
+    dw_add_patch(c, off, id, 0, 0);
+}
+
+static Type *dw_pointer_target(Type *t) {
+  if (t->kind == TY_TEXT) return ty_char;
+  if (t->kind == TY_LIST || t->kind == TY_VIEW || t->kind == TY_EDIT || t->kind == TY_TASK)
+    return t->elem ? t->elem : ty_unit;
+  if (t->kind == TY_CLOSURE) return t->cret ? t->cret : ty_unit;
+  return ty_unit;
+}
+
+static void dw_emit_exprloc_fbreg(Buf *b, int slot) {
+  Buf e = {0};
+  buf_putc(&e, 0x91); /* DW_OP_fbreg */
+  buf_sleb(&e, slot_disp(slot));
+  buf_uleb(b, (uint64_t)e.len);
+  buf_putn(b, e.data, e.len);
+  free(e.data);
+}
+
+static void dw_emit_exprloc_rbp(Buf *b) {
+  buf_uleb(b, 1);
+  buf_putc(b, 0x56); /* DW_OP_reg6 (rbp) */
+}
+
+static const char *dw_sym_name_for_label(int label) {
+  for (int i = 0; i < g_nsyms; i++)
+    if (g_sym_labels[i] == label) return g_sym_names[i];
+  return NULL;
+}
+
+static void build_dwarf(Program *prog, int object, uint64_t base_addr,
+                        Buf *out_abbrev, Buf *out_info, Buf *out_line,
+                        DbgReloc **out_relocs, int *out_nrelocs) {
+  for (int i = 0; i < g_dw_ntypes; i++) free(g_dw_types[i].name);
+  free(g_dw_types);
+  g_dw_types = NULL;
+  g_dw_ntypes = 0;
+  for (int i = 0; i < g_ndbg_funcs; i++) {
+    FuncInst *fn = g_dbg_funcs[i].fn;
+    if (!fn) continue;
+    if (fn->ret_type) dw_type_id(fn->ret_type);
+    for (int p = 0; p < fn->nparams; p++)
+      if (fn->param_vars && fn->param_vars[p]) dw_type_id(fn->param_vars[p]->type);
+    for (int j = 0; j < fn->nlocals; j++)
+      if (fn->locals[j]) dw_type_id(fn->locals[j]->type);
+  }
+  Buf abbrev = {0};
+  struct { int code, tag, children; } units[] = {
+    {1, 0x11, 1}, /* compile_unit */
+    {2, 0x2e, 1}, /* subprogram */
+    {3, 0x05, 0}, /* formal_parameter */
+    {4, 0x34, 0}, /* variable */
+    {5, 0x24, 0}, /* base_type */
+    {6, 0x0f, 0}, /* pointer_type */
+    {7, 0x13, 1}, /* structure_type */
+    {8, 0x0d, 0}, /* member */
+    {9, 0x3b, 0}, /* unspecified_type */
+    {10, 0x16, 0}, /* typedef */
+  };
+  static const uint8_t attrs_cu[] = {
+    0x25,0x08, 0x13,0x05, 0x03,0x08, 0x1b,0x08,
+    0x11,0x01, 0x12,0x07, 0x10,0x17, 0,0
+  };
+  static const uint8_t attrs_sub[] = {
+    0x03,0x08, 0x11,0x01, 0x12,0x07, 0x40,0x18, 0,0
+  };
+  static const uint8_t attrs_var[] = {
+    0x03,0x08, 0x49,0x13, 0x02,0x18, 0,0
+  };
+  static const uint8_t attrs_base[] = {
+    0x03,0x08, 0x3e,0x0b, 0x0b,0x0b, 0,0
+  };
+  static const uint8_t attrs_ptr[] = {
+    0x49,0x13, 0x0b,0x0b, 0,0
+  };
+  static const uint8_t attrs_struct[] = {
+    0x03,0x08, 0x0b,0x0b, 0,0
+  };
+  static const uint8_t attrs_member[] = {
+    0x03,0x08, 0x49,0x13, 0x38,0x0b, 0,0
+  };
+  static const uint8_t attrs_unspec[] = { 0x03,0x08, 0,0 };
+  static const uint8_t attrs_typedef[] = { 0x03,0x08, 0x49,0x13, 0,0 };
+  for (size_t ui = 0; ui < sizeof(units)/sizeof(units[0]); ui++) {
+    buf_uleb(&abbrev, (uint64_t)units[ui].code);
+    buf_uleb(&abbrev, (uint64_t)units[ui].tag);
+    buf_putc(&abbrev, (char)units[ui].children);
+    const uint8_t *at = NULL;
+    size_t alen = 0;
+    switch (units[ui].code) {
+      case 1: at = attrs_cu; alen = sizeof(attrs_cu); break;
+      case 2: at = attrs_sub; alen = sizeof(attrs_sub); break;
+      case 3: case 4: at = attrs_var; alen = sizeof(attrs_var); break;
+      case 5: at = attrs_base; alen = sizeof(attrs_base); break;
+      case 6: at = attrs_ptr; alen = sizeof(attrs_ptr); break;
+      case 7: at = attrs_struct; alen = sizeof(attrs_struct); break;
+      case 8: at = attrs_member; alen = sizeof(attrs_member); break;
+      case 9: at = attrs_unspec; alen = sizeof(attrs_unspec); break;
+      case 10: at = attrs_typedef; alen = sizeof(attrs_typedef); break;
+    }
+    if (at) buf_putn(&abbrev, (const char *)at, alen);
+  }
+  buf_putc(&abbrev, 0);
+
+  Buf die = {0};
+  DwCtx c = {0};
+  c.die = &die;
+  c.object = object;
+  c.base_addr = base_addr;
+  /* compile unit DIE (children follow immediately) */
+  buf_uleb(&die, 1);
+  dw_put_string(&die, "crips 0.1.0");
+  buf_u16(&die, 0x000c);
+  dw_put_string(&die, (prog && prog->main_path) ? prog->main_path : "crips");
+  dw_put_string(&die, ".");
+  if (object) {
+    dw_add_reloc(&c, 0, 11 + die.len, 0);
+    buf_u64(&die, 0);
+  } else {
+    buf_u64(&die, base_addr);
+  }
+  buf_u64(&die, g_code.len);
+  buf_u32(&die, 0); /* stmt_list */
+  /* type DIEs */
+  for (int id = 0; id < g_dw_ntypes; id++) {
+    DwType *dt = &g_dw_types[id];
+    Type *t = dt->t;
+    dt->off = (int)die.len;
+    if (t->kind == TY_UNIT || t->kind == TY_NEVER) {
+      buf_uleb(&die, 9);
+      dw_put_string(&die, dt->name);
+    } else if (t->kind == TY_INT || t->kind == TY_U64 || t->kind == TY_BOOL ||
+               t->kind == TY_FLOAT || t->kind == TY_CHAR) {
+      buf_uleb(&die, 5);
+      dw_put_string(&die, dt->name);
+      uint8_t enc = 5;
+      uint8_t size = 8;
+      if (t->kind == TY_U64) enc = 7;
+      else if (t->kind == TY_BOOL) { enc = 2; size = 1; }
+      else if (t->kind == TY_FLOAT) enc = 4;
+      else if (t->kind == TY_CHAR) { enc = 8; size = 4; }
+      buf_putc(&die, (char)enc);
+      buf_putc(&die, (char)size);
+    } else if (t->kind == TY_RECORD || t->kind == TY_CHOICE) {
+      buf_uleb(&die, 7);
+      dw_put_string(&die, dt->name);
+      buf_putc(&die, (char)(t->kind == TY_RECORD ? 8 * (t->nfields ? t->nfields : 1) : 8));
+      if (t->kind == TY_RECORD) {
+        for (int f = 0; f < t->nfields; f++) {
+          buf_uleb(&die, 8);
+          dw_put_string(&die, t->fields[f].name);
+          dw_emit_typeref(&c, t->fields[f].type);
+          buf_putc(&die, (char)(8 * f));
+        }
+      }
+      buf_putc(&die, 0); /* end of structure children */
+    } else {
+      /* pointer-like types: emit typedef name -> pointer DIE */
+      const char *nm = dt->name ? dt->name : "ref";
+      size_t ptr_off = die.len + 1 + strlen(nm) + 1 + 4;
+      buf_uleb(&die, 10);
+      dw_put_string(&die, nm);
+      size_t ref_off = die.len;
+      buf_u32(&die, 0);
+      dw_add_patch(&c, ref_off, -1, (uint32_t)(11 + ptr_off), 1);
+      buf_uleb(&die, 6);
+      dw_emit_typeref(&c, dw_pointer_target(t));
+      buf_putc(&die, 8);
+    }
+  }
+  /* function DIEs */
+  for (int i = 0; i < g_ndbg_funcs; i++) {
+    FuncInst *fn = g_dbg_funcs[i].fn;
+    int label = g_dbg_funcs[i].label;
+    if (!fn) continue;
+    uint64_t start = (g_labels[label].kind == 0) ? (uint64_t)g_labels[label].off : 0;
+    uint64_t end = g_code.len;
+    for (int j = 0; j < g_ndbg_funcs; j++) {
+      int l2 = g_dbg_funcs[j].label;
+      if (g_labels[l2].kind != 0) continue;
+      uint64_t o2 = (uint64_t)g_labels[l2].off;
+      if (o2 > start && o2 < end) end = o2;
+    }
+    if (end < start) end = start;
+    const char *nm = dw_sym_name_for_label(label);
+    char fallback[512];
+    if (!nm) {
+      snprintf(fallback, sizeof(fallback), "%s.%s",
+               fn->mod ? fn->mod->name : "?", fn->name ? fn->name : "fn");
+      nm = fallback;
+    }
+    buf_uleb(&die, 2);
+    dw_put_string(&die, nm);
+    if (object) {
+      dw_add_reloc(&c, 0, 11 + die.len, (size_t)start);
+      buf_u64(&die, 0);
+    } else {
+      buf_u64(&die, base_addr + start);
+    }
+    buf_u64(&die, end - start);
+    dw_emit_exprloc_rbp(&die);
+    for (int p = 0; p < fn->nparams; p++) {
+      Var *v = fn->param_vars ? fn->param_vars[p] : NULL;
+      if (!v || !v->name || v->slot < 0) continue;
+      buf_uleb(&die, 3);
+      dw_put_string(&die, v->name);
+      dw_emit_typeref(&c, v->type);
+      dw_emit_exprloc_fbreg(&die, v->slot);
+    }
+    for (int j = 0; j < fn->nlocals; j++) {
+      Var *v = fn->locals[j];
+      if (!v || !v->name || v->slot < 0) continue;
+      int is_param = 0;
+      for (int p = 0; p < fn->nparams; p++)
+        if (fn->param_vars && fn->param_vars[p] == v) { is_param = 1; break; }
+      if (is_param) continue;
+      buf_uleb(&die, 4);
+      dw_put_string(&die, v->name);
+      dw_emit_typeref(&c, v->type);
+      dw_emit_exprloc_fbreg(&die, v->slot);
+    }
+    buf_putc(&die, 0); /* end of subprogram children */
+  }
+  buf_putc(&die, 0); /* end of CU children */
+  for (int i = 0; i < c.npatches; i++) {
+    uint32_t val;
+    if (c.patches[i].has_raw) val = c.patches[i].raw;
+    else if (c.patches[i].tid >= 0 && g_dw_types[c.patches[i].tid].off >= 0)
+      val = (uint32_t)(11 + g_dw_types[c.patches[i].tid].off);
+    else val = 0;
+    put_le32((uint8_t *)die.data + c.patches[i].off, val);
+  }
+  /* line table */
+  const char **files = NULL;
+  int nfiles = 0;
+  for (int i = 0; i < g_nline_recs; i++) {
+    const char *f = g_line_recs[i].file;
+    if (!f) continue;
+    int found = 0;
+    for (int j = 0; j < nfiles; j++) if (!strcmp(files[j], f)) { found = 1; break; }
+    if (!found) {
+      files = xrealloc(files, sizeof(char *) * (size_t)(nfiles + 1));
+      files[nfiles++] = f;
+    }
+  }
+  if (nfiles == 0) {
+    files = xrealloc(files, sizeof(char *));
+    files[0] = (prog && prog->main_path) ? prog->main_path : "crips";
+    nfiles = 1;
+  }
+  Buf line_hdr = {0};
+  buf_putc(&line_hdr, 1);
+  buf_putc(&line_hdr, 1);
+  buf_putc(&line_hdr, 1);
+  buf_putc(&line_hdr, (char)251);
+  buf_putc(&line_hdr, 14);
+  buf_putc(&line_hdr, 13);
+  static const uint8_t std_lens[12] = {0,1,1,1,1,0,0,0,1,0,0,1};
+  buf_putn(&line_hdr, (const char *)std_lens, 12);
+  buf_putc(&line_hdr, 0);
+  for (int i = 0; i < nfiles; i++) {
+    buf_puts(&line_hdr, files[i]);
+    buf_putc(&line_hdr, 0);
+    buf_uleb(&line_hdr, 0);
+    buf_uleb(&line_hdr, 0);
+    buf_uleb(&line_hdr, 0);
+  }
+  buf_putc(&line_hdr, 0);
+  Buf line_prog = {0};
+  uint64_t cur_line = 1;
+  for (int i = 0; i < g_nline_recs; i++) {
+    if (g_line_recs[i].off >= g_code.len) continue;
+    buf_putc(&line_prog, 0);
+    buf_uleb(&line_prog, 9);
+    buf_putc(&line_prog, 2);
+    size_t addr_at = line_prog.len;
+    if (object) {
+      dw_add_reloc(&c, 1, 10 + line_hdr.len + addr_at, g_line_recs[i].off);
+      buf_u64(&line_prog, 0);
+    } else {
+      buf_u64(&line_prog, base_addr + g_line_recs[i].off);
+    }
+    int fidx = 1;
+    for (int j = 0; j < nfiles; j++) {
+      if (g_line_recs[i].file && !strcmp(files[j], g_line_recs[i].file)) {
+        fidx = j + 1;
+        break;
+      }
+    }
+    buf_putc(&line_prog, 4);
+    buf_uleb(&line_prog, (uint64_t)fidx);
+    int64_t delta = (int64_t)g_line_recs[i].line - (int64_t)cur_line;
+    if (delta) {
+      buf_putc(&line_prog, 3);
+      buf_sleb(&line_prog, delta);
+      cur_line = (uint64_t)g_line_recs[i].line;
+    }
+    buf_putc(&line_prog, 1);
+  }
+  buf_putc(&line_prog, 0);
+  buf_putc(&line_prog, 1);
+  buf_putc(&line_prog, 1);
+  Buf d_line = {0};
+  buf_u32(&d_line, (uint32_t)(2 + 4 + line_hdr.len + line_prog.len));
+  buf_u16(&d_line, 4);
+  buf_u32(&d_line, (uint32_t)line_hdr.len);
+  if (line_hdr.len) buf_putn(&d_line, line_hdr.data, line_hdr.len);
+  if (line_prog.len) buf_putn(&d_line, line_prog.data, line_prog.len);
+
+  Buf d_info = {0};
+  buf_u32(&d_info, (uint32_t)(2 + 4 + 1 + die.len));
+  buf_u16(&d_info, 4);
+  buf_u32(&d_info, 0);
+  buf_putc(&d_info, 8);
+  if (die.len) buf_putn(&d_info, die.data, die.len);
+  *out_abbrev = abbrev;
+  *out_info = d_info;
+  *out_line = d_line;
+  *out_relocs = c.relocs;
+  *out_nrelocs = c.nrelocs;
+  free(c.patches);
+  free(die.data);
+  free(files);
+  free(line_hdr.data);
+  free(line_prog.data);
+}
+
 static void write_elf64(const char *out_path, Program *prog) {
   const uint64_t BASE = 0x400000;
   const size_t hdr_size = 64 + 56;
@@ -12717,105 +13613,12 @@ static void write_elf64(const char *out_path, Program *prog) {
     put_le64(sent + 8, entry_addr);
     put_le64(sent + 16, 0);
     buf_putn(&symtab, (char *)sent, 24);
-    /* DWARF v4 minimal compile unit + line table */
-    const char **files = NULL;
-    int nfiles = 0;
-    for (int i = 0; i < g_nline_recs; i++) {
-      const char *f = g_line_recs[i].file;
-      if (!f) continue;
-      int found = 0;
-      for (int j = 0; j < nfiles; j++) if (!strcmp(files[j], f)) { found = 1; break; }
-      if (!found) {
-        files = xrealloc(files, sizeof(char *) * (size_t)(nfiles + 1));
-        files[nfiles++] = f;
-      }
-    }
-    if (nfiles == 0) {
-      files = xrealloc(files, sizeof(char *));
-      files[0] = (prog && prog->main_path) ? prog->main_path : "crips";
-      nfiles = 1;
-    }
-    Buf d_abbrev = {0};
-    buf_putc(&d_abbrev, 1);
-    buf_putc(&d_abbrev, 0x11);
-    buf_putc(&d_abbrev, 0);
-    static const uint8_t abbrev_attrs[] = {
-      0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x1b, 0x08,
-      0x11, 0x01, 0x12, 0x07, 0x10, 0x17, 0x00, 0x00
-    };
-    buf_putn(&d_abbrev, (const char *)abbrev_attrs, sizeof(abbrev_attrs));
-    buf_putc(&d_abbrev, 0);
-    Buf d_die = {0};
-    buf_uleb(&d_die, 1);
-    buf_puts(&d_die, "crips 0.1.0");
-    buf_putc(&d_die, 0);
-    buf_u16(&d_die, 0x000c);
-    buf_puts(&d_die, (prog && prog->main_path) ? prog->main_path : "crips");
-    buf_putc(&d_die, 0);
-    buf_puts(&d_die, ".");
-    buf_putc(&d_die, 0);
-    buf_u64(&d_die, BASE + code_off);
-    buf_u64(&d_die, g_code.len);
-    buf_u32(&d_die, 0);
-    Buf d_info = {0};
-    buf_u32(&d_info, (uint32_t)(2 + 4 + 1 + d_die.len));
-    buf_u16(&d_info, 4);
-    buf_u32(&d_info, 0);
-    buf_putc(&d_info, 8);
-    if (d_die.len) buf_putn(&d_info, d_die.data, d_die.len);
-    Buf line_hdr = {0};
-    buf_putc(&line_hdr, 1);
-    buf_putc(&line_hdr, 1);
-    buf_putc(&line_hdr, 1);
-    buf_putc(&line_hdr, (char)251);
-    buf_putc(&line_hdr, 14);
-    buf_putc(&line_hdr, 13);
-    static const uint8_t std_lens[12] = {0,1,1,1,1,0,0,0,1,0,0,1};
-    buf_putn(&line_hdr, (const char *)std_lens, 12);
-    buf_putc(&line_hdr, 0);
-    for (int i = 0; i < nfiles; i++) {
-      buf_puts(&line_hdr, files[i]);
-      buf_putc(&line_hdr, 0);
-      buf_uleb(&line_hdr, 0);
-      buf_uleb(&line_hdr, 0);
-      buf_uleb(&line_hdr, 0);
-    }
-    buf_putc(&line_hdr, 0);
-    Buf line_prog = {0};
-    uint64_t cur_line = 1;
-    for (int i = 0; i < g_nline_recs; i++) {
-      if (g_line_recs[i].off >= g_code.len) continue;
-      uint64_t addr = BASE + code_off + g_line_recs[i].off;
-      buf_putc(&line_prog, 0);
-      buf_uleb(&line_prog, 9);
-      buf_putc(&line_prog, 2);
-      buf_u64(&line_prog, addr);
-      int fidx = 1;
-      for (int j = 0; j < nfiles; j++) {
-        if (g_line_recs[i].file && !strcmp(files[j], g_line_recs[i].file)) {
-          fidx = j + 1;
-          break;
-        }
-      }
-      buf_putc(&line_prog, 4);
-      buf_uleb(&line_prog, (uint64_t)fidx);
-      int64_t delta = (int64_t)g_line_recs[i].line - (int64_t)cur_line;
-      if (delta) {
-        buf_putc(&line_prog, 3);
-        buf_sleb(&line_prog, delta);
-        cur_line = (uint64_t)g_line_recs[i].line;
-      }
-      buf_putc(&line_prog, 1);
-    }
-    buf_putc(&line_prog, 0);
-    buf_putc(&line_prog, 1);
-    buf_putc(&line_prog, 1);
-    Buf d_line = {0};
-    buf_u32(&d_line, (uint32_t)(2 + 4 + line_hdr.len + line_prog.len));
-    buf_u16(&d_line, 4);
-    buf_u32(&d_line, (uint32_t)line_hdr.len);
-    if (line_hdr.len) buf_putn(&d_line, line_hdr.data, line_hdr.len);
-    if (line_prog.len) buf_putn(&d_line, line_prog.data, line_prog.len);
+    Buf d_abbrev = {0}, d_info = {0}, d_line = {0};
+    DbgReloc *ignored_relocs = NULL;
+    int n_ignored_relocs = 0;
+    build_dwarf(prog, 0, BASE + code_off, &d_abbrev, &d_info, &d_line,
+                &ignored_relocs, &n_ignored_relocs);
+    free(ignored_relocs);
     Buf shstr = {0};
     buf_putc(&shstr, 0);
     uint32_t name_text = (uint32_t)shstr.len;
@@ -12862,12 +13665,8 @@ static void write_elf64(const char *out_path, Program *prog) {
     append_shdr(&sec, name_shstr, 3, 0, 0, shstr_off, shstr.len, 0, 0, 1, 0);
     shnum = 8;
     shstrndx = 7;
-    free(files);
     free(d_abbrev.data);
-    free(d_die.data);
     free(d_info.data);
-    free(line_hdr.data);
-    free(line_prog.data);
     free(d_line.data);
     free(strtab.data);
     free(symtab.data);
@@ -12923,9 +13722,24 @@ static void write_elf64(const char *out_path, Program *prog) {
   free(lv);
 }
 
+static uint32_t crips_elf_hash(const char *s) {
+  uint32_t h = 0, g;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    h = (h << 4) + *p;
+    g = h & 0xf0000000u;
+    if (g) h ^= g >> 24;
+    h &= ~g;
+  }
+  return h;
+}
+
 static void write_elf64_shared(const char *out_path, Program *prog) {
   (void)prog;
-  const size_t code_off = 0xc0; /* 64-byte ELF header, 56-byte phdr, metadata at 0x80 */
+  /* ELF header + 2 program headers end at 0xb0; Crips metadata lives at
+     0x100 and code starts at 0x200.  Standard dynamic sections are emitted
+     alongside the CRIPSMET record so system loaders (dlopen) and the Crips
+     loader can both open the image. */
+  const size_t code_off = 0x200;
   size_t data_off = (code_off + g_code.len + 7) & ~(size_t)7;
   int *sym_order = NULL;
   int nsyms = 0, nlocals = 0;
@@ -12954,6 +13768,23 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
     buf_puts(&strtab, nm);
     buf_putc(&strtab, 0);
   }
+  /* Dynamic export table (global definitions only). */
+  Buf dynstr = {0};
+  buf_putc(&dynstr, 0);
+  int *dyn_lbl = NULL;
+  uint32_t *dyn_noff = NULL;
+  int ndyn = 1; /* index 0 is the null symbol */
+  for (int i = 0; i < g_nlabels; i++) {
+    const char *nm = label_get_name(i);
+    if (!nm || g_labels[i].kind < 0) continue;
+    dyn_lbl = xrealloc(dyn_lbl, sizeof(int) * (size_t)ndyn);
+    dyn_noff = xrealloc(dyn_noff, sizeof(uint32_t) * (size_t)ndyn);
+    dyn_lbl[ndyn - 1] = i;
+    dyn_noff[ndyn - 1] = (uint32_t)dynstr.len;
+    buf_puts(&dynstr, nm);
+    buf_putc(&dynstr, 0);
+    ndyn++;
+  }
   Buf shstr = {0};
   buf_putc(&shstr, 0);
   uint32_t n_text = (uint32_t)shstr.len; buf_puts(&shstr, ".text"); buf_putc(&shstr, 0);
@@ -12962,6 +13793,10 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
   uint32_t n_rela = (uint32_t)shstr.len; buf_puts(&shstr, ".rela.dyn"); buf_putc(&shstr, 0);
   uint32_t n_symtab = (uint32_t)shstr.len; buf_puts(&shstr, ".symtab"); buf_putc(&shstr, 0);
   uint32_t n_strtab = (uint32_t)shstr.len; buf_puts(&shstr, ".strtab"); buf_putc(&shstr, 0);
+  uint32_t n_dynsym = (uint32_t)shstr.len; buf_puts(&shstr, ".dynsym"); buf_putc(&shstr, 0);
+  uint32_t n_dynstr = (uint32_t)shstr.len; buf_puts(&shstr, ".dynstr"); buf_putc(&shstr, 0);
+  uint32_t n_hash = (uint32_t)shstr.len; buf_puts(&shstr, ".hash"); buf_putc(&shstr, 0);
+  uint32_t n_dynamic = (uint32_t)shstr.len; buf_puts(&shstr, ".dynamic"); buf_putc(&shstr, 0);
   uint32_t n_shstr = (uint32_t)shstr.len; buf_puts(&shstr, ".shstrtab"); buf_putc(&shstr, 0);
   int nrel = 0;
   for (int i = 0; i < g_nfixups; i++) {
@@ -12970,13 +13805,22 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
     if (g_fixups[i].kind == 2) nrel++;
   }
   size_t symtab_size = 24 * (size_t)(nsyms + 1);
+  size_t dynsym_size = 24 * (size_t)ndyn;
   size_t rela_size = 24 * (size_t)nrel;
+  const uint32_t nbucket = 64;
+  size_t hash_size = 4 * (2 + nbucket + (size_t)ndyn);
+  const size_t dyn_entries = 9;
+  size_t dynamic_size = 16 * dyn_entries;
   size_t rela_off = (data_off + g_data.len + 7) & ~(size_t)7;
   size_t symtab_off = (rela_off + rela_size + 7) & ~(size_t)7;
   size_t strtab_off = (symtab_off + symtab_size + 7) & ~(size_t)7;
-  size_t shstr_off = (strtab_off + strtab.len + 7) & ~(size_t)7;
+  size_t dynsym_off = (strtab_off + strtab.len + 7) & ~(size_t)7;
+  size_t dynstr_off = (dynsym_off + dynsym_size + 7) & ~(size_t)7;
+  size_t hash_off = (dynstr_off + dynstr.len + 7) & ~(size_t)7;
+  size_t dynamic_off = (hash_off + hash_size + 7) & ~(size_t)7;
+  size_t shstr_off = (dynamic_off + dynamic_size + 7) & ~(size_t)7;
   size_t shoff = (shstr_off + shstr.len + 7) & ~(size_t)7;
-  size_t elf_size = shoff + 8 * 64;
+  size_t elf_size = shoff + 12 * 64;
   size_t bss_base = elf_size;
   size_t memsz = elf_size + g_bss_size;
   uint64_t *lv = xcalloc((size_t)(g_nlabels ? g_nlabels : 1), sizeof(uint64_t));
@@ -13027,6 +13871,51 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
     put_le64(ent + 16, 0);
     buf_putn(&symtab, (const char *)ent, 24);
   }
+  Buf dynsym = {0};
+  for (int i = 0; i < 24; i++) buf_putc(&dynsym, 0);
+  for (int k = 1; k < ndyn; k++) {
+    int i = dyn_lbl[k - 1];
+    uint8_t ent[24];
+    memset(ent, 0, sizeof(ent));
+    put_le32(ent + 0, dyn_noff[k - 1]);
+    uint8_t stype = g_labels[i].kind == 0 ? 2 : 1; /* STT_FUNC / STT_OBJECT */
+    ent[4] = (uint8_t)((1 << 4) | stype);
+    put_le16(ent + 6, g_labels[i].kind == 0 ? 1 : (g_labels[i].kind == 1 ? 2 : 3));
+    put_le64(ent + 8, lv[i]);
+    put_le64(ent + 16, 0);
+    buf_putn(&dynsym, (const char *)ent, 24);
+  }
+  Buf hash = {0};
+  buf_u32(&hash, nbucket);
+  buf_u32(&hash, (uint32_t)ndyn);
+  uint32_t *buckets = xcalloc(nbucket, sizeof(uint32_t));
+  uint32_t *chains = xcalloc((size_t)ndyn, sizeof(uint32_t));
+  for (int k = 1; k < ndyn; k++) {
+    const char *nm = label_get_name(dyn_lbl[k - 1]);
+    uint32_t b = crips_elf_hash(nm) % nbucket;
+    chains[k] = buckets[b];
+    buckets[b] = (uint32_t)k;
+  }
+  for (uint32_t i = 0; i < nbucket; i++) buf_u32(&hash, buckets[i]);
+  for (int i = 0; i < ndyn; i++) buf_u32(&hash, chains[i]);
+  free(buckets);
+  free(chains);
+  Buf dynamic = {0};
+  struct { uint64_t tag, val; } dyn_ents[9] = {
+    {4, hash_off},          /* DT_HASH */
+    {5, dynstr_off},        /* DT_STRTAB */
+    {6, dynsym_off},        /* DT_SYMTAB */
+    {7, rela_off},          /* DT_RELA */
+    {8, rela.len},          /* DT_RELASZ */
+    {9, 24},                /* DT_RELAENT */
+    {10, dynstr.len},       /* DT_STRSZ */
+    {11, 24},               /* DT_SYMENT */
+    {0, 0},                 /* DT_NULL */
+  };
+  for (size_t i = 0; i < dyn_entries; i++) {
+    buf_u64(&dynamic, dyn_ents[i].tag);
+    buf_u64(&dynamic, dyn_ents[i].val);
+  }
   uint8_t meta[64];
   memset(meta, 0, sizeof(meta));
   memcpy(meta, "CRIPSMET", 8);
@@ -13037,19 +13926,27 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
   put_le64(meta + 40, symtab_off);
   put_le64(meta + 48, (uint64_t)(nsyms + 1));
   put_le64(meta + 56, strtab_off);
-  memcpy(img + 0x80, meta, 64);
+  memcpy(img + 0x100, meta, 64);
   if (rela.len) memcpy(img + rela_off, rela.data, rela.len);
   if (symtab.len) memcpy(img + symtab_off, symtab.data, symtab.len);
   if (strtab.len) memcpy(img + strtab_off, strtab.data, strtab.len);
+  if (dynsym.len) memcpy(img + dynsym_off, dynsym.data, dynsym.len);
+  if (dynstr.len) memcpy(img + dynstr_off, dynstr.data, dynstr.len);
+  if (hash.len) memcpy(img + hash_off, hash.data, hash.len);
+  if (dynamic.len) memcpy(img + dynamic_off, dynamic.data, dynamic.len);
   if (shstr.len) memcpy(img + shstr_off, shstr.data, shstr.len);
   Buf shdrs = {0};
   append_shdr(&shdrs, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   append_shdr(&shdrs, n_text, 1, 6, code_off, code_off, g_code.len, 0, 0, 16, 0);
   append_shdr(&shdrs, n_data, 1, 3, data_off, data_off, g_data.len, 0, 0, 16, 0);
   append_shdr(&shdrs, n_bss, 8, 3, bss_base, data_off + g_data.len, g_bss_size, 0, 0, 16, 0);
-  append_shdr(&shdrs, n_rela, 4, 0, 0, rela_off, rela.len, 0, 0, 8, 24);
+  append_shdr(&shdrs, n_rela, 4, 2, rela_off, rela_off, rela.len, 7, 0, 8, 24);
   append_shdr(&shdrs, n_symtab, 2, 0, 0, symtab_off, symtab.len, 6, (uint32_t)(1 + nlocals), 8, 24);
   append_shdr(&shdrs, n_strtab, 3, 0, 0, strtab_off, strtab.len, 0, 0, 1, 0);
+  append_shdr(&shdrs, n_dynsym, 11, 2, dynsym_off, dynsym_off, dynsym.len, 8, 1, 8, 24);
+  append_shdr(&shdrs, n_dynstr, 3, 2, dynstr_off, dynstr_off, dynstr.len, 0, 0, 1, 0);
+  append_shdr(&shdrs, n_hash, 5, 2, hash_off, hash_off, hash.len, 7, 0, 4, 4);
+  append_shdr(&shdrs, n_dynamic, 6, 3, dynamic_off, dynamic_off, dynamic.len, 8, 0, 8, 16);
   append_shdr(&shdrs, n_shstr, 3, 0, 0, shstr_off, shstr.len, 0, 0, 1, 0);
   if (shdrs.len) memcpy(img + shoff, shdrs.data, shdrs.len);
   img[0] = 0x7f; img[1] = 'E'; img[2] = 'L'; img[3] = 'F';
@@ -13063,10 +13960,10 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
   put_le32(img + 48, 0);
   put_le16(img + 52, 64);
   put_le16(img + 54, 56);
-  put_le16(img + 56, 1);
+  put_le16(img + 56, 3);
   put_le16(img + 58, 64);
-  put_le16(img + 60, 8);
-  put_le16(img + 62, 7);
+  put_le16(img + 60, 12);
+  put_le16(img + 62, 11);
   uint8_t *ph = img + 64;
   put_le32(ph + 0, 1); /* PT_LOAD */
   put_le32(ph + 4, 7);
@@ -13076,6 +13973,24 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
   put_le64(ph + 32, elf_size);
   put_le64(ph + 40, memsz);
   put_le64(ph + 48, 0x1000);
+  uint8_t *ph2 = img + 64 + 56;
+  put_le32(ph2 + 0, 2); /* PT_DYNAMIC */
+  put_le32(ph2 + 4, 6);
+  put_le64(ph2 + 8, dynamic_off);
+  put_le64(ph2 + 16, dynamic_off);
+  put_le64(ph2 + 24, dynamic_off);
+  put_le64(ph2 + 32, dynamic.len);
+  put_le64(ph2 + 40, dynamic.len);
+  put_le64(ph2 + 48, 8);
+  uint8_t *ph3 = img + 64 + 112;
+  put_le32(ph3 + 0, 0x6474e551); /* PT_GNU_STACK */
+  put_le32(ph3 + 4, 6);          /* PF_R|PF_W (non-executable stack) */
+  put_le64(ph3 + 8, 0);
+  put_le64(ph3 + 16, 0);
+  put_le64(ph3 + 24, 0);
+  put_le64(ph3 + 32, 0);
+  put_le64(ph3 + 40, 0);
+  put_le64(ph3 + 48, 16);
   FILE *f = fopen(out_path, "wb");
   if (!f) die_fmt("cannot write '%s': %s", out_path, strerror(errno));
   if (fwrite(img, 1, elf_size, f) != elf_size) {
@@ -13087,10 +14002,16 @@ static void write_elf64_shared(const char *out_path, Program *prog) {
   free(name_off);
   free(lv);
   free(img);
+  free(dyn_lbl);
+  free(dyn_noff);
   free(strtab.data);
   free(shstr.data);
   free(rela.data);
   free(symtab.data);
+  free(dynsym.data);
+  free(dynstr.data);
+  free(hash.data);
+  free(dynamic.data);
   free(shdrs.data);
 }
 
@@ -13120,6 +14041,16 @@ static void write_elf64_object(const char *out_path, Program *prog) {
   for (int i = 0; i < 24; i++) buf_putc(&symtab, 0);
   uint32_t next_sym = 1;
   int nlocals = 0;
+  uint32_t text_sec_sym = 0;
+  if (g_debug_symbols) {
+    uint8_t sent[24];
+    memset(sent, 0, sizeof(sent));
+    sent[4] = 3; /* STB_LOCAL | STT_SECTION */
+    put_le16(sent + 6, 1);
+    buf_putn(&symtab, (char *)sent, 24);
+    text_sec_sym = next_sym++;
+    nlocals++;
+  }
   for (int pass = 0; pass < 2; pass++) {
     for (int i = 0; i < g_nlabels; i++) {
       if (!needed[i]) continue;
@@ -13150,7 +14081,8 @@ static void write_elf64_object(const char *out_path, Program *prog) {
       uint8_t ent[24];
       memset(ent, 0, sizeof(ent));
       put_le32(ent + 0, noff);
-      ent[4] = (uint8_t)((is_global ? 1 : 0) << 4); /* STB_LOCAL/STB_GLOBAL | STT_NOTYPE */
+      int bind = is_global ? (given && strchr(given, '#') ? 2 : 1) : 0;
+      ent[4] = (uint8_t)(bind << 4); /* STB_LOCAL/STB_GLOBAL/STB_WEAK; generic insts are weak */
       uint16_t shndx = 0;
       uint64_t val = 0;
       if (is_def) {
@@ -13180,6 +14112,21 @@ static void write_elf64_object(const char *out_path, Program *prog) {
     if (f->kind == 2) buf_putn(&rela_data, (char *)ent, 24);
     else buf_putn(&rela_text, (char *)ent, 24);
   }
+  Buf d_abbrev = {0}, d_info = {0}, d_line = {0};
+  DbgReloc *dbg_relocs = NULL;
+  int ndbg_relocs = 0;
+  if (g_debug_symbols)
+    build_dwarf(prog, 1, 0, &d_abbrev, &d_info, &d_line, &dbg_relocs, &ndbg_relocs);
+  Buf rela_dinfo = {0}, rela_dline = {0};
+  for (int i = 0; i < ndbg_relocs; i++) {
+    uint8_t ent[24];
+    memset(ent, 0, sizeof(ent));
+    put_le64(ent + 0, (uint64_t)dbg_relocs[i].off);
+    put_le64(ent + 8, ((uint64_t)text_sec_sym << 32) | 1u); /* R_X86_64_64 */
+    put_le64(ent + 16, (uint64_t)dbg_relocs[i].addend);
+    if (dbg_relocs[i].section == 1) buf_putn(&rela_dline, (char *)ent, 24);
+    else buf_putn(&rela_dinfo, (char *)ent, 24);
+  }
   Buf shstr = {0};
   buf_putc(&shstr, 0);
   uint32_t n_text = (uint32_t)shstr.len; buf_puts(&shstr, ".text"); buf_putc(&shstr, 0);
@@ -13190,6 +14137,14 @@ static void write_elf64_object(const char *out_path, Program *prog) {
   uint32_t n_symtab = (uint32_t)shstr.len; buf_puts(&shstr, ".symtab"); buf_putc(&shstr, 0);
   uint32_t n_strtab = (uint32_t)shstr.len; buf_puts(&shstr, ".strtab"); buf_putc(&shstr, 0);
   uint32_t n_shstr = (uint32_t)shstr.len; buf_puts(&shstr, ".shstrtab"); buf_putc(&shstr, 0);
+  uint32_t n_dabbrev = 0, n_dinfo = 0, n_dline = 0, n_rdinfo = 0, n_rdline = 0;
+  if (g_debug_symbols) {
+    n_dabbrev = (uint32_t)shstr.len; buf_puts(&shstr, ".debug_abbrev"); buf_putc(&shstr, 0);
+    n_dinfo = (uint32_t)shstr.len; buf_puts(&shstr, ".debug_info"); buf_putc(&shstr, 0);
+    n_dline = (uint32_t)shstr.len; buf_puts(&shstr, ".debug_line"); buf_putc(&shstr, 0);
+    n_rdinfo = (uint32_t)shstr.len; buf_puts(&shstr, ".rela.debug_info"); buf_putc(&shstr, 0);
+    n_rdline = (uint32_t)shstr.len; buf_puts(&shstr, ".rela.debug_line"); buf_putc(&shstr, 0);
+  }
 
   Buf out = {0};
   for (int i = 0; i < 64; i++) buf_putc(&out, 0);
@@ -13215,6 +14170,19 @@ static void write_elf64_object(const char *out_path, Program *prog) {
   size_t shstr_off = out.len;
   buf_putn(&out, shstr.data, shstr.len);
   while (out.len % 8) buf_putc(&out, 0);
+  size_t dabbrev_off = 0, dinfo_off = 0, dline_off = 0, rdinfo_off = 0, rdline_off = 0;
+  if (g_debug_symbols) {
+    dabbrev_off = out.len; if (d_abbrev.len) buf_putn(&out, d_abbrev.data, d_abbrev.len);
+    while (out.len % 8) buf_putc(&out, 0);
+    dinfo_off = out.len; if (d_info.len) buf_putn(&out, d_info.data, d_info.len);
+    while (out.len % 8) buf_putc(&out, 0);
+    dline_off = out.len; if (d_line.len) buf_putn(&out, d_line.data, d_line.len);
+    while (out.len % 8) buf_putc(&out, 0);
+    rdinfo_off = out.len; if (rela_dinfo.len) buf_putn(&out, rela_dinfo.data, rela_dinfo.len);
+    while (out.len % 8) buf_putc(&out, 0);
+    rdline_off = out.len; if (rela_dline.len) buf_putn(&out, rela_dline.data, rela_dline.len);
+    while (out.len % 8) buf_putc(&out, 0);
+  }
   size_t shoff = out.len;
   append_shdr(&out, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   append_shdr(&out, n_text, 1, 6, 0, text_off, g_code.len, 0, 0, 16, 0);
@@ -13225,6 +14193,13 @@ static void write_elf64_object(const char *out_path, Program *prog) {
   append_shdr(&out, n_symtab, 2, 0, 0, symtab_off, symtab.len, 7, (uint32_t)(1 + nlocals), 8, 24);
   append_shdr(&out, n_strtab, 3, 0, 0, strtab_off, strtab.len, 0, 0, 1, 0);
   append_shdr(&out, n_shstr, 3, 0, 0, shstr_off, shstr.len, 0, 0, 1, 0);
+  if (g_debug_symbols) {
+    append_shdr(&out, n_dabbrev, 1, 0, 0, dabbrev_off, d_abbrev.len, 0, 0, 1, 0);
+    append_shdr(&out, n_dinfo, 1, 0, 0, dinfo_off, d_info.len, 0, 0, 1, 0);
+    append_shdr(&out, n_dline, 1, 0, 0, dline_off, d_line.len, 0, 0, 1, 0);
+    append_shdr(&out, n_rdinfo, 4, 0, 0, rdinfo_off, rela_dinfo.len, 6, 10, 8, 24);
+    append_shdr(&out, n_rdline, 4, 0, 0, rdline_off, rela_dline.len, 6, 11, 8, 24);
+  }
   uint8_t *eh = (uint8_t *)out.data;
   eh[0] = 0x7f; eh[1] = 'E'; eh[2] = 'L'; eh[3] = 'F';
   eh[4] = 2; eh[5] = 1; eh[6] = 1; eh[7] = 0;
@@ -13239,7 +14214,7 @@ static void write_elf64_object(const char *out_path, Program *prog) {
   put_le16(eh + 54, 0);
   put_le16(eh + 56, 0);
   put_le16(eh + 58, 64);
-  put_le16(eh + 60, 9);
+  put_le16(eh + 60, (uint16_t)(g_debug_symbols ? 14 : 9));
   put_le16(eh + 62, 8);
   FILE *f = fopen(out_path, "wb");
   if (!f) die_fmt("cannot write '%s': %s", out_path, strerror(errno));
@@ -13256,6 +14231,12 @@ static void write_elf64_object(const char *out_path, Program *prog) {
   free(rela_text.data);
   free(rela_data.data);
   free(shstr.data);
+  free(d_abbrev.data);
+  free(d_info.data);
+  free(d_line.data);
+  free(rela_dinfo.data);
+  free(rela_dline.data);
+  free(dbg_relocs);
 }
 
 typedef struct LinkSec {
@@ -13274,7 +14255,9 @@ typedef struct LinkObject {
   int nsecs;
   int shstrndx;
   int text_i, data_i, bss_i, symtab_i, strtab_i, rela_text_i, rela_data_i;
+  int dbg_abbrev_i, dbg_info_i, dbg_line_i, rela_dinfo_i, rela_dline_i;
   uint64_t text_off, data_off, bss_off;
+  uint64_t dbg_abbrev_off, dbg_info_off, dbg_line_off;
 } LinkObject;
 
 static void link_object_free(LinkObject *o) {
@@ -13524,6 +14507,7 @@ static void link_objects_legacy(const char **paths, int npaths, const char *out_
 typedef struct GlobalSym {
   char *name;
   uint64_t va;
+  int weak;
 } GlobalSym;
 
 static const char *link2_sym_name(const LinkObject *o, const uint8_t *ent) {
@@ -13561,7 +14545,10 @@ static uint64_t link2_symbol_va(const LinkObject *o, uint32_t sym_idx,
   if (shndx == 0) {
     const char *name = link2_sym_name(o, ent);
     uint64_t va = link2_lookup_global(gsyms, ngsyms, name);
-    if (!va) die_fmt("link: undefined symbol '%s' referenced by '%s'", name, o->path);
+    if (!va) {
+      if ((ent[4] >> 4) == 2) return 0; /* unresolved weak reference */
+      die_fmt("link: undefined symbol '%s' referenced by '%s'", name, o->path);
+    }
     return va;
   }
   return link2_section_va(o, shndx, value, text_va, data_va, bss_va);
@@ -13647,6 +14634,8 @@ static void link2_parse_object(LinkObject *o, const char *display, uint8_t *buf,
   }
   o->text_i = o->data_i = o->bss_i = o->symtab_i = o->strtab_i = -1;
   o->rela_text_i = o->rela_data_i = -1;
+  o->dbg_abbrev_i = o->dbg_info_i = o->dbg_line_i = -1;
+  o->rela_dinfo_i = o->rela_dline_i = -1;
   for (int i = 0; i < shnum; i++) {
     const char *nm = link_sec_name(o, o->secs[i].name_off);
     if (!strcmp(nm, ".text")) o->text_i = i;
@@ -13656,6 +14645,11 @@ static void link2_parse_object(LinkObject *o, const char *display, uint8_t *buf,
     else if (!strcmp(nm, ".strtab")) o->strtab_i = i;
     else if (!strcmp(nm, ".rela.text")) o->rela_text_i = i;
     else if (!strcmp(nm, ".rela.data")) o->rela_data_i = i;
+    else if (!strcmp(nm, ".debug_abbrev")) o->dbg_abbrev_i = i;
+    else if (!strcmp(nm, ".debug_info")) o->dbg_info_i = i;
+    else if (!strcmp(nm, ".debug_line")) o->dbg_line_i = i;
+    else if (!strcmp(nm, ".rela.debug_info")) o->rela_dinfo_i = i;
+    else if (!strcmp(nm, ".rela.debug_line")) o->rela_dline_i = i;
   }
   if (o->text_i < 0 || o->symtab_i < 0 || o->strtab_i < 0)
     die_fmt("link: object '%s' is missing required sections", display);
@@ -13868,12 +14862,13 @@ static void link2_collect_symbols(const LinkObject *o, StrSet *defined, StrSet *
   size_t nsyms = (size_t)(symtab->size / 24);
   for (size_t i = 1; i < nsyms; i++) {
     const uint8_t *ent = o->buf + symtab->off + i * 24;
-    if ((ent[4] >> 4) != 1) continue; /* STB_GLOBAL */
+    int bind = ent[4] >> 4;
+    if (bind != 1 && bind != 2) continue; /* STB_GLOBAL / STB_WEAK */
     const char *name = link2_sym_name(o, ent);
     if (!name || !*name) continue;
     uint16_t shndx = get_le16(ent + 6);
     if (shndx == 0) {
-      if (!strset_has(defined, name)) strset_add(undefined, name);
+      if (bind == 1 && !strset_has(defined, name)) strset_add(undefined, name);
     } else {
       strset_add(defined, name);
       strset_remove(undefined, name);
@@ -13886,12 +14881,65 @@ static int link2_needs_object(const LinkObject *o, const StrSet *undefined) {
   size_t nsyms = (size_t)(symtab->size / 24);
   for (size_t i = 1; i < nsyms; i++) {
     const uint8_t *ent = o->buf + symtab->off + i * 24;
-    if ((ent[4] >> 4) != 1) continue;
+    int bind = ent[4] >> 4;
+    if (bind != 1 && bind != 2) continue;
     if (get_le16(ent + 6) == 0) continue;
     const char *name = link2_sym_name(o, ent);
     if (name && *name && strset_has(undefined, name)) return 1;
   }
   return 0;
+}
+
+static void link2_apply_rela_dbg(const LinkObject *o, int rela_i,
+                                 uint8_t *buf, uint64_t obj_off, size_t target_size,
+                                 uint64_t text_va, uint64_t data_va, uint64_t bss_va,
+                                 const GlobalSym *gsyms, int ngsyms) {
+  if (rela_i < 0) return;
+  LinkSec *rela = &o->secs[rela_i];
+  if ((int)rela->link != o->symtab_i)
+    die_fmt("link: debug relocation link mismatch in '%s'", o->path);
+  if ((rela->size % 24) != 0)
+    die_fmt("link: malformed debug relocation section in '%s'", o->path);
+  size_t count = (size_t)(rela->size / 24);
+  for (size_t i = 0; i < count; i++) {
+    const uint8_t *ent = o->buf + rela->off + i * 24;
+    uint64_t r_off = get_le64(ent + 0);
+    uint64_t r_info = get_le64(ent + 8);
+    int64_t addend = (int64_t)get_le64(ent + 16);
+    uint32_t sym_idx = (uint32_t)(r_info >> 32);
+    uint32_t rtype = (uint32_t)r_info;
+    if (rtype != 1)
+      die_fmt("link: unsupported debug relocation type %u in '%s'", rtype, o->path);
+    if (r_off + 8 > target_size)
+      die_fmt("link: debug relocation out of range in '%s'", o->path);
+    uint64_t S = link2_symbol_va(o, sym_idx, text_va, data_va, bss_va, gsyms, ngsyms);
+    uint8_t tmp[8];
+    put_le64(tmp, (uint64_t)((int64_t)S + addend));
+    memcpy(buf + obj_off + r_off, tmp, 8);
+  }
+}
+
+static int link_dbg_find_stmt_list_off(const uint8_t *p, size_t len, size_t *out) {
+  if (len < 11) return 0;
+  size_t pos = 11;
+  while (pos < len && (p[pos] & 0x80)) pos++;
+  if (pos >= len) return 0;
+  pos++; /* abbrev code */
+  while (pos < len && p[pos]) pos++;
+  if (pos >= len) return 0;
+  pos++; /* producer */
+  if (pos + 2 > len) return 0;
+  pos += 2; /* language */
+  while (pos < len && p[pos]) pos++;
+  if (pos >= len) return 0;
+  pos++; /* name */
+  while (pos < len && p[pos]) pos++;
+  if (pos >= len) return 0;
+  pos++; /* comp_dir */
+  if (pos + 16 + 4 > len) return 0;
+  pos += 16; /* low_pc, high_pc */
+  *out = pos;
+  return 1;
 }
 
 static void link_objects(const char **paths, int npaths, const char *out_path) {
@@ -13956,6 +15004,7 @@ static void link_objects(const char **paths, int npaths, const char *out_path) {
   int nobjs = nlinked;
   LinkObject **objs = linked;
   uint64_t total_text = 0, total_data = 0, total_bss = 0;
+  uint64_t total_dab = 0, total_di = 0, total_dl = 0;
   for (int oi = 0; oi < nobjs; oi++) {
     LinkObject *o = objs[oi];
     o->text_off = total_text;
@@ -13968,9 +15017,24 @@ static void link_objects(const char **paths, int npaths, const char *out_path) {
       o->bss_off = total_bss;
       total_bss += o->secs[o->bss_i].size;
     }
+    if (o->dbg_abbrev_i >= 0) {
+      o->dbg_abbrev_off = total_dab;
+      total_dab += o->secs[o->dbg_abbrev_i].size;
+    }
+    if (o->dbg_info_i >= 0) {
+      o->dbg_info_off = total_di;
+      total_di += o->secs[o->dbg_info_i].size;
+    }
+    if (o->dbg_line_i >= 0) {
+      o->dbg_line_off = total_dl;
+      total_dl += o->secs[o->dbg_line_i].size;
+    }
   }
   uint8_t *text = xcalloc((size_t)(total_text ? total_text : 1), 1);
   uint8_t *data = xcalloc((size_t)(total_data ? total_data : 1), 1);
+  uint8_t *dab = xcalloc((size_t)(total_dab ? total_dab : 1), 1);
+  uint8_t *di = xcalloc((size_t)(total_di ? total_di : 1), 1);
+  uint8_t *dl = xcalloc((size_t)(total_dl ? total_dl : 1), 1);
   for (int oi = 0; oi < nobjs; oi++) {
     LinkObject *o = objs[oi];
     LinkSec *ts = &o->secs[o->text_i];
@@ -13978,6 +15042,32 @@ static void link_objects(const char **paths, int npaths, const char *out_path) {
     if (o->data_i >= 0) {
       LinkSec *ds = &o->secs[o->data_i];
       if (ds->size) memcpy(data + o->data_off, o->buf + ds->off, (size_t)ds->size);
+    }
+    if (o->dbg_abbrev_i >= 0) {
+      LinkSec *s = &o->secs[o->dbg_abbrev_i];
+      if (s->size) memcpy(dab + o->dbg_abbrev_off, o->buf + s->off, (size_t)s->size);
+    }
+    if (o->dbg_info_i >= 0) {
+      LinkSec *s = &o->secs[o->dbg_info_i];
+      if (s->size) memcpy(di + o->dbg_info_off, o->buf + s->off, (size_t)s->size);
+    }
+    if (o->dbg_line_i >= 0) {
+      LinkSec *s = &o->secs[o->dbg_line_i];
+      if (s->size) memcpy(dl + o->dbg_line_off, o->buf + s->off, (size_t)s->size);
+    }
+  }
+  for (int oi = 0; oi < nobjs; oi++) {
+    LinkObject *o = objs[oi];
+    if (o->dbg_info_i < 0) continue;
+    LinkSec *is = &o->secs[o->dbg_info_i];
+    if (is->size >= 10) {
+      uint32_t v = get_le32(di + o->dbg_info_off + 6);
+      put_le32(di + o->dbg_info_off + 6, v + (uint32_t)o->dbg_abbrev_off);
+    }
+    size_t sloff = 0;
+    if (o->dbg_line_i >= 0 && link_dbg_find_stmt_list_off(o->buf + is->off, (size_t)is->size, &sloff)) {
+      uint32_t v = get_le32(di + o->dbg_info_off + sloff);
+      put_le32(di + o->dbg_info_off + sloff, v + (uint32_t)o->dbg_line_off);
     }
   }
   const uint64_t BASE = 0x400000;
@@ -13997,19 +15087,30 @@ static void link_objects(const char **paths, int npaths, const char *out_path) {
     for (size_t i = 1; i < nsyms; i++) {
       const uint8_t *ent = o->buf + symtab->off + i * 24;
       int bind = ent[4] >> 4;
-      if (bind != 1) continue; /* STB_GLOBAL */
+      if (bind != 1 && bind != 2) continue; /* STB_GLOBAL / STB_WEAK */
       uint16_t shndx = get_le16(ent + 6);
       if (shndx == 0) continue;
       const char *name = link2_sym_name(o, ent);
       if (!name || !*name) continue;
       uint64_t val = get_le64(ent + 8);
       uint64_t va = link2_section_va(o, shndx, val, text_va, data_va, bss_va);
-      /* Keep the first definition; duplicate generic instantiations from
-         separate compilation units coalesce to the first copy. */
-      if (link2_lookup_global(gsyms, ngsyms, name)) continue;
+      /* Strong definitions always win over weak definitions.  Duplicate
+         generic instantiations from separate compilation units coalesce to
+         the first definition (weak wins only when no strong copy exists). */
+      int found = -1;
+      for (int gi = 0; gi < ngsyms; gi++)
+        if (!strcmp(gsyms[gi].name, name)) { found = gi; break; }
+      if (found >= 0) {
+        if (gsyms[found].weak && bind == 1) {
+          gsyms[found].va = va;
+          gsyms[found].weak = 0;
+        }
+        continue;
+      }
       gsyms = xrealloc(gsyms, sizeof(GlobalSym) * (size_t)(ngsyms + 1));
       gsyms[ngsyms].name = xstrdup(name);
       gsyms[ngsyms].va = va;
+      gsyms[ngsyms].weak = bind == 2;
       ngsyms++;
     }
   }
@@ -14020,9 +15121,56 @@ static void link_objects(const char **paths, int npaths, const char *out_path) {
     if (o->rela_data_i >= 0 && o->data_i >= 0)
       link2_apply_rela(o, o->rela_data_i, o->data_i, data, data_va, false,
                        text_va, data_va, bss_va, gsyms, ngsyms);
+    if (o->rela_dinfo_i >= 0 && o->dbg_info_i >= 0)
+      link2_apply_rela_dbg(o, o->rela_dinfo_i, di, o->dbg_info_off,
+                           (size_t)o->secs[o->dbg_info_i].size,
+                           text_va, data_va, bss_va, gsyms, ngsyms);
+    if (o->rela_dline_i >= 0 && o->dbg_line_i >= 0)
+      link2_apply_rela_dbg(o, o->rela_dline_i, dl, o->dbg_line_off,
+                           (size_t)o->secs[o->dbg_line_i].size,
+                           text_va, data_va, bss_va, gsyms, ngsyms);
   }
   uint64_t entry = link2_lookup_global(gsyms, ngsyms, "_start");
   if (!entry) die_fmt("link: no _start symbol found in object files");
+  int have_dbg = total_dab || total_di || total_dl;
+  Buf shstr = {0};
+  Buf tail = {0};
+  size_t shoff = 0;
+  uint16_t shnum = 0, shstrndx = 0;
+  if (have_dbg) {
+    buf_putc(&shstr, 0);
+    uint32_t n_text = (uint32_t)shstr.len; buf_puts(&shstr, ".text"); buf_putc(&shstr, 0);
+    uint32_t n_data = (uint32_t)shstr.len; buf_puts(&shstr, ".data"); buf_putc(&shstr, 0);
+    uint32_t n_bss = (uint32_t)shstr.len; buf_puts(&shstr, ".bss"); buf_putc(&shstr, 0);
+    uint32_t n_dab = (uint32_t)shstr.len; buf_puts(&shstr, ".debug_abbrev"); buf_putc(&shstr, 0);
+    uint32_t n_di = (uint32_t)shstr.len; buf_puts(&shstr, ".debug_info"); buf_putc(&shstr, 0);
+    uint32_t n_dl = (uint32_t)shstr.len; buf_puts(&shstr, ".debug_line"); buf_putc(&shstr, 0);
+    uint32_t n_sh = (uint32_t)shstr.len; buf_puts(&shstr, ".shstrtab"); buf_putc(&shstr, 0);
+    while ((file_size + tail.len) % 8) buf_putc(&tail, 0);
+    size_t dab_off = file_size + tail.len;
+    if (total_dab) buf_putn(&tail, (const char *)dab, (size_t)total_dab);
+    while ((file_size + tail.len) % 8) buf_putc(&tail, 0);
+    size_t di_off = file_size + tail.len;
+    if (total_di) buf_putn(&tail, (const char *)di, (size_t)total_di);
+    while ((file_size + tail.len) % 8) buf_putc(&tail, 0);
+    size_t dl_off = file_size + tail.len;
+    if (total_dl) buf_putn(&tail, (const char *)dl, (size_t)total_dl);
+    while ((file_size + tail.len) % 8) buf_putc(&tail, 0);
+    size_t sh_str_off = file_size + tail.len;
+    if (shstr.len) buf_putn(&tail, shstr.data, shstr.len);
+    while ((file_size + tail.len) % 8) buf_putc(&tail, 0);
+    shoff = file_size + tail.len;
+    append_shdr(&tail, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    append_shdr(&tail, n_text, 1, 6, text_va, code_off, total_text, 0, 0, 16, 0);
+    append_shdr(&tail, n_data, 1, 3, data_va, data_off, total_data, 0, 0, 16, 0);
+    append_shdr(&tail, n_bss, 8, 3, bss_va, data_off + total_data, total_bss, 0, 0, 16, 0);
+    append_shdr(&tail, n_dab, 1, 0, 0, dab_off, total_dab, 0, 0, 1, 0);
+    append_shdr(&tail, n_di, 1, 0, 0, di_off, total_di, 0, 0, 1, 0);
+    append_shdr(&tail, n_dl, 1, 0, 0, dl_off, total_dl, 0, 0, 1, 0);
+    append_shdr(&tail, n_sh, 3, 0, 0, sh_str_off, shstr.len, 0, 0, 1, 0);
+    shnum = 8;
+    shstrndx = 7;
+  }
   Buf out = {0};
   buf_grow(&out, file_size);
   for (size_t i = 0; i < file_size; i++) out.data[i] = 0;
@@ -14034,14 +15182,14 @@ static void link_objects(const char **paths, int npaths, const char *out_path) {
   put_le32(eh + 20, 1);
   put_le64(eh + 24, entry);
   put_le64(eh + 32, 64);
-  put_le64(eh + 40, 0);
+  put_le64(eh + 40, shoff);
   put_le32(eh + 48, 0);
   put_le16(eh + 52, 64);
   put_le16(eh + 54, 56);
   put_le16(eh + 56, 1);
-  put_le16(eh + 58, 0);
-  put_le16(eh + 60, 0);
-  put_le16(eh + 62, 0);
+  put_le16(eh + 58, have_dbg ? 64 : 0);
+  put_le16(eh + 60, shnum);
+  put_le16(eh + 62, shstrndx);
   uint8_t *ph = eh + 64;
   put_le32(ph + 0, 1);
   put_le32(ph + 4, 7);
@@ -14059,11 +15207,20 @@ static void link_objects(const char **paths, int npaths, const char *out_path) {
     fclose(f);
     die_fmt("failed to write '%s'", out_path);
   }
+  if (tail.len && fwrite(tail.data, 1, tail.len, f) != tail.len) {
+    fclose(f);
+    die_fmt("failed to write '%s'", out_path);
+  }
   fclose(f);
   chmod(out_path, 0755);
   free(out.data);
+  free(shstr.data);
+  free(tail.data);
   free(text);
   free(data);
+  free(dab);
+  free(di);
+  free(dl);
   for (int i = 0; i < ngsyms; i++) free(gsyms[i].name);
   free(gsyms);
   for (int i = 0; i < nexplicit; i++) {
@@ -14582,6 +15739,8 @@ int main(int argc, char **argv) {
       continue;
     }
     if (!strcmp(a, "--debug")) { g_debug_symbols = 1; continue; }
+    if (!strcmp(a, "--start-group") || !strcmp(a, "--end-group") ||
+        !strcmp(a, "(") || !strcmp(a, ")")) continue; /* archives rescanned to fixed point */
     if (a[0] == '-' && a[1]) die_fmt("unknown option '%s'", a);
     if (!strcmp(mode, "link") || !strcmp(mode, "ar")) {
       if (nlink_inputs >= 256) die_fmt("too many input object files");

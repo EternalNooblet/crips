@@ -1,0 +1,5 @@
+persist=one,two,2
+rollback=one
+recover=three
+bulk=22,true,v19
+legacy=2,2

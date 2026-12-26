@@ -1,5 +1,5 @@
 (set SharedMath
-  (export double-it label-len)
+  (export double-it label-len add3)
   (const shared-label "crips-shared")
   (cane double-it ((x Int)) -> Int
     (let text (format "~a" (* x 2)))
@@ -7,4 +7,6 @@
       ((Ok n) n)
       ((Err err) -1)))
   (cane label-len ((x Int)) -> Int
-    (+ x (text-len shared-label))))
+    (+ x (text-len shared-label)))
+  (cane add3 ((a Int) (b Int) (c Int)) -> Int
+    (+ (+ a b) c)))
