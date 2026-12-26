@@ -1,24 +1,25 @@
 (set Rsa
   (export rsa-verify-pkcs1-sha256 rsa-sign-pkcs1-sha256
-          rsa-encrypt-pkcs1 rsa-decrypt-pkcs1 rsa-modulus-bytes
-          rsa-sign-pss-sha256 rsa-verify-pss-sha256 mgf1-sha256)
+    rsa-encrypt-pkcs1 rsa-decrypt-pkcs1 rsa-modulus-bytes
+    rsa-sign-pss-sha256 rsa-verify-pss-sha256 mgf1-sha256
+    rsa-sign-pss-sha384 rsa-verify-pss-sha384 mgf1-sha384)
 
   (use BigInt
     (ModCtx mod-ctx-new mod-pow to-mont from-mont
-     bi-from-bytes bi-to-bytes bi-cmp bi-byte-len bi-bit-len))
-  (use Crypto (sha-256-bytes))
+      bi-from-bytes bi-to-bytes bi-cmp bi-byte-len bi-bit-len))
+  (use Crypto (sha-256-bytes sha-384-bytes))
   (use Ecc (hex-bytes))
 
   (cane bytes-equal? ((a (view (List Int))) (b (view (List Int)))) -> Bool
     (if (not (== (len a) (len b)))
-        false
-        (do
-          (var diff 0)
-          (var i 0)
-          (while (< i (len a))
-            (put! diff (| diff (^ (at a i) (at b i))))
-            (put! i (+ i 1)))
-          (== diff 0))))
+      false
+      (do
+        (var diff 0)
+        (var i 0)
+        (while (< i (len a))
+          (put! diff (| diff (^ (at a i) (at b i))))
+          (put! i (+ i 1)))
+        (== diff 0))))
 
   (cane append-bytes ((dst (edit (List Int))) (src (view (List Int)))) -> ()
     (var i 0)
@@ -48,25 +49,25 @@
     out)
 
   (cane rsa-verify-pkcs1-sha256 ((n (view (List Int))) (e (view (List Int)))
-                                 (sig (view (List Int))) (hash (view (List Int)))) -> Bool
+      (sig (view (List Int))) (hash (view (List Int)))) -> Bool
     (let keylen (len sig))
     (let prefix (sha256-digest-info))
     (let padlen (- keylen (+ 3 (+ (len prefix) (len hash)))))
     (if (or (< padlen 8) (< keylen 54))
-        false
-        (do
-          (let s (bi-from-bytes sig))
-          (if (>= (bi-cmp s n) 0)
-              false
-              (do
-                (let ctx (mod-ctx-new n))
-                (let m (from-mont ctx (mod-pow ctx (to-mont ctx s) e)))
-                (let mb (bi-to-bytes m keylen))
-                (let expected (rsa-pad-sha256 keylen hash))
-                (bytes-equal? mb expected))))))
+      false
+      (do
+        (let s (bi-from-bytes sig))
+        (if (>= (bi-cmp s n) 0)
+          false
+          (do
+            (let ctx (mod-ctx-new n))
+            (let m (from-mont ctx (mod-pow ctx (to-mont ctx s) e)))
+            (let mb (bi-to-bytes m keylen))
+            (let expected (rsa-pad-sha256 keylen hash))
+            (bytes-equal? mb expected))))))
 
   (cane rsa-sign-pkcs1-sha256 ((n (view (List Int))) (d (view (List Int)))
-                               (keylen Int) (hash (view (List Int)))) -> (List Int)
+      (keylen Int) (hash (view (List Int)))) -> (List Int)
     (let padded (rsa-pad-sha256 keylen hash))
     (let m (bi-from-bytes padded))
     (let ctx (mod-ctx-new n))
@@ -92,7 +93,7 @@
     out)
 
   (cane rsa-encrypt-pkcs1 ((n (view (List Int))) (e (view (List Int)))
-                           (msg (view (List Int))) (seed (view (List Int)))) -> (List Int)
+      (msg (view (List Int))) (seed (view (List Int)))) -> (List Int)
     (let keylen (bi-byte-len n))
     (let padlen (- keylen (+ 3 (len msg))))
     (var padded (List Int) (list))
@@ -107,32 +108,32 @@
     (bi-to-bytes c keylen))
 
   (cane rsa-decrypt-pkcs1 ((n (view (List Int))) (d (view (List Int)))
-                           (ct (view (List Int)))) -> (Outcome (List Int) Problem)
+      (ct (view (List Int)))) -> (Outcome (List Int) Problem)
     (let keylen (bi-byte-len n))
     (let c (bi-from-bytes ct))
     (if (>= (bi-cmp c n) 0)
-        (Err (problem "rsa ciphertext out of range"))
-        (do
-          (let ctx (mod-ctx-new n))
-          (let m (from-mont ctx (mod-pow ctx (to-mont ctx c) d)))
-          (let mb (bi-to-bytes m keylen))
-          (if (or (< keylen 11) (not (== (at mb 0) 0)) (not (== (at mb 1) 2)))
-              (Err (problem "invalid rsa padding"))
+      (Err (problem "rsa ciphertext out of range"))
+      (do
+        (let ctx (mod-ctx-new n))
+        (let m (from-mont ctx (mod-pow ctx (to-mont ctx c) d)))
+        (let mb (bi-to-bytes m keylen))
+        (if (or (< keylen 11) (not (== (at mb 0) 0)) (not (== (at mb 1) 2)))
+          (Err (problem "invalid rsa padding"))
+          (do
+            (var sep -1)
+            (var i 2)
+            (while (and (< i keylen) (< sep 0))
+              (if (== (at mb i) 0) (put! sep i) ())
+              (put! i (+ i 1)))
+            (if (or (< sep 0) (< (- sep 2) 8))
+              (Err (problem "invalid rsa padding separator"))
               (do
-                (var sep -1)
-                (var i 2)
-                (while (and (< i keylen) (< sep 0))
-                  (if (== (at mb i) 0) (put! sep i) ())
-                  (put! i (+ i 1)))
-                (if (or (< sep 0) (< (- sep 2) 8))
-                    (Err (problem "invalid rsa padding separator"))
-                    (do
-                      (var out (List Int) (list))
-                      (var j (+ sep 1))
-                      (while (< j keylen)
-                        (push! out (at mb j))
-                        (put! j (+ j 1)))
-                      (Ok out))))))))
+                (var out (List Int) (list))
+                (var j (+ sep 1))
+                (while (< j keylen)
+                  (push! out (at mb j))
+                  (put! j (+ j 1)))
+                (Ok out))))))))
 
   (cane rsa-slice ((src (view (List Int))) (start Int) (end Int)) -> (List Int)
     (var out (list))
@@ -142,7 +143,7 @@
       (put! i (+ i 1)))
     out)
 
-  (cane mgf1-sha256 ((seed (view (List Int))) (mask-len Int)) -> (List Int)
+  (cane mgf1-generic ((seed (view (List Int))) (mask-len Int) (alg Int)) -> (List Int)
     (var out (list))
     (var counter 0)
     (while (< (len out) mask-len)
@@ -152,17 +153,26 @@
       (push! input (& (>> counter 16) 255))
       (push! input (& (>> counter 8) 255))
       (push! input (& counter 255))
-      (let block (sha-256-bytes input))
+      (let block (if (== alg 3) (sha-384-bytes input) (sha-256-bytes input)))
       (append-bytes out block)
       (put! counter (+ counter 1)))
     (if (> (len out) mask-len)
-        (rsa-slice out 0 mask-len)
-        out))
+      (rsa-slice out 0 mask-len)
+      out))
 
-  (cane pss-encode ((em-bits Int) (hash (view (List Int)))
-                    (salt (view (List Int)))) -> (List Int)
+  (cane mgf1-sha256 ((seed (view (List Int))) (mask-len Int)) -> (List Int)
+    (mgf1-generic seed mask-len 2))
+
+  (cane mgf1-sha384 ((seed (view (List Int))) (mask-len Int)) -> (List Int)
+    (mgf1-generic seed mask-len 3))
+
+  (cane pss-hash ((alg Int) (data (view (List Int)))) -> (List Int)
+    (if (== alg 3) (sha-384-bytes data) (sha-256-bytes data)))
+
+  (cane pss-encode-generic ((em-bits Int) (hash (view (List Int)))
+      (salt (view (List Int))) (alg Int)) -> (List Int)
     (let em-len (/ (+ em-bits 7) 8))
-    (let h-len 32)
+    (let h-len (len hash))
     (let s-len (len salt))
     (let db-len (- em-len (+ h-len 1)))
     (let ps-len (- db-len (+ s-len 1)))
@@ -173,7 +183,7 @@
       (put! z (+ z 1)))
     (append-bytes mprime hash)
     (append-bytes mprime salt)
-    (let h (sha-256-bytes mprime))
+    (let h (pss-hash alg mprime))
     (var db (list))
     (var i 0)
     (while (< i ps-len)
@@ -181,7 +191,7 @@
       (put! i (+ i 1)))
     (push! db 1)
     (append-bytes db salt)
-    (let dbmask (mgf1-sha256 h db-len))
+    (let dbmask (mgf1-generic h db-len alg))
     (var masked (list))
     (var j 0)
     (while (< j db-len)
@@ -189,91 +199,113 @@
       (put! j (+ j 1)))
     (let zero-bits (- (* 8 em-len) em-bits))
     (if (> zero-bits 0)
-        (set-at! masked 0 (& (at masked 0) (>> 255 zero-bits)))
-        ())
+      (set-at! masked 0 (& (at masked 0) (>> 255 zero-bits)))
+      ())
     (var out (list))
     (append-bytes out masked)
     (append-bytes out h)
     (push! out 188)
     out)
 
-  (cane pss-verify-em ((em (view (List Int))) (em-bits Int)
-                       (hash (view (List Int)))) -> Bool
+  (cane pss-verify-em-generic ((em (view (List Int))) (em-bits Int)
+      (hash (view (List Int))) (alg Int)) -> Bool
     (let em-len (len em))
-    (let h-len 32)
-    (let s-len 32)
+    (let h-len (if (== alg 3) 48 32))
+    (let s-len h-len)
     (let db-len (- em-len (+ h-len 1)))
     (if (or (< em-len (+ h-len (+ s-len 2)))
-            (not (== (at em (- em-len 1)) 188)))
-        false
-        (do
-          (let masked (rsa-slice em 0 db-len))
-          (let h (rsa-slice em db-len (+ db-len h-len)))
-          (let zero-bits (- (* 8 em-len) em-bits))
-          (var topmask 0)
-          (if (> zero-bits 0)
-              (put! topmask (& (<< 255 (- 8 zero-bits)) 255))
+        (not (== (at em (- em-len 1)) 188)))
+      false
+      (do
+        (let masked (rsa-slice em 0 db-len))
+        (let h (rsa-slice em db-len (+ db-len h-len)))
+        (let zero-bits (- (* 8 em-len) em-bits))
+        (var topmask 0)
+        (if (> zero-bits 0)
+          (put! topmask (& (<< 255 (- 8 zero-bits)) 255))
+          ())
+        (if (not (== (& (at masked 0) topmask) 0))
+          false
+          (do
+            (let dbmask (mgf1-generic h db-len alg))
+            (var db (list))
+            (var k 0)
+            (while (< k db-len)
+              (push! db (^ (at masked k) (at dbmask k)))
+              (put! k (+ k 1)))
+            (if (> zero-bits 0)
+              (set-at! db 0 (& (at db 0) (>> 255 zero-bits)))
               ())
-          (if (not (== (& (at masked 0) topmask) 0))
-              false
+            (let ps-len (- db-len (+ s-len 1)))
+            (var ok true)
+            (var i 0)
+            (while (< i ps-len)
+              (if (not (== (at db i) 0)) (put! ok false) ())
+              (put! i (+ i 1)))
+            (if (not (== (at db ps-len) 1))
+              (put! ok false)
+              ())
+            (if ok
               (do
-                (let dbmask (mgf1-sha256 h db-len))
-                (var db (list))
-                (var k 0)
-                (while (< k db-len)
-                  (push! db (^ (at masked k) (at dbmask k)))
-                  (put! k (+ k 1)))
-                (if (> zero-bits 0)
-                    (set-at! db 0 (& (at db 0) (>> 255 zero-bits)))
-                    ())
-                (let ps-len (- db-len (+ s-len 1)))
-                (var ok true)
-                (var i 0)
-                (while (< i ps-len)
-                  (if (not (== (at db i) 0)) (put! ok false) ())
-                  (put! i (+ i 1)))
-                (if (not (== (at db ps-len) 1))
-                    (put! ok false)
-                    ())
-                (if ok
-                    (do
-                      (let salt (rsa-slice db (+ ps-len 1) db-len))
-                      (var mp (list))
-                      (var z 0)
-                      (while (< z 8)
-                        (push! mp 0)
-                        (put! z (+ z 1)))
-                      (append-bytes mp hash)
-                      (append-bytes mp salt)
-                      (let hp (sha-256-bytes mp))
-                      (bytes-equal? h hp))
-                    false))))))
+                (let salt (rsa-slice db (+ ps-len 1) db-len))
+                (var mp (list))
+                (var z 0)
+                (while (< z 8)
+                  (push! mp 0)
+                  (put! z (+ z 1)))
+                (append-bytes mp hash)
+                (append-bytes mp salt)
+                (let hp (pss-hash alg mp))
+                (bytes-equal? h hp))
+              false))))))
 
-  (cane rsa-sign-pss-sha256 ((n (view (List Int))) (d (view (List Int)))
-                             (keylen Int) (hash (view (List Int)))
-                             (seed (view (List Int)))) -> (List Int)
+  (cane rsa-sign-pss-generic ((n (view (List Int))) (d (view (List Int)))
+      (keylen Int) (hash (view (List Int)))
+      (seed (view (List Int))) (alg Int)) -> (List Int)
     (let modbits (bi-bit-len n))
     (let em-bits (- modbits 1))
     (var sin (list))
     (append-bytes sin seed)
     (append-bytes sin hash)
-    (let salt (sha-256-bytes sin))
-    (let em (pss-encode em-bits hash salt))
+    (let salt (pss-hash alg sin))
+    (let em (pss-encode-generic em-bits hash salt alg))
     (let m (bi-from-bytes em))
     (let ctx (mod-ctx-new n))
     (let s (from-mont ctx (mod-pow ctx (to-mont ctx m) d)))
     (bi-to-bytes s keylen))
 
-  (cane rsa-verify-pss-sha256 ((n (view (List Int))) (e (view (List Int)))
-                               (sig (view (List Int))) (hash (view (List Int)))) -> Bool
+  (cane rsa-verify-pss-generic ((n (view (List Int))) (e (view (List Int)))
+      (sig (view (List Int))) (hash (view (List Int)))
+      (alg Int)) -> Bool
     (let modbits (bi-bit-len n))
     (let em-bits (- modbits 1))
     (let em-len (/ (+ em-bits 7) 8))
-    (let s (bi-from-bytes sig))
-    (if (>= (bi-cmp s n) 0)
-        false
-        (do
-          (let ctx (mod-ctx-new n))
-          (let m (from-mont ctx (mod-pow ctx (to-mont ctx s) e)))
-          (let em (bi-to-bytes m em-len))
-          (pss-verify-em em em-bits hash)))))
+    (if (not (== (len sig) em-len))
+      false
+      (do
+        (let s (bi-from-bytes sig))
+        (if (>= (bi-cmp s n) 0)
+          false
+          (do
+            (let ctx (mod-ctx-new n))
+            (let m (from-mont ctx (mod-pow ctx (to-mont ctx s) e)))
+            (let em (bi-to-bytes m em-len))
+            (pss-verify-em-generic em em-bits hash alg))))))
+
+  (cane rsa-sign-pss-sha256 ((n (view (List Int))) (d (view (List Int)))
+      (keylen Int) (hash (view (List Int)))
+      (seed (view (List Int)))) -> (List Int)
+    (rsa-sign-pss-generic n d keylen hash seed 2))
+
+  (cane rsa-verify-pss-sha256 ((n (view (List Int))) (e (view (List Int)))
+      (sig (view (List Int))) (hash (view (List Int)))) -> Bool
+    (rsa-verify-pss-generic n e sig hash 2))
+
+  (cane rsa-sign-pss-sha384 ((n (view (List Int))) (d (view (List Int)))
+      (keylen Int) (hash (view (List Int)))
+      (seed (view (List Int)))) -> (List Int)
+    (rsa-sign-pss-generic n d keylen hash seed 3))
+
+  (cane rsa-verify-pss-sha384 ((n (view (List Int))) (e (view (List Int)))
+      (sig (view (List Int))) (hash (view (List Int)))) -> Bool
+    (rsa-verify-pss-generic n e sig hash 3)))

@@ -1,8 +1,8 @@
 (set Prelude
   (export Outcome Problem Maybe Ordering Release Copy Iterator Transfer Share Error-From
-          CancellationToken Cancelled
-          token-new cancel-new token-cancel! cancel-request! token-cancelled? cancel-requested?
-          is-ok is-err is-some is-none)
+    CancellationToken Cancelled
+    token-new cancel-new token-cancel! cancel-request! token-cancelled? cancel-requested?
+    is-ok is-err is-some is-none)
 
   (contract Transfer)
   (contract Share)

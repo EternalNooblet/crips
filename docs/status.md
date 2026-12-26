@@ -1,75 +1,74 @@
-# Crips Status
+# Crips Remaining Work
 
-## Verified on 64-bit Linux
+## Remaining gaps
 
-- **Blood comparison gate:** verified against Blood 0.0.23 for `bench_loop`,
-  `bench_calls`, `bench_alloc`, and `bench_startup`. All four gates pass on
-  runtime, compile time, and executable size (including stripped binaries), and
-  benchmark outputs match.
-- **TLS/HTTPS:** TLS 1.3 is implemented with `TLS_AES_128_GCM_SHA256`,
-  X25519 key exchange, and ECDSA P-256 / RSA-PSS SHA-256 authentication.
-  X25519, RSA-PSS, HKDF, AES-128-GCM, and transcript hashing are in the Crips
-  crypto libraries. CRL and OCSP parsing/verification are implemented in
-  `lib/X509.crips`. HTTP/2 and HPACK are implemented in `lib/Https.crips` over
-  TLS 1.2 and TLS 1.3. Verified against OpenSSL 4.1.1, `curl --http2`,
-  `nghttp`, and `h2load`; existing TLS 1.2 behavior is preserved.
-- **DNS:** pure-Crips recursive resolver in `lib/Dns.crips` with built-in IPv4
-  root hints, referrals, bailiwick filtering, glue and no-glue NS resolution,
-  CNAME chains, UDP with TCP fallback, TTL/negative caching, and loop/timeout
-  limits. Async `dns-resolve*` APIs use Crips tasks with fast paths for
-  `localhost` and IPv4 literals. Tested against local `unbound` fixtures.
-- **Compression:** `lib/Compression.crips` has a wire-compatible Zstandard
-  frame encoder/decoder (including Huffman/FSE entropy coding, sequence
-  decoding, repeat offsets, and xxhash64 checksums). Interop with the system
-  `zstd` CLI passes in both directions; existing deflate/gzip/rle APIs remain.
-- **Verification:** `make test` (175 passed, 0 failed), `make fuzz` (OK),
-  ASan/UBSan-instrumented compiler harness (175 passed, 0 failed with leak
-  detection off), `make docs`, and `make benchmarks` with `.tools/bin` on
-  `PATH`.
+### Windows 64-bit runtime
+- Full Windows test suite, benchmarks, DLL export-calling, IOCP async
+  backend, and Windows Blood comparison gate are unverified. Windows CSPRNG
+  and networking paths are structurally emitted only.
 
-## Remaining gaps and limits
+### TLS / HTTPS
+- TLS 1.2 still uses the legacy `x509-verify-chain` path; it lacks policy
+  trust-root chain validation and CRL/OCSP enforcement.
+- TLS 1.3 0-RTT has no anti-replay cache; session tickets require a
+  caller-supplied 32-byte ticket key; HelloRetryRequest combined with 0-RTT is
+  unsupported.
+- CRL/OCSP are caller-supplied hook data only; there is no network fetching,
+  OCSP stapling, or automatic CRL refresh.
+- X.509 ECDSA signature verification is P-256-only; OCSP embedded certificate
+  chain building and CRL delta-CRL/IDP semantics are not implemented.
+- HTTP/2 h2c supports prior knowledge only (no HTTP/1.1 Upgrade handshake);
+  concurrent HTTP/2 handles are single-owner/cooperative and cannot be shared
+  across threads; PRIORITY on idle streams is not retained; HTTP/1.1 over TLS
+  1.3 follows redirects only on the same host and port.
 
-- **Windows 64-bit runtime:** full test suite, benchmarks, DLL export-calling,
-  a real IOCP async backend, and the Windows Blood comparison gate are
-  unverified. Windows DLLs are emitted structurally only.
-- **TLS/HTTPS scope:** TLS 1.3 supports only AES-128-GCM/SHA-256, X25519, and
-  ECDSA P-256 or RSA-PSS SHA-256. AES-256-GCM, ChaCha20-Poly1305, SHA-384,
-  HelloRetryRequest, PSK/resumption, 0-RTT, key update, client certificates/mTLS,
-  and OCSP/CRL integration into the TLS handshake are not implemented. TLS
-  certificate chain handling uses the existing linear chain verification.
-  HTTP/2 has a sequential client API, supports TLS only (no h2c), has no
-  server push, and does not strictly enforce every SETTINGS limit.
-- **DNS scope:** resolver queries use IPv4 nameserver transport only; AAAA
-  records are parsed/resolved but not queried over IPv6 transport. No
-  EDNS/DNSSEC validation. The default `dns-resolve` call uses a fresh cache per
-  call; cross-call caching is available through `DnsCache`.
-- **Compression scope:** Zstandard dictionaries are rejected; windows above
-  128 MiB and 8-byte frame-content sizes above 2 GiB are rejected with explicit
-  errors. The encoder emits single-segment frames and uses raw literals within
-  compressed blocks when literal sets exceed its Huffman limits.
+### DNS
+- DNSSEC supports only RSA/SHA-256 (algorithm 8) and ECDSA P-256/SHA-256
+  (algorithm 13), DS digests SHA-1/SHA-256 only, and NSEC3 hash algorithm 1
+  with a 2500-iteration cap and simplified proof handling.
+- Persistent TTL cache is file-backed and best-effort with no inter-process
+  lock.
+- IPv6 literal parsing lacks `%zone` scope suffixes.
 
-## Notes
+### Zstandard
+- 8-byte frame content sizes above signed 64-bit maximum are rejected because
+  Crips `Int` is signed 64-bit.
+- Encoding with a formatted dictionary uses encoder-generated entropy tables
+  instead of reusing the dictionary's entropy tables.
+- The encoder falls back to raw literals when FSE-compressed Huffman weights
+  exceed the 127-byte table-description limit.
 
-- Windows work requires a real 64-bit Windows machine or CI runner. Do not
+### Compiler / tooling
+- Hardened build mode adds bounds checks for list/text indexing, slicing, and
+  list updates, but does not check arithmetic or every unsafe operation.
+- `crips-fmt` can exhaust the 1 GB bump allocator when formatting the whole
+  tree in one process; `fmt-check` invokes it per file.
+
+## Notes needed to finish remaining gaps
+
+- **Windows:** requires a real 64-bit Windows machine or CI runner; do not
   claim Windows runtime, benchmark, DLL, IOCP, or Blood results without it.
-- The Linux Blood gate requires the Blood compiler. The local toolchain is
-  under `.tools/bin/` (not committed); prepend it to `PATH` before
-  `make benchmarks`. `benchmarks/runner.crips` reports `UNVERIFIED` when no
-  `blood` binary is on `PATH`.
+- **TLS 1.2 validation:** route TLS 1.2 verification through the same
+  `x509-validate` chain/trust/CRL/OCSP policy path used by TLS 1.3.
+- **TLS 1.3 0-RTT and tickets:** add a replay cache and key-management hook,
+  and define HRR + 0-RTT behavior.
+- **Revocation fetching:** add HTTP/CRL/OCSP update plumbing and stapling;
+  test against local responder fixtures.
+- **X.509 coverage:** extend ECDSA verification beyond P-256, add OCSP
+  embedded-chain handling, and model delta-CRL/IDP rules.
+- **HTTP/2:** add HTTP/1.1 Upgrade-based h2c, shared/concurrent handle
+  synchronization, idle-stream priority retention, and broader redirect
+  handling.
+- **DNS:** add remaining DNSSEC algorithms/digests and NSEC3 proof cases,
+  locking for the file cache, and `%zone` scope parsing.
+- **Zstandard:** add large-size/unsigned FCS handling, reuse formatted
+  dictionary entropy tables during encoding, and extend Huffman weight
+  encoding beyond the 127-byte description limit.
+- **Compiler/tooling:** extend hardened-mode arithmetic checks and reduce
+  `crips-fmt` allocation/memory usage.
+- Relevant code: `compiler/crips.c`, `benchmarks/`, `tools/fmt.crips`,
+  `lib/Tls.crips`, `lib/Https.crips`, `lib/X509.crips`, `lib/Dns.crips`,
+  `lib/Compression.crips`.
 - Keep the fixed constraints: no Rust anywhere; C only in `compiler/crips.c`;
   only 64-bit Linux and 64-bit Windows targets; generated programs must not
   depend on a C compiler or C runtime.
-- Relevant code and tests:
-  - Windows runtime/DLL/IOCP: `compiler/crips.c`, `compiler/windows_tests/`.
-  - TLS/HTTPS: `lib/Tls.crips`, `lib/Https.crips`, `lib/X509.crips`,
-    `lib/Crypto.crips`, `lib/Aes.crips`, `lib/Ecc.crips`, `lib/Rsa.crips`,
-    `compiler/tests/tls12_demo.crips`, `compiler/tests/tls13_*_demo.crips`,
-    `compiler/tests/x509_crl_ocsp_demo.crips`, `compiler/tests/hpack_demo.crips`,
-    `compiler/tests/http2_*_demo.crips`, `compiler/openssl_tests/`.
-  - DNS: `lib/Dns.crips`, `lib/Async.crips`, `compiler/tests/dns_demo.crips`.
-  - Compression: `lib/Compression.crips`,
-    `compiler/tests/compression_demo.crips`,
-    `compiler/tests/zstd_interop_demo.crips`.
-  - Blood comparison: `benchmarks/`, `benchmarks/blood/`, `package.blood`.
-- Verification commands: `make test`, `make fuzz`, `make docs`,
-  `make benchmarks`, and the ASan/UBSan-instrumented compiler harness.

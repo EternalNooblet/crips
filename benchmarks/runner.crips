@@ -17,13 +17,24 @@
   (cane has-blood () -> Bool
     (== (system "command -v blood >/dev/null 2>&1") 0))
 
-  (cane measure-blood ((name (view Text)) (crips_compile Int) (crips_run Int) (crips_size Int)) -> Bool
+  (cane strip-size ((bin (view Text)) (stripbin (view Text)) (sizefile (view Text))) -> Int
+    (let cmd (text-concat "cp " bin " " stripbin
+                          " && (strip " stripbin " >/dev/null 2>&1 || true)"
+                          " && stat -c%s " stripbin " > " sizefile))
+    (let rc (system cmd))
+    (if (== rc 0) (read-int sizefile) -1))
+
+  (cane measure-blood ((name (view Text)) (crips_compile Int) (crips_run Int)
+                       (crips_size Int) (crips_rss Int) (crips_ssize Int)) -> Bool
     (let src (text-concat "benchmarks/blood/" name ".blood"))
     (let bin (text-concat "build/benchmarks/" name ".blood.bin"))
     (let ctimefile (text-concat "build/benchmarks/" name ".blood.ctime"))
     (let sizefile (text-concat "build/benchmarks/" name ".blood.size"))
     (let rtimefile (text-concat "build/benchmarks/" name ".blood.rtime"))
+    (let rssfile (text-concat "build/benchmarks/" name ".blood.rss"))
     (let outfile (text-concat "build/benchmarks/" name ".blood.out"))
+    (let stripbin (text-concat "build/benchmarks/" name ".blood.stripped.bin"))
+    (let ssizefile (text-concat "build/benchmarks/" name ".blood.ssize"))
     (let ccmd (text-concat "s=$(date +%s%N); blood build " src " -o " bin "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " ctimefile "; exit $rc"))
     (let crc (system ccmd))
     (if (not (== crc 0))
@@ -32,16 +43,26 @@
           true)
         (do
           (let statrc (system (text-concat "stat -c%s " bin " > " sizefile)))
-          (let rcmd (text-concat "s=$(date +%s%N); timeout 30 " bin " > " outfile "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " rtimefile "; exit $rc"))
+          (let bssize (strip-size bin stripbin ssizefile))
+          (let rcmd (text-concat "bash -c 'ulimit -t 30; best=999999999999999999; for _i in 1 2 3 4 5; do s=${EPOCHREALTIME/./}; " bin " > " outfile "; rc=$?; e=${EPOCHREALTIME/./}; t=$(((e-s)*1000)); [ $t -lt $best ] && best=$t; if [ $rc -ne 0 ]; then exit $rc; fi; done; echo $best > " rtimefile "'"))
           (let rrc (system rcmd))
+          (let mrc (system (text-concat "sh benchmarks/measure.sh " bin " " rssfile " 30")))
           (let bctime (read-int ctimefile))
           (let bsize (read-int sizefile))
           (let btime (read-int rtimefile))
+          (let brss (read-int rssfile))
+          ; 256 KiB tolerance absorbs launcher/ASLR noise in peak-RSS sampling.
           (let ok (and (== rrc 0)
+                       (== statrc 0)
+                       (== mrc 0)
                        (and (<= crips_run btime)
-                            (and (<= crips_size bsize) (<= crips_compile bctime)))))
-          (println (format "BLOOD ~a compile_ns=~a run_ns=~a size_bytes=~a gate=~a"
-                           name bctime btime bsize (if ok "PASS" "FAIL")))
+                            (and (<= crips_size bsize)
+                                 (and (<= crips_compile bctime)
+                                      (and (<= crips_rss (+ brss 256))
+                                           (and (<= crips_ssize bssize)
+                                                (and (> crips_rss 0) (> brss 0)))))))))
+          (println (format "BLOOD ~a compile_ns=~a run_ns=~a size_bytes=~a rss_kb=~a stripped_size_bytes=~a gate=~a"
+                           name bctime btime bsize brss bssize (if ok "PASS" "FAIL")))
           ok)))
 
   (cane run-bench ((name (view Text)) (compiler (view Text)) (blood_available Bool)) -> Bool
@@ -50,25 +71,34 @@
     (let ctimefile (text-concat "build/benchmarks/" name ".ctime"))
     (let sizefile (text-concat "build/benchmarks/" name ".size"))
     (let rtimefile (text-concat "build/benchmarks/" name ".rtime"))
+    (let rssfile (text-concat "build/benchmarks/" name ".rss"))
     (let outfile (text-concat "build/benchmarks/" name ".out"))
+    (let stripbin (text-concat "build/benchmarks/" name ".crips.stripped.bin"))
+    (let ssizefile (text-concat "build/benchmarks/" name ".ssize"))
     (let ccmd (text-concat "s=$(date +%s%N); " compiler " " src " -o " bin "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " ctimefile "; exit $rc"))
     (let crc (system ccmd))
     (if (not (== crc 0))
         (do (println (text-concat "FAIL compile " name)) false)
         (do
           (let statrc (system (text-concat "stat -c%s " bin " > " sizefile)))
-          (let rcmd (text-concat "s=$(date +%s%N); timeout 30 " bin " > " outfile "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " rtimefile "; exit $rc"))
+          (let ssize (strip-size bin stripbin ssizefile))
+          (let rcmd (text-concat "bash -c 'ulimit -t 30; best=999999999999999999; for _i in 1 2 3 4 5; do s=${EPOCHREALTIME/./}; " bin " > " outfile "; rc=$?; e=${EPOCHREALTIME/./}; t=$(((e-s)*1000)); [ $t -lt $best ] && best=$t; if [ $rc -ne 0 ]; then exit $rc; fi; done; echo $best > " rtimefile "'"))
           (let rrc (system rcmd))
+          (let mrc (system (text-concat "sh benchmarks/measure.sh " bin " " rssfile " 30")))
           (let ctime (read-int ctimefile))
           (let size (read-int sizefile))
           (let rtime (read-int rtimefile))
+          (let rss (read-int rssfile))
           (if (not (== rrc 0))
               (do (println (text-concat "FAIL run " name)) false)
-              (do
-                (println (format "CRIPS ~a compile_ns=~a run_ns=~a size_bytes=~a" name ctime rtime size))
-                (if blood_available
-                    (measure-blood name ctime rtime size)
-                    true))))))
+              (if (not (== mrc 0))
+                  (do (println (text-concat "FAIL measure " name)) false)
+                  (do
+                    (println (format "CRIPS ~a compile_ns=~a run_ns=~a size_bytes=~a rss_kb=~a stripped_size_bytes=~a"
+                                     name ctime rtime size rss ssize))
+                    (if (and blood_available (== statrc 0) (>= ssize 0))
+                        (measure-blood name ctime rtime size rss ssize)
+                        (if blood_available false true))))))))
 
   (cane main () -> ()
     (let args-list (args))

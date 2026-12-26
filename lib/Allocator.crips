@@ -1,8 +1,8 @@
 (set Allocator
   (export Allocator BumpArena BumpList
-          bump-new bump-capacity
-          arena-get-int arena-set-int!
-          bump-list-new bump-list-push! bump-list-get bump-list-len bump-list-clear!)
+    bump-new bump-capacity
+    arena-get-int arena-set-int!
+    bump-list-new bump-list-push! bump-list-get bump-list-len bump-list-clear!)
   (use SmartPointers
     (ArenaInt arena-new arena-push! arena-get arena-set! arena-len arena-clear!))
 

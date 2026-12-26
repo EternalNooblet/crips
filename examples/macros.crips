@@ -6,13 +6,13 @@
 
   (macro twice (expr)
     `(do
-       (let tmp ,expr)
-       (+ tmp tmp)))
+      (let tmp ,expr)
+      (+ tmp tmp)))
 
   (macro with-temp (body)
     `(do
-       (let temp 999)
-       ,body))
+      (let temp 999)
+      ,body))
 
   (cane main () -> ()
     (let temp 10)

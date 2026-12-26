@@ -1,9 +1,9 @@
 (set CollectionsExtra
   (export MapEntry map-get map-put map-remove
-          dedup-ints dedup-texts sort-ints sort-texts set-ints set-texts
-          deque-new deque-push-front deque-push-back
-          deque-pop-front deque-pop-back deque-peek-front deque-peek-back
-          deque-size deque-empty?)
+    dedup-ints dedup-texts sort-ints sort-texts set-ints set-texts
+    deque-new deque-push-front deque-push-back
+    deque-pop-front deque-pop-back deque-peek-front deque-peek-back
+    deque-size deque-empty?)
 
   (blueprint MapEntry
     (key Text)
@@ -16,10 +16,10 @@
     (while (and (< i (len entries)) (not found))
       (let entry (at entries i))
       (if (== (get entry key) key)
-          (do
-            (put! found true)
-            (put! result (get entry value)))
-          ())
+        (do
+          (put! found true)
+          (put! result (get entry value)))
+        ())
       (put! i (+ i 1)))
     (if found result (text-slice fallback 0 (text-len fallback))))
 
@@ -30,16 +30,16 @@
     (while (< i (len entries))
       (let entry (at entries i))
       (if (== (get entry key) key)
-          (do
-            (put! updated true)
-            (push! out (MapEntry (text-slice key 0 (text-len key))
-                                 (text-slice value 0 (text-len value)))))
-          (push! out entry))
+        (do
+          (put! updated true)
+          (push! out (MapEntry (text-slice key 0 (text-len key))
+              (text-slice value 0 (text-len value)))))
+        (push! out entry))
       (put! i (+ i 1)))
     (if (not updated)
-        (push! out (MapEntry (text-slice key 0 (text-len key))
-                             (text-slice value 0 (text-len value))))
-        ())
+      (push! out (MapEntry (text-slice key 0 (text-len key))
+          (text-slice value 0 (text-len value))))
+      ())
     (put! entries out))
 
   (cane map-remove ((entries (edit (List MapEntry))) (key (view Text))) -> Bool
@@ -49,8 +49,8 @@
     (while (< i (len entries))
       (let entry (at entries i))
       (if (== (get entry key) key)
-          (put! removed true)
-          (push! out entry))
+        (put! removed true)
+        (push! out entry))
       (put! i (+ i 1)))
     (put! entries out)
     removed)
@@ -90,10 +90,10 @@
     (while (< i (len xs))
       (let cur (at xs i))
       (if (and (not inserted) (< v cur))
-          (do
-            (push! out v)
-            (put! inserted true))
-          ())
+        (do
+          (push! out v)
+          (put! inserted true))
+        ())
       (push! out cur)
       (put! i (+ i 1)))
     (if (not inserted) (push! out v) ())
@@ -119,20 +119,20 @@
       (let ca (char-code (at a i)))
       (let cb (char-code (at b i)))
       (if (< ca cb)
+        (do
+          (put! result -1)
+          (put! done true))
+        (if (> ca cb)
           (do
-            (put! result -1)
+            (put! result 1)
             (put! done true))
-          (if (> ca cb)
-              (do
-                (put! result 1)
-                (put! done true))
-              ()))
+          ()))
       (put! i (+ i 1)))
     (if done
-        result
-        (if (< na nb)
-            -1
-            (if (> na nb) 1 0))))
+      result
+      (if (< na nb)
+        -1
+        (if (> na nb) 1 0))))
 
   (cane insert-text ((xs (view (List Text))) (v (view Text))) -> (List Text)
     (var out (list))
@@ -141,10 +141,10 @@
     (while (< i (len xs))
       (let cur (at xs i))
       (if (and (not inserted) (< (text-cmp v cur) 0))
-          (do
-            (push! out (text-slice v 0 (text-len v)))
-            (put! inserted true))
-          ())
+        (do
+          (push! out (text-slice v 0 (text-len v)))
+          (put! inserted true))
+        ())
       (push! out cur)
       (put! i (+ i 1)))
     (if (not inserted) (push! out (text-slice v 0 (text-len v))) ())
@@ -199,41 +199,41 @@
   (cane deque-pop-front ((xs (edit (List Int)))) -> (Maybe Int)
     (let items (copy-int-list xs))
     (if (empty? items)
-        (None)
-        (do
-          (let v (at items 0))
-          (var out (list))
-          (var i 1)
-          (while (< i (len items))
-            (push! out (at items i))
-            (put! i (+ i 1)))
-          (put! xs out)
-          (Some v))))
+      (None)
+      (do
+        (let v (at items 0))
+        (var out (list))
+        (var i 1)
+        (while (< i (len items))
+          (push! out (at items i))
+          (put! i (+ i 1)))
+        (put! xs out)
+        (Some v))))
 
   (cane deque-pop-back ((xs (edit (List Int)))) -> (Maybe Int)
     (let items (copy-int-list xs))
     (if (empty? items)
-        (None)
-        (do
-          (let last (- (len items) 1))
-          (let v (at items last))
-          (var out (list))
-          (var i 0)
-          (while (< i last)
-            (push! out (at items i))
-            (put! i (+ i 1)))
-          (put! xs out)
-          (Some v))))
+      (None)
+      (do
+        (let last (- (len items) 1))
+        (let v (at items last))
+        (var out (list))
+        (var i 0)
+        (while (< i last)
+          (push! out (at items i))
+          (put! i (+ i 1)))
+        (put! xs out)
+        (Some v))))
 
   (cane deque-peek-front ((xs (view (List Int)))) -> (Maybe Int)
     (if (empty? xs)
-        (None)
-        (Some (at xs 0))))
+      (None)
+      (Some (at xs 0))))
 
   (cane deque-peek-back ((xs (view (List Int)))) -> (Maybe Int)
     (if (empty? xs)
-        (None)
-        (Some (at xs (- (len xs) 1)))))
+      (None)
+      (Some (at xs (- (len xs) 1)))))
 
   (cane deque-size ((xs (view (List Int)))) -> Int
     (len xs))

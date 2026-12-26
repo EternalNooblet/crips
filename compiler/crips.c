@@ -24,19 +24,119 @@
 /* Small utilities                                                     */
 /* ------------------------------------------------------------------ */
 
+/* Every compiler allocation goes through this registry so all owned
+ * memory is released deterministically on both success and error exits. */
+typedef struct AllocSlot {
+  void *ptr; /* NULL empty, (void*)1 tombstone, otherwise live allocation */
+} AllocSlot;
+
+static AllocSlot *g_alloc_slots;
+static size_t g_alloc_cap;
+static size_t g_alloc_used; /* live + tombstones */
+static size_t g_alloc_live;
+static int g_alloc_cleanup_registered;
+
+static void alloc_native_free(void *p) { free(p); }
+
+static void alloc_cleanup(void) {
+  if (!g_alloc_slots) return;
+  for (size_t i = 0; i < g_alloc_cap; i++) {
+    void *p = g_alloc_slots[i].ptr;
+    if (p && p != (void *)(uintptr_t)1) alloc_native_free(p);
+  }
+  alloc_native_free(g_alloc_slots);
+  g_alloc_slots = NULL;
+  g_alloc_cap = 0;
+  g_alloc_used = 0;
+  g_alloc_live = 0;
+}
+
+static size_t alloc_hash_ptr(void *p, size_t cap) {
+  uintptr_t x = (uintptr_t)p;
+  x ^= x >> 33;
+  x *= (uintptr_t)0xff51afd7ed558ccdULL;
+  x ^= x >> 33;
+  return (size_t)x & (cap - 1);
+}
+
+static void alloc_track_grow(void) {
+  size_t ncap = g_alloc_cap ? g_alloc_cap * 2 : 256;
+  AllocSlot *ns = calloc(ncap, sizeof(AllocSlot));
+  if (!ns) { fprintf(stderr, "crips: out of memory\n"); exit(2); }
+  for (size_t i = 0; i < g_alloc_cap; i++) {
+    void *p = g_alloc_slots[i].ptr;
+    if (!p || p == (void *)(uintptr_t)1) continue;
+    size_t j = alloc_hash_ptr(p, ncap);
+    while (ns[j].ptr) j = (j + 1) & (ncap - 1);
+    ns[j].ptr = p;
+  }
+  alloc_native_free(g_alloc_slots);
+  g_alloc_slots = ns;
+  g_alloc_cap = ncap;
+  g_alloc_used = g_alloc_live;
+}
+
+static void alloc_track_add(void *p) {
+  if (!g_alloc_cleanup_registered) {
+    g_alloc_cleanup_registered = 1;
+    atexit(alloc_cleanup);
+  }
+  if (!p) return;
+  if (g_alloc_cap == 0 || (g_alloc_used + 1) * 10 >= g_alloc_cap * 7)
+    alloc_track_grow();
+  size_t i = alloc_hash_ptr(p, g_alloc_cap);
+  size_t first_tomb = (size_t)-1;
+  while (g_alloc_slots[i].ptr) {
+    if (g_alloc_slots[i].ptr == p) return; /* already tracked */
+    if (g_alloc_slots[i].ptr == (void *)(uintptr_t)1 && first_tomb == (size_t)-1)
+      first_tomb = i;
+    i = (i + 1) & (g_alloc_cap - 1);
+  }
+  if (first_tomb != (size_t)-1) i = first_tomb;
+  else g_alloc_used++;
+  g_alloc_slots[i].ptr = p;
+  g_alloc_live++;
+}
+
+static int alloc_track_remove(void *p) {
+  if (!p || !g_alloc_cap) return 0;
+  size_t i = alloc_hash_ptr(p, g_alloc_cap);
+  for (;;) {
+    void *cur = g_alloc_slots[i].ptr;
+    if (!cur) return 0;
+    if (cur == p) {
+      g_alloc_slots[i].ptr = (void *)(uintptr_t)1;
+      g_alloc_live--;
+      return 1;
+    }
+    i = (i + 1) & (g_alloc_cap - 1);
+  }
+}
+
+static void xfree(void *p) {
+  if (!p) return;
+  alloc_track_remove(p);
+  alloc_native_free(p);
+}
+#define free(p) xfree(p)
+
 static void *xmalloc(size_t n) {
   void *p = malloc(n ? n : 1);
   if (!p) { fprintf(stderr, "crips: out of memory\n"); exit(2); }
+  alloc_track_add(p);
   return p;
 }
 static void *xcalloc(size_t n, size_t s) {
   void *p = calloc(n ? n : 1, s ? s : 1);
   if (!p) { fprintf(stderr, "crips: out of memory\n"); exit(2); }
+  alloc_track_add(p);
   return p;
 }
 static void *xrealloc(void *p, size_t n) {
+  if (p) alloc_track_remove(p);
   void *q = realloc(p, n ? n : 1);
   if (!q) { fprintf(stderr, "crips: out of memory\n"); exit(2); }
+  alloc_track_add(q);
   return q;
 }
 static char *xstrdup(const char *s) {
@@ -2342,6 +2442,13 @@ static void emit_mov_r_imm32(int dst, uint32_t imm) {
   e8((uint8_t)(0xB8 + (dst & 7)));
   e32(imm);
 }
+static void emit_mov_r_imm_sext32(int dst, int32_t imm) {
+  /* mov r64, imm32 sign-extended (7 bytes vs 10-byte movabs) */
+  e_rex(1, 0, 0, dst >= 8);
+  e8(0xC7);
+  e8((uint8_t)(0xC0 | (dst & 7)));
+  e32((uint32_t)imm);
+}
 static void emit_mov_r_label(int dst, int label, int addend) {
   if (g_pic_mode) {
     /* lea dst, [rip + disp32] -- position-independent label address */
@@ -2655,7 +2762,7 @@ typedef struct Runtime {
   int heap_cur, heap_end, small_cur, small_arena, task_count, task_array, argv_ptr, envp_ptr;
   int lbl_true, lbl_false, lbl_unit, lbl_problem_code, lbl_error_code;
   int lbl_invalid_int, lbl_panic_prefix, lbl_assert_msg, lbl_newline, lbl_empty;
-  int lbl_bin_sh, lbl_dash_c, lbl_path, lbl_read_err, lbl_write_err;
+  int lbl_bin_sh, lbl_dash_c, lbl_path, lbl_read_err, lbl_write_err, lbl_bounds_err;
   int alloc, int_to_text, float_to_text, text_concat_n, text_from_char, text_slice,
       text_eq, text_starts, text_ends, text_contains, text_split, text_trim, parse_float,
       win_thread_start, win_written, win_size,
@@ -2670,6 +2777,12 @@ typedef struct Runtime {
 static Runtime RT;
 
 static int g_debug_symbols;
+/* Build mode tuning. Defaults preserve the standard optimized output. */
+static int g_opt_level = 1;
+static int g_frameless_enabled = 1;
+static int g_fast_entry_enabled = 1;
+static int g_compact_imm = 0;
+static int g_hardened = 0;
 typedef struct DebugFuncRec {
   int label;
   FuncInst *fn;
@@ -2753,6 +2866,7 @@ static void emit_runtime(void) {
   RT.lbl_path = intern_text_label("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 65);
   RT.lbl_read_err = intern_text_label("read failed", 11);
   RT.lbl_write_err = intern_text_label("write failed", 12);
+  RT.lbl_bounds_err = intern_text_label("bounds check failed", 19);
 
   RT.alloc = asm_new_label();
   RT.int_to_text = asm_new_label();
@@ -3180,6 +3294,21 @@ static void emit_runtime(void) {
 
   /* rt_text_slice(rdi=text, rsi=start, rdx=end) -> Text */
   asm_bind_code(RT.text_slice);
+  if (g_hardened) {
+    int ts_bad = asm_new_label(), ts_endok = asm_new_label();
+    emit_test_rr(R_SI, R_SI);
+    emit_jcc_label(CC_L, ts_bad);
+    emit_cmp_rr(R_SI, R_DX);
+    emit_jcc_label(CC_G, ts_bad);
+    emit_mov_r_mem(R_AX, R_DI, 0);
+    emit_cmp_rr(R_DX, R_AX);
+    emit_jcc_label(CC_LE, ts_endok);
+    asm_bind_code(ts_bad);
+    emit_mov_r_label(R_DI, RT.lbl_bounds_err, 0);
+    emit_call_label(RT.panic);
+    emit_hlt();
+    asm_bind_code(ts_endok);
+  }
   emit_push(R_BX); emit_push(R_12); emit_push(R_13);
   emit_mov_rr(R_12, R_DI);
   emit_mov_rr(R_13, R_SI); /* start */
@@ -3206,6 +3335,19 @@ static void emit_runtime(void) {
 
   /* rt_text_at(rdi=text, rsi=index) -> Char */
   asm_bind_code(RT.text_at);
+  if (g_hardened) {
+    int ta_ok = asm_new_label(), ta_bad = asm_new_label();
+    emit_test_rr(R_SI, R_SI);
+    emit_jcc_label(CC_L, ta_bad);
+    emit_mov_r_mem(R_AX, R_DI, 0);
+    emit_cmp_rr(R_SI, R_AX);
+    emit_jcc_label(CC_L, ta_ok);
+    asm_bind_code(ta_bad);
+    emit_mov_r_label(R_DI, RT.lbl_bounds_err, 0);
+    emit_call_label(RT.panic);
+    emit_hlt();
+    asm_bind_code(ta_ok);
+  }
   emit_lea(R_AX, R_DI, 8);
   emit_add_rr(R_AX, R_SI);
   emit_movzx_r8(R_AX, R_AX, 0);
@@ -3307,6 +3449,19 @@ static void emit_runtime(void) {
 
   /* rt_list_at(rdi=list, rsi=idx) -> val */
   asm_bind_code(RT.list_at);
+  if (g_hardened) {
+    int la_ok = asm_new_label(), la_bad = asm_new_label();
+    emit_test_rr(R_SI, R_SI);
+    emit_jcc_label(CC_L, la_bad);
+    emit_mov_r_mem(R_AX, R_DI, 0);
+    emit_cmp_rr(R_SI, R_AX);
+    emit_jcc_label(CC_L, la_ok);
+    asm_bind_code(la_bad);
+    emit_mov_r_label(R_DI, RT.lbl_bounds_err, 0);
+    emit_call_label(RT.panic);
+    emit_hlt();
+    asm_bind_code(la_ok);
+  }
   emit_mov_r_mem(R_AX, R_DI, 16);
   emit_mov_r_mem_index(R_AX, R_AX, R_SI, 3, 0);
   emit_ret();
@@ -3335,6 +3490,19 @@ static void emit_runtime(void) {
 
   /* rt_list_set(rdi=list, rsi=idx, rdx=val) */
   asm_bind_code(RT.list_set);
+  if (g_hardened) {
+    int ls_ok = asm_new_label(), ls_bad = asm_new_label();
+    emit_test_rr(R_SI, R_SI);
+    emit_jcc_label(CC_L, ls_bad);
+    emit_mov_r_mem(R_AX, R_DI, 0);
+    emit_cmp_rr(R_SI, R_AX);
+    emit_jcc_label(CC_L, ls_ok);
+    asm_bind_code(ls_bad);
+    emit_mov_r_label(R_DI, RT.lbl_bounds_err, 0);
+    emit_call_label(RT.panic);
+    emit_hlt();
+    asm_bind_code(ls_ok);
+  }
   emit_mov_r_mem(R_AX, R_DI, 16);
   emit_mov_mem_index_r(R_AX, R_SI, 3, 0, R_DX);
   emit_ret();
@@ -3703,16 +3871,16 @@ static void emit_runtime(void) {
   emit_mov_mem_imm32(R_BX, 16, 0);
   emit_mov_mem_r(R_BX, 24, R_12);
   if (!g_windows_target) {
-    /* mmap stack 65536 */
+    /* mmap 1 MiB task stack (recursive DNS resolution needs >64 KiB) */
     emit_mov_r_imm32(R_AX, 9);
     emit_mov_r_imm32(R_DI, 0);
-    emit_mov_r_imm32(R_SI, 65536);
+    emit_mov_r_imm32(R_SI, 1048576);
     emit_mov_r_imm32(R_DX, 3);
     emit_mov_r_imm32(R_10, 0x22);
     emit_mov_r_imm64(R_8, (uint64_t)-1);
     emit_mov_r_imm32(R_9, 0);
     emit_syscall();
-    emit_add_imm(R_AX, 65536);
+    emit_add_imm(R_AX, 1048576);
     emit_sub_imm(R_AX, 8);
     emit_mov_rr(R_SI, R_AX);
     emit_mov_r_imm32(R_AX, 56);
@@ -5315,79 +5483,340 @@ static void emit_prim_sync(void) {
   emit_pop(R_13); emit_pop(R_12); emit_ret();
 }
 
-/* parse_host(rdi=Text, rsi=4-byte output) -> rax 1/0 */
+/* net_parse_ipv4(rdi=bytes, rsi=len, rdx=dest 4 bytes) -> rax 1/0 */
+static int emit_ipv4_parser_helper(void) {
+  int p4 = asm_new_label();
+  int p4_oct = asm_new_label(), p4_digits = asm_new_label(), p4_digits_done = asm_new_label();
+  int p4_dot = asm_new_label(), p4_ok = asm_new_label(), p4_fail = asm_new_label();
+  int p4_done = asm_new_label();
+  asm_bind_code(p4);
+  emit_xor_rr(R_8, R_8);   /* index */
+  emit_xor_rr(R_9, R_9);   /* octet */
+  asm_bind_code(p4_oct);
+  emit_xor_rr(R_10, R_10); /* value */
+  emit_xor_rr(R_11, R_11); /* digit count */
+  asm_bind_code(p4_digits);
+  emit_cmp_rr(R_8, R_SI);
+  emit_jcc_label(CC_GE, p4_digits_done);
+  emit_mov_rr(R_AX, R_DI);
+  emit_add_rr(R_AX, R_8);
+  emit_movzx_r8(R_CX, R_AX, 0);
+  emit_cmp_imm(R_CX, '0');
+  emit_jcc_label(CC_L, p4_digits_done);
+  emit_cmp_imm(R_CX, '9');
+  emit_jcc_label(CC_G, p4_digits_done);
+  emit_sub_imm(R_CX, '0');
+  emit_mov_r_imm32(R_AX, 10);
+  emit_imul_rr(R_10, R_AX);
+  emit_add_rr(R_10, R_CX);
+  emit_add_imm(R_11, 1);
+  emit_cmp_imm(R_11, 3);
+  emit_jcc_label(CC_G, p4_fail);
+  emit_add_imm(R_8, 1);
+  emit_jmp_label(p4_digits);
+  asm_bind_code(p4_digits_done);
+  emit_test_rr(R_11, R_11);
+  emit_jcc_label(CC_E, p4_fail);
+  emit_cmp_imm(R_10, 255);
+  emit_jcc_label(CC_G, p4_fail);
+  emit_mov_rr(R_AX, R_DX);
+  emit_add_rr(R_AX, R_9);
+  emit_mov_mem8_r(R_AX, 0, R_10);
+  emit_cmp_imm(R_9, 3);
+  emit_jcc_label(CC_NE, p4_dot);
+  emit_cmp_rr(R_8, R_SI);
+  emit_jcc_label(CC_NE, p4_fail);
+  emit_jmp_label(p4_ok);
+  asm_bind_code(p4_dot);
+  emit_cmp_rr(R_8, R_SI);
+  emit_jcc_label(CC_GE, p4_fail);
+  emit_mov_rr(R_AX, R_DI);
+  emit_add_rr(R_AX, R_8);
+  emit_movzx_r8(R_CX, R_AX, 0);
+  emit_cmp_imm(R_CX, '.');
+  emit_jcc_label(CC_NE, p4_fail);
+  emit_add_imm(R_8, 1);
+  emit_add_imm(R_9, 1);
+  emit_jmp_label(p4_oct);
+  asm_bind_code(p4_ok);
+  emit_mov_r_imm32(R_AX, 1);
+  emit_jmp_label(p4_done);
+  asm_bind_code(p4_fail);
+  emit_xor_rr(R_AX, R_AX);
+  asm_bind_code(p4_done);
+  emit_ret();
+  return p4;
+}
+
+/* parse_host(rdi=Text host, rsi=24-byte hostinfo) -> rax 1/0
+ * hostinfo layout: +0 family (AF_INET=2/AF_INET6=10 as dword),
+ * +4 16-byte network-order address (IPv4 occupies bytes +16..+19).
+ * Accepts localhost, dotted IPv4, IPv6 literals, and bracketed IPv6/IPv4. */
 static int emit_host_parser_helper(void) {
+  int ipv4 = emit_ipv4_parser_helper();
   int h = asm_new_label();
   int lbl_localhost = intern_text_label("localhost", 9);
   asm_bind_code(h);
   emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
+  emit_sub_rsp(64);
   emit_mov_rr(R_12, R_DI);
   emit_mov_r_mem(R_13, R_12, 0);
-  emit_mov_rr(R_BX, R_SI);
-  /* localhost check */
-  int hp_dotted = asm_new_label();
-  emit_cmp_imm(R_13, 9);
-  emit_jcc_label(CC_NE, hp_dotted);
-  emit_mov_rr(R_DI, R_12);
-  emit_mov_r_label(R_SI, lbl_localhost, 0);
-  emit_call_label(RT.text_eq);
-  emit_test_rr(R_AX, R_AX);
-  emit_jcc_label(CC_E, hp_dotted);
-  emit_mov_r_imm32(R_AX, 127); emit_mov_mem8_r(R_BX, 0, R_AX);
-  emit_xor_rr(R_AX, R_AX); emit_mov_mem8_r(R_BX, 1, R_AX);
-  emit_mov_mem8_r(R_BX, 2, R_AX);
-  emit_mov_r_imm32(R_AX, 1); emit_mov_mem8_r(R_BX, 3, R_AX);
-  int hp_local_ok = asm_new_label();
-  emit_mov_r_imm32(R_AX, 1); emit_jmp_label(hp_local_ok);
-  asm_bind_code(hp_dotted);
-  int hp_fail = asm_new_label(), hp_loop = asm_new_label(), hp_dot = asm_new_label();
-  int hp_end = asm_new_label(), hp_ok = asm_new_label(), hp_done = asm_new_label();
+  emit_lea(R_14, R_12, 8);
+  emit_mov_rr(R_15, R_SI);
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_15, 0, R_AX);
+  emit_mov_mem_r(R_15, 8, R_AX);
+  emit_mov_mem_r(R_15, 16, R_AX);
+  int hp_fail = asm_new_label(), hp_done = asm_new_label();
+  int hp_no_bracket = asm_new_label();
   emit_test_rr(R_13, R_13);
   emit_jcc_label(CC_LE, hp_fail);
-  emit_xor_rr(R_14, R_14); /* i */
-  emit_xor_rr(R_15, R_15); /* octet count */
-  emit_xor_rr(R_8, R_8);   /* value */
-  asm_bind_code(hp_loop);
-  emit_cmp_rr(R_14, R_13);
-  emit_jcc_label(CC_GE, hp_end);
-  emit_mov_rr(R_AX, R_12);
-  emit_add_imm(R_AX, 8);
-  emit_add_rr(R_AX, R_14);
-  emit_movzx_r8(R_9, R_AX, 0);
-  emit_cmp_imm(R_9, '.');
-  emit_jcc_label(CC_E, hp_dot);
-  emit_cmp_imm(R_9, '0');
-  emit_jcc_label(CC_L, hp_fail);
-  emit_cmp_imm(R_9, '9');
-  emit_jcc_label(CC_G, hp_fail);
-  emit_sub_imm(R_9, '0');
-  emit_mov_r_imm32(R_AX, 10);
-  emit_imul_rr(R_8, R_AX);
-  emit_add_rr(R_8, R_9);
-  emit_add_imm(R_14, 1);
-  emit_jmp_label(hp_loop);
-  asm_bind_code(hp_dot);
-  emit_cmp_imm(R_15, 3);
-  emit_jcc_label(CC_GE, hp_fail);
-  emit_mov_rr(R_AX, R_BX);
-  emit_add_rr(R_AX, R_15);
-  emit_mov_mem8_r(R_AX, 0, R_8);
-  emit_add_imm(R_15, 1);
-  emit_xor_rr(R_8, R_8);
-  emit_add_imm(R_14, 1);
-  emit_jmp_label(hp_loop);
-  asm_bind_code(hp_end);
-  emit_cmp_imm(R_15, 3);
+  emit_movzx_r8(R_AX, R_14, 0);
+  emit_cmp_imm(R_AX, '[');
+  emit_jcc_label(CC_NE, hp_no_bracket);
+  emit_mov_rr(R_AX, R_14);
+  emit_add_rr(R_AX, R_13);
+  emit_sub_imm(R_AX, 1);
+  emit_movzx_r8(R_CX, R_AX, 0);
+  emit_cmp_imm(R_CX, ']');
   emit_jcc_label(CC_NE, hp_fail);
-  emit_mov_rr(R_AX, R_BX);
-  emit_add_rr(R_AX, R_15);
-  emit_mov_mem8_r(R_AX, 0, R_8);
-  asm_bind_code(hp_ok);
-  emit_mov_r_imm32(R_AX, 1); emit_jmp_label(hp_done);
+  emit_add_imm(R_14, 1);
+  emit_sub_imm(R_13, 2);
+  emit_cmp_imm(R_13, 0);
+  emit_jcc_label(CC_LE, hp_fail);
+  asm_bind_code(hp_no_bracket);
+  /* localhost fast path */
+  int hp_not_local = asm_new_label(), hp_lh_loop = asm_new_label(), hp_lh_done = asm_new_label();
+  emit_cmp_imm(R_13, 9);
+  emit_jcc_label(CC_NE, hp_not_local);
+  emit_mov_r_label(R_8, lbl_localhost, 0);
+  emit_add_imm(R_8, 8);
+  emit_xor_rr(R_9, R_9);
+  asm_bind_code(hp_lh_loop);
+  emit_cmp_imm(R_9, 9);
+  emit_jcc_label(CC_GE, hp_lh_done);
+  emit_mov_rr(R_AX, R_14); emit_add_rr(R_AX, R_9); emit_movzx_r8(R_CX, R_AX, 0);
+  emit_mov_rr(R_AX, R_8); emit_add_rr(R_AX, R_9); emit_movzx_r8(R_DX, R_AX, 0);
+  emit_cmp_rr(R_CX, R_DX);
+  emit_jcc_label(CC_NE, hp_not_local);
+  emit_add_imm(R_9, 1);
+  emit_jmp_label(hp_lh_loop);
+  asm_bind_code(hp_lh_done);
+  emit_mov_mem_imm32(R_15, 0, 2);
+  emit_mov_mem_imm8(R_15, 16, 127);
+  emit_mov_mem_imm8(R_15, 17, 0);
+  emit_mov_mem_imm8(R_15, 18, 0);
+  emit_mov_mem_imm8(R_15, 19, 1);
+  emit_mov_r_imm32(R_AX, 1);
+  emit_jmp_label(hp_done);
+  asm_bind_code(hp_not_local);
+  /* colon present selects IPv6 parser */
+  emit_xor_rr(R_9, R_9);
+  int hp_scan = asm_new_label(), hp_ipv4 = asm_new_label(), hp_ipv6 = asm_new_label();
+  asm_bind_code(hp_scan);
+  emit_cmp_rr(R_9, R_13);
+  emit_jcc_label(CC_GE, hp_ipv4);
+  emit_mov_rr(R_AX, R_14); emit_add_rr(R_AX, R_9); emit_movzx_r8(R_CX, R_AX, 0);
+  emit_cmp_imm(R_CX, ':');
+  emit_jcc_label(CC_E, hp_ipv6);
+  emit_add_imm(R_9, 1);
+  emit_jmp_label(hp_scan);
+  asm_bind_code(hp_ipv4);
+  emit_mov_rr(R_DI, R_14);
+  emit_mov_rr(R_SI, R_13);
+  emit_lea(R_DX, R_15, 16);
+  emit_call_label(ipv4);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, hp_fail);
+  emit_mov_mem_imm32(R_15, 0, 2);
+  emit_mov_r_imm32(R_AX, 1);
+  emit_jmp_label(hp_done);
+  /* IPv6 parser */
+  asm_bind_code(hp_ipv6);
+  emit_xor_rr(R_12, R_12); /* index */
+  emit_xor_rr(R_BX, R_BX); /* address byte position */
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_SP, 0, R_AX); /* seen :: */
+  emit_mov_mem_r(R_SP, 8, R_AX); /* compress position */
+  int ipv6_loop = asm_new_label(), ipv6_finish = asm_new_label();
+  emit_cmp_rr(R_12, R_13);
+  emit_jcc_label(CC_GE, hp_fail);
+  emit_movzx_r8(R_AX, R_14, 0);
+  emit_cmp_imm(R_AX, ':');
+  int ipv6_init_done = asm_new_label();
+  emit_jcc_label(CC_NE, ipv6_init_done);
+  emit_mov_rr(R_AX, R_12); emit_add_imm(R_AX, 1);
+  emit_cmp_rr(R_AX, R_13);
+  emit_jcc_label(CC_GE, hp_fail);
+  emit_mov_rr(R_CX, R_14); emit_add_rr(R_CX, R_AX); emit_movzx_r8(R_CX, R_CX, 0);
+  emit_cmp_imm(R_CX, ':');
+  emit_jcc_label(CC_NE, hp_fail);
+  emit_mov_r_imm32(R_AX, 1);
+  emit_mov_mem_r(R_SP, 0, R_AX);
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_SP, 8, R_AX);
+  emit_add_imm(R_12, 2);
+  emit_cmp_rr(R_12, R_13);
+  emit_jcc_label(CC_GE, ipv6_finish);
+  asm_bind_code(ipv6_init_done);
+  asm_bind_code(ipv6_loop);
+  emit_cmp_rr(R_12, R_13);
+  emit_jcc_label(CC_GE, ipv6_finish);
+  emit_mov_mem_r(R_SP, 24, R_12); /* scan cursor / token end */
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_SP, 32, R_AX); /* has dot */
+  int ipv6_scan = asm_new_label(), ipv6_scan_done = asm_new_label(), ipv6_scan_nodot = asm_new_label();
+  asm_bind_code(ipv6_scan);
+  emit_mov_r_mem(R_AX, R_SP, 24);
+  emit_cmp_rr(R_AX, R_13);
+  emit_jcc_label(CC_GE, ipv6_scan_done);
+  emit_mov_rr(R_CX, R_14); emit_add_rr(R_CX, R_AX);
+  emit_movzx_r8(R_DX, R_CX, 0);
+  emit_cmp_imm(R_DX, ':');
+  emit_jcc_label(CC_E, ipv6_scan_done);
+  emit_cmp_imm(R_DX, '.');
+  emit_jcc_label(CC_NE, ipv6_scan_nodot);
+  emit_mov_r_imm32(R_CX, 1);
+  emit_mov_mem_r(R_SP, 32, R_CX);
+  asm_bind_code(ipv6_scan_nodot);
+  emit_add_imm(R_AX, 1);
+  emit_mov_mem_r(R_SP, 24, R_AX);
+  emit_jmp_label(ipv6_scan);
+  asm_bind_code(ipv6_scan_done);
+  emit_mov_r_mem(R_AX, R_SP, 24);
+  emit_cmp_rr(R_AX, R_12);
+  emit_jcc_label(CC_E, hp_fail);
+  emit_mov_r_mem(R_AX, R_SP, 32);
+  emit_test_rr(R_AX, R_AX);
+  int ipv6_ipv4_tail = asm_new_label();
+  emit_jcc_label(CC_NE, ipv6_ipv4_tail);
+  /* hex group: r9=value r10=digits r8=j */
+  emit_xor_rr(R_9, R_9);
+  emit_xor_rr(R_10, R_10);
+  emit_mov_rr(R_8, R_12);
+  int hex_loop = asm_new_label(), hex_done = asm_new_label(), hex_ok = asm_new_label();
+  int hex_upper = asm_new_label(), hex_lower = asm_new_label();
+  asm_bind_code(hex_loop);
+  emit_mov_r_mem(R_AX, R_SP, 24);
+  emit_cmp_rr(R_8, R_AX);
+  emit_jcc_label(CC_GE, hex_done);
+  emit_mov_rr(R_CX, R_14); emit_add_rr(R_CX, R_8);
+  emit_movzx_r8(R_CX, R_CX, 0);
+  emit_cmp_imm(R_CX, '0'); emit_jcc_label(CC_L, hex_upper);
+  emit_cmp_imm(R_CX, '9'); emit_jcc_label(CC_G, hex_upper);
+  emit_sub_imm(R_CX, '0');
+  emit_jmp_label(hex_ok);
+  asm_bind_code(hex_upper);
+  emit_cmp_imm(R_CX, 'A'); emit_jcc_label(CC_L, hex_lower);
+  emit_cmp_imm(R_CX, 'F'); emit_jcc_label(CC_G, hex_lower);
+  emit_sub_imm(R_CX, 'A' - 10);
+  emit_jmp_label(hex_ok);
+  asm_bind_code(hex_lower);
+  emit_cmp_imm(R_CX, 'a'); emit_jcc_label(CC_L, hp_fail);
+  emit_cmp_imm(R_CX, 'f'); emit_jcc_label(CC_G, hp_fail);
+  emit_sub_imm(R_CX, 'a' - 10);
+  asm_bind_code(hex_ok);
+  emit_shl_imm(R_9, 4);
+  emit_or_rr(R_9, R_CX);
+  emit_add_imm(R_10, 1);
+  emit_cmp_imm(R_10, 4);
+  emit_jcc_label(CC_G, hp_fail);
+  emit_add_imm(R_8, 1);
+  emit_jmp_label(hex_loop);
+  asm_bind_code(hex_done);
+  emit_mov_rr(R_AX, R_BX); emit_add_imm(R_AX, 2);
+  emit_cmp_imm(R_AX, 16);
+  emit_jcc_label(CC_G, hp_fail);
+  emit_lea(R_CX, R_15, 4); emit_add_rr(R_CX, R_BX);
+  emit_mov_rr(R_AX, R_9); emit_shr_imm(R_AX, 8);
+  emit_mov_mem8_r(R_CX, 0, R_AX);
+  emit_mov_mem8_r(R_CX, 1, R_9);
+  emit_add_imm(R_BX, 2);
+  emit_mov_r_mem(R_12, R_SP, 24);
+  emit_cmp_rr(R_12, R_13);
+  emit_jcc_label(CC_GE, ipv6_finish);
+  emit_add_imm(R_12, 1);
+  emit_cmp_rr(R_12, R_13);
+  emit_jcc_label(CC_GE, hp_fail);
+  emit_mov_rr(R_CX, R_14); emit_add_rr(R_CX, R_12);
+  emit_movzx_r8(R_AX, R_CX, 0);
+  emit_cmp_imm(R_AX, ':');
+  int ipv6_marker = asm_new_label();
+  emit_jcc_label(CC_E, ipv6_marker);
+  emit_jmp_label(ipv6_loop);
+  asm_bind_code(ipv6_marker);
+  emit_mov_r_mem(R_AX, R_SP, 0);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_NE, hp_fail);
+  emit_mov_r_imm32(R_AX, 1);
+  emit_mov_mem_r(R_SP, 0, R_AX);
+  emit_mov_mem_r(R_SP, 8, R_BX);
+  emit_add_imm(R_12, 1);
+  emit_cmp_rr(R_12, R_13);
+  emit_jcc_label(CC_GE, ipv6_finish);
+  emit_jmp_label(ipv6_loop);
+  /* embedded IPv4 tail must consume the rest of the literal */
+  asm_bind_code(ipv6_ipv4_tail);
+  emit_mov_r_mem(R_AX, R_SP, 24);
+  emit_cmp_rr(R_AX, R_13);
+  emit_jcc_label(CC_NE, hp_fail);
+  emit_mov_rr(R_AX, R_BX); emit_add_imm(R_AX, 4);
+  emit_cmp_imm(R_AX, 16);
+  emit_jcc_label(CC_G, hp_fail);
+  emit_mov_rr(R_DI, R_14); emit_add_rr(R_DI, R_12);
+  emit_mov_rr(R_SI, R_13); emit_sub_rr(R_SI, R_12);
+  emit_lea(R_DX, R_15, 4); emit_add_rr(R_DX, R_BX);
+  emit_call_label(ipv4);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, hp_fail);
+  emit_add_imm(R_BX, 4);
+  emit_mov_rr(R_12, R_13);
+  emit_jmp_label(ipv6_finish);
+  asm_bind_code(ipv6_finish);
+  emit_mov_r_mem(R_AX, R_SP, 0);
+  emit_test_rr(R_AX, R_AX);
+  int ipv6_compress = asm_new_label(), ipv6_ok = asm_new_label();
+  emit_jcc_label(CC_NE, ipv6_compress);
+  emit_cmp_imm(R_BX, 16);
+  emit_jcc_label(CC_NE, hp_fail);
+  emit_jmp_label(ipv6_ok);
+  asm_bind_code(ipv6_compress);
+  emit_cmp_imm(R_BX, 16);
+  emit_jcc_label(CC_GE, hp_fail);
+  emit_mov_r_mem(R_9, R_SP, 8); /* compress_pos */
+  emit_mov_rr(R_10, R_BX); emit_sub_rr(R_10, R_9); /* suffix_len */
+  emit_mov_r_imm32(R_11, 16); emit_sub_rr(R_11, R_10); /* dest */
+  emit_mov_rr(R_CX, R_BX);
+  emit_mov_r_imm32(R_8, 16); emit_sub_rr(R_8, R_BX);
+  int ipv6_move_loop = asm_new_label(), ipv6_move_done = asm_new_label();
+  asm_bind_code(ipv6_move_loop);
+  emit_cmp_rr(R_CX, R_9);
+  emit_jcc_label(CC_LE, ipv6_move_done);
+  emit_sub_imm(R_CX, 1);
+  emit_lea(R_AX, R_15, 4); emit_add_rr(R_AX, R_CX);
+  emit_movzx_r8(R_DX, R_AX, 0);
+  emit_lea(R_AX, R_15, 4); emit_add_rr(R_AX, R_CX); emit_add_rr(R_AX, R_8);
+  emit_mov_mem8_r(R_AX, 0, R_DX);
+  emit_jmp_label(ipv6_move_loop);
+  asm_bind_code(ipv6_move_done);
+  emit_mov_rr(R_CX, R_9);
+  int ipv6_zero_loop = asm_new_label(), ipv6_zero_done = asm_new_label();
+  asm_bind_code(ipv6_zero_loop);
+  emit_cmp_rr(R_CX, R_11);
+  emit_jcc_label(CC_GE, ipv6_zero_done);
+  emit_lea(R_AX, R_15, 4); emit_add_rr(R_AX, R_CX);
+  emit_mov_mem_imm8(R_AX, 0, 0);
+  emit_add_imm(R_CX, 1);
+  emit_jmp_label(ipv6_zero_loop);
+  asm_bind_code(ipv6_zero_done);
+  asm_bind_code(ipv6_ok);
+  emit_mov_mem_imm32(R_15, 0, 10);
+  emit_mov_r_imm32(R_AX, 1);
+  emit_jmp_label(hp_done);
   asm_bind_code(hp_fail);
   emit_xor_rr(R_AX, R_AX);
-  asm_bind_code(hp_local_ok);
   asm_bind_code(hp_done);
+  emit_add_rsp(64);
   emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
   emit_ret();
   return h;
@@ -5395,7 +5824,7 @@ static int emit_host_parser_helper(void) {
 
 static int g_prim_tcp_connect, g_prim_tcp_listen, g_prim_tcp_accept, g_prim_tcp_send,
            g_prim_tcp_recv, g_prim_tcp_close, g_prim_udp_bind, g_prim_udp_sendto,
-           g_prim_udp_recvfrom, g_prim_parse_host;
+           g_prim_udp_recvfrom, g_prim_parse_host, g_prim_fill_sockaddr, g_prim_fd_family;
 
 static void emit_prim_net(int parse_host) {
   int tcp_connect = asm_new_label();
@@ -5419,33 +5848,230 @@ static void emit_prim_net(int parse_host) {
   g_prim_udp_recvfrom = udp_recvfrom;
   g_prim_parse_host = parse_host;
 
+  /* net_fill_sockaddr(rdi=hostinfo, rsi=port, rdx=out32, rcx=socket family)
+   * -> addrlen (16 or 28) or 0 on family mismatch. IPv4 on a dual-stack
+   * IPv6 socket is encoded as an IPv4-mapped sockaddr_in6. */
+  int fill_sockaddr = asm_new_label();
+  g_prim_fill_sockaddr = fill_sockaddr;
+  asm_bind_code(fill_sockaddr);
+  int fs_in6 = asm_new_label(), fs_in6_mapped = asm_new_label(), fs_in6_v6 = asm_new_label();
+  int fs_in4 = asm_new_label(), fs_fail = asm_new_label(), fs_done = asm_new_label();
+  emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
+  emit_mov_rr(R_12, R_DI);
+  emit_mov_rr(R_13, R_SI);
+  emit_mov_rr(R_14, R_DX);
+  emit_mov_rr(R_15, R_CX);
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_14, 0, R_AX);
+  emit_mov_mem_r(R_14, 8, R_AX);
+  emit_mov_mem_r(R_14, 16, R_AX);
+  emit_mov_mem_r(R_14, 24, R_AX);
+  emit_mov_rr(R_AX, R_13); emit_shr_imm(R_AX, 8); emit_and_imm(R_AX, 0xff);
+  emit_mov_mem8_r(R_14, 2, R_AX);
+  emit_mov_rr(R_AX, R_13); emit_and_imm(R_AX, 0xff);
+  emit_mov_mem8_r(R_14, 3, R_AX);
+  emit_cmp_imm(R_15, 10);
+  emit_jcc_label(CC_E, fs_in6);
+  emit_cmp_imm(R_15, 2);
+  emit_jcc_label(CC_E, fs_in4);
+  emit_jmp_label(fs_fail);
+  asm_bind_code(fs_in6);
+  emit_mov_r_imm32(R_AX, 10);
+  emit_mov_mem16_r(R_14, 0, R_AX);
+  emit_mov_r_mem(R_AX, R_12, 0);
+  emit_cmp_imm(R_AX, 2);
+  emit_jcc_label(CC_E, fs_in6_mapped);
+  emit_cmp_imm(R_AX, 10);
+  emit_jcc_label(CC_E, fs_in6_v6);
+  emit_jmp_label(fs_fail);
+  asm_bind_code(fs_in6_mapped);
+  emit_mov_r_imm32(R_AX, 0xff);
+  emit_mov_mem8_r(R_14, 18, R_AX);
+  emit_mov_mem8_r(R_14, 19, R_AX);
+  emit_movzx_r8(R_AX, R_12, 16); emit_mov_mem8_r(R_14, 20, R_AX);
+  emit_movzx_r8(R_AX, R_12, 17); emit_mov_mem8_r(R_14, 21, R_AX);
+  emit_movzx_r8(R_AX, R_12, 18); emit_mov_mem8_r(R_14, 22, R_AX);
+  emit_movzx_r8(R_AX, R_12, 19); emit_mov_mem8_r(R_14, 23, R_AX);
+  emit_mov_r_imm32(R_AX, 28);
+  emit_jmp_label(fs_done);
+  asm_bind_code(fs_in6_v6);
+  emit_mov_r_mem(R_AX, R_12, 4); emit_mov_mem_r(R_14, 8, R_AX);
+  emit_mov_r_mem(R_AX, R_12, 12); emit_mov_mem_r(R_14, 16, R_AX);
+  emit_mov_r_imm32(R_AX, 28);
+  emit_jmp_label(fs_done);
+  asm_bind_code(fs_in4);
+  emit_mov_r_imm32(R_AX, 2);
+  emit_mov_mem16_r(R_14, 0, R_AX);
+  emit_mov_r_mem(R_AX, R_12, 0);
+  emit_cmp_imm(R_AX, 2);
+  emit_jcc_label(CC_NE, fs_fail);
+  emit_movzx_r8(R_AX, R_12, 16); emit_mov_mem8_r(R_14, 4, R_AX);
+  emit_movzx_r8(R_AX, R_12, 17); emit_mov_mem8_r(R_14, 5, R_AX);
+  emit_movzx_r8(R_AX, R_12, 18); emit_mov_mem8_r(R_14, 6, R_AX);
+  emit_movzx_r8(R_AX, R_12, 19); emit_mov_mem8_r(R_14, 7, R_AX);
+  emit_mov_r_imm32(R_AX, 16);
+  emit_jmp_label(fs_done);
+  asm_bind_code(fs_fail);
+  emit_xor_rr(R_AX, R_AX);
+  asm_bind_code(fs_done);
+  emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
+  emit_ret();
+
+  /* net_fd_family(rdi=fd) -> AF_INET/AF_INET6 or 0 */
+  int fd_family = asm_new_label();
+  g_prim_fd_family = fd_family;
+  asm_bind_code(fd_family);
+  int ff_fail = asm_new_label(), ff_done = asm_new_label();
+  emit_push(R_BX); emit_sub_rsp(48);
+  emit_mov_rr(R_BX, R_DI);
+  emit_mov_mem_imm32(R_SP, 32, 28);
+  emit_mov_r_imm32(R_AX, 51);
+  emit_mov_rr(R_DI, R_BX);
+  emit_mov_rr(R_SI, R_SP);
+  emit_lea(R_DX, R_SP, 32);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ff_fail);
+  emit_movzx_r16(R_AX, R_SP, 0);
+  emit_jmp_label(ff_done);
+  asm_bind_code(ff_fail);
+  emit_xor_rr(R_AX, R_AX);
+  asm_bind_code(ff_done);
+  emit_add_rsp(48); emit_pop(R_BX); emit_ret();
+
+  /* net_bind_any(rdi=port, rsi=socktype, rdx=listen flag) -> fd/-1
+   * Prefer an IPv6 dual-stack wildcard socket, falling back to IPv4 when
+   * IPv6 is unavailable. */
+  int bind_any = asm_new_label();
+  asm_bind_code(bind_any);
+  int ba_try4 = asm_new_label(), ba_abort6 = asm_new_label(), ba_abort4 = asm_new_label();
+  int ba_ok = asm_new_label(), ba_fail = asm_new_label(), ba_done = asm_new_label();
+  emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14);
+  emit_sub_rsp(64);
+  emit_mov_rr(R_12, R_DI);
+  emit_mov_rr(R_13, R_SI);
+  emit_mov_rr(R_14, R_DX);
+  emit_mov_r_imm32(R_AX, 41);
+  emit_mov_r_imm32(R_DI, 10);
+  emit_mov_rr(R_SI, R_13);
+  emit_xor_rr(R_DX, R_DX);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ba_try4);
+  emit_mov_rr(R_BX, R_AX);
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_SP, 32, R_AX);
+  emit_mov_r_imm32(R_AX, 54);
+  emit_mov_rr(R_DI, R_BX);
+  emit_mov_r_imm32(R_SI, 41);
+  emit_mov_r_imm32(R_DX, 26);
+  emit_lea(R_10, R_SP, 32);
+  emit_mov_r_imm32(R_8, 4);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ba_abort6);
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_SP, 0, R_AX);
+  emit_mov_mem_r(R_SP, 8, R_AX);
+  emit_mov_mem_r(R_SP, 16, R_AX);
+  emit_mov_mem_r(R_SP, 24, R_AX);
+  emit_mov_r_imm32(R_AX, 10);
+  emit_mov_mem16_r(R_SP, 0, R_AX);
+  emit_mov_rr(R_AX, R_12); emit_shr_imm(R_AX, 8); emit_and_imm(R_AX, 0xff);
+  emit_mov_mem8_r(R_SP, 2, R_AX);
+  emit_mov_rr(R_AX, R_12); emit_and_imm(R_AX, 0xff);
+  emit_mov_mem8_r(R_SP, 3, R_AX);
+  emit_mov_r_imm32(R_AX, 49);
+  emit_mov_rr(R_DI, R_BX);
+  emit_mov_rr(R_SI, R_SP);
+  emit_mov_r_imm32(R_DX, 28);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ba_abort6);
+  emit_test_rr(R_14, R_14);
+  emit_jcc_label(CC_E, ba_ok);
+  emit_mov_r_imm32(R_AX, 50);
+  emit_mov_rr(R_DI, R_BX);
+  emit_mov_r_imm32(R_SI, 16);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ba_abort6);
+  emit_jmp_label(ba_ok);
+  asm_bind_code(ba_abort6);
+  emit_mov_r_imm32(R_AX, 3);
+  emit_mov_rr(R_DI, R_BX);
+  emit_syscall();
+  asm_bind_code(ba_try4);
+  emit_mov_r_imm32(R_AX, 41);
+  emit_mov_r_imm32(R_DI, 2);
+  emit_mov_rr(R_SI, R_13);
+  emit_xor_rr(R_DX, R_DX);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ba_fail);
+  emit_mov_rr(R_BX, R_AX);
+  emit_xor_rr(R_AX, R_AX);
+  emit_mov_mem_r(R_SP, 0, R_AX);
+  emit_mov_mem_r(R_SP, 8, R_AX);
+  emit_mov_r_imm32(R_AX, 2);
+  emit_mov_mem16_r(R_SP, 0, R_AX);
+  emit_mov_rr(R_AX, R_12); emit_shr_imm(R_AX, 8); emit_and_imm(R_AX, 0xff);
+  emit_mov_mem8_r(R_SP, 2, R_AX);
+  emit_mov_rr(R_AX, R_12); emit_and_imm(R_AX, 0xff);
+  emit_mov_mem8_r(R_SP, 3, R_AX);
+  emit_mov_r_imm32(R_AX, 49);
+  emit_mov_rr(R_DI, R_BX);
+  emit_mov_rr(R_SI, R_SP);
+  emit_mov_r_imm32(R_DX, 16);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ba_abort4);
+  emit_test_rr(R_14, R_14);
+  emit_jcc_label(CC_E, ba_ok);
+  emit_mov_r_imm32(R_AX, 50);
+  emit_mov_rr(R_DI, R_BX);
+  emit_mov_r_imm32(R_SI, 16);
+  emit_syscall();
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_L, ba_abort4);
+  emit_jmp_label(ba_ok);
+  asm_bind_code(ba_abort4);
+  emit_mov_r_imm32(R_AX, 3);
+  emit_mov_rr(R_DI, R_BX);
+  emit_syscall();
+  asm_bind_code(ba_fail);
+  emit_mov_r_imm64(R_AX, (uint64_t)-1);
+  emit_jmp_label(ba_done);
+  asm_bind_code(ba_ok);
+  emit_mov_rr(R_AX, R_BX);
+  asm_bind_code(ba_done);
+  emit_add_rsp(64);
+  emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
+  emit_ret();
+
   /* tcp_connect(rdi=host Text, rsi=port) -> fd/-1 */
   asm_bind_code(tcp_connect);
   int tc_fail = asm_new_label(), tc_closefail = asm_new_label(), tc_success = asm_new_label(), tc_done = asm_new_label();
-  emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14);
-  emit_sub_rsp(32);
+  emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
+  emit_sub_rsp(80);
   emit_mov_rr(R_12, R_DI);
   emit_mov_rr(R_13, R_SI);
-  emit_mov_mem_imm32(R_SP, 0, 0);
-  emit_mov_mem_imm32(R_SP, 8, 0);
-  emit_lea(R_SI, R_SP, 4);
   emit_mov_rr(R_DI, R_12);
+  emit_lea(R_SI, R_SP, 0);
   emit_call_label(parse_host);
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_E, tc_fail);
-  emit_mov_r_imm32(R_AX, 2);
-  emit_mov_mem8_r(R_SP, 0, R_AX);
-  emit_xor_rr(R_AX, R_AX);
-  emit_mov_mem8_r(R_SP, 1, R_AX);
-  emit_mov_rr(R_AX, R_13);
-  emit_shr_imm(R_AX, 8);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_SP, 2, R_AX);
-  emit_mov_rr(R_AX, R_13);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_SP, 3, R_AX);
+  emit_mov_r_mem(R_14, R_SP, 0); /* family */
+  emit_lea(R_DI, R_SP, 0);
+  emit_mov_rr(R_SI, R_13);
+  emit_lea(R_DX, R_SP, 32);
+  emit_mov_rr(R_CX, R_14);
+  emit_call_label(g_prim_fill_sockaddr);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, tc_fail);
+  emit_mov_mem_r(R_SP, 64, R_AX);
   emit_mov_r_imm32(R_AX, 41);
-  emit_mov_r_imm32(R_DI, 2);
+  emit_mov_rr(R_DI, R_14);
   emit_mov_r_imm32(R_SI, 1);
   emit_xor_rr(R_DX, R_DX);
   emit_syscall();
@@ -5454,8 +6080,8 @@ static void emit_prim_net(int parse_host) {
   emit_mov_rr(R_BX, R_AX);
   emit_mov_r_imm32(R_AX, 42);
   emit_mov_rr(R_DI, R_BX);
-  emit_mov_rr(R_SI, R_SP);
-  emit_mov_r_imm32(R_DX, 16);
+  emit_lea(R_SI, R_SP, 32);
+  emit_mov_r_mem(R_DX, R_SP, 64);
   emit_syscall();
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_L, tc_closefail);
@@ -5470,62 +6096,17 @@ static void emit_prim_net(int parse_host) {
   asm_bind_code(tc_success);
   emit_mov_rr(R_AX, R_BX);
   asm_bind_code(tc_done);
-  emit_add_rsp(32);
-  emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
+  emit_add_rsp(80);
+  emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
   emit_ret();
 
-  /* tcp_listen(rdi=port) -> fd/-1 */
+  /* tcp_listen(rdi=port) -> fd/-1 (dual-stack wildcard when available) */
   asm_bind_code(tcp_listen);
-  int tl_fail = asm_new_label(), tl_closefail = asm_new_label(), tl_success = asm_new_label(), tl_done = asm_new_label();
-  emit_push(R_BX); emit_push(R_12); emit_sub_rsp(32);
-  emit_mov_rr(R_12, R_DI);
-  emit_mov_mem_imm32(R_SP, 0, 0);
-  emit_mov_mem_imm32(R_SP, 8, 0);
-  emit_mov_r_imm32(R_AX, 2);
-  emit_mov_mem8_r(R_SP, 0, R_AX);
-  emit_xor_rr(R_AX, R_AX);
-  emit_mov_mem8_r(R_SP, 1, R_AX);
-  emit_mov_rr(R_AX, R_12);
-  emit_shr_imm(R_AX, 8);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_SP, 2, R_AX);
-  emit_mov_rr(R_AX, R_12);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_SP, 3, R_AX);
-  emit_mov_r_imm32(R_AX, 41);
-  emit_mov_r_imm32(R_DI, 2);
+  emit_sub_rsp(8);
   emit_mov_r_imm32(R_SI, 1);
-  emit_xor_rr(R_DX, R_DX);
-  emit_syscall();
-  emit_test_rr(R_AX, R_AX);
-  emit_jcc_label(CC_L, tl_fail);
-  emit_mov_rr(R_BX, R_AX);
-  emit_mov_r_imm32(R_AX, 49);
-  emit_mov_rr(R_DI, R_BX);
-  emit_mov_rr(R_SI, R_SP);
-  emit_mov_r_imm32(R_DX, 16);
-  emit_syscall();
-  emit_test_rr(R_AX, R_AX);
-  emit_jcc_label(CC_L, tl_closefail);
-  emit_mov_r_imm32(R_AX, 50);
-  emit_mov_rr(R_DI, R_BX);
-  emit_mov_r_imm32(R_SI, 16);
-  emit_syscall();
-  emit_test_rr(R_AX, R_AX);
-  emit_jcc_label(CC_L, tl_closefail);
-  emit_jmp_label(tl_success);
-  asm_bind_code(tl_closefail);
-  emit_mov_r_imm32(R_AX, 3);
-  emit_mov_rr(R_DI, R_BX);
-  emit_syscall();
-  asm_bind_code(tl_fail);
-  emit_mov_r_imm64(R_AX, (uint64_t)-1);
-  emit_jmp_label(tl_done);
-  asm_bind_code(tl_success);
-  emit_mov_rr(R_AX, R_BX);
-  asm_bind_code(tl_done);
-  emit_add_rsp(32);
-  emit_pop(R_12); emit_pop(R_BX);
+  emit_mov_r_imm32(R_DX, 1);
+  emit_call_label(bind_any);
+  emit_add_rsp(8);
   emit_ret();
 
   /* tcp_accept(rdi=fd) -> fd/-1 */
@@ -5538,13 +6119,13 @@ static void emit_prim_net(int parse_host) {
 
   /* tcp_local_port(rdi=fd) -> port/-1 */
   asm_bind_code(tcp_local_port);
-  emit_push(R_BX); emit_sub_rsp(32);
+  emit_push(R_BX); emit_sub_rsp(48);
   emit_mov_rr(R_BX, R_DI);
-  emit_mov_mem_imm32(R_SP, 16, 16);
+  emit_mov_mem_imm32(R_SP, 32, 28);
   emit_mov_r_imm32(R_AX, 51);
   emit_mov_rr(R_DI, R_BX);
   emit_mov_rr(R_SI, R_SP);
-  emit_lea(R_DX, R_SP, 16);
+  emit_lea(R_DX, R_SP, 32);
   emit_syscall();
   int tlp_fail = asm_new_label(), tlp_done = asm_new_label();
   emit_test_rr(R_AX, R_AX);
@@ -5557,7 +6138,7 @@ static void emit_prim_net(int parse_host) {
   asm_bind_code(tlp_fail);
   emit_mov_r_imm64(R_AX, (uint64_t)-1);
   asm_bind_code(tlp_done);
-  emit_add_rsp(32); emit_pop(R_BX); emit_ret();
+  emit_add_rsp(48); emit_pop(R_BX); emit_ret();
 
   /* tcp_send(rdi=fd, rsi=Text) -> Bool */
   asm_bind_code(tcp_send);
@@ -5612,80 +6193,48 @@ static void emit_prim_net(int parse_host) {
   emit_movzx_eax_al();
   emit_ret();
 
-  /* udp_bind(rdi=port) -> fd/-1 */
+  /* udp_bind(rdi=port) -> fd/-1 (dual-stack wildcard when available) */
   asm_bind_code(udp_bind);
-  int ub_fail = asm_new_label(), ub_closefail = asm_new_label(), ub_success = asm_new_label(), ub_done = asm_new_label();
-  emit_push(R_BX); emit_push(R_12); emit_sub_rsp(32);
-  emit_mov_rr(R_12, R_DI);
-  emit_mov_mem_imm32(R_SP, 0, 0);
-  emit_mov_mem_imm32(R_SP, 8, 0);
-  emit_mov_r_imm32(R_AX, 2);
-  emit_mov_mem8_r(R_SP, 0, R_AX);
-  emit_xor_rr(R_AX, R_AX);
-  emit_mov_mem8_r(R_SP, 1, R_AX);
-  emit_mov_rr(R_AX, R_12);
-  emit_shr_imm(R_AX, 8); emit_and_imm(R_AX, 0xff); emit_mov_mem8_r(R_SP, 2, R_AX);
-  emit_mov_rr(R_AX, R_12);
-  emit_and_imm(R_AX, 0xff); emit_mov_mem8_r(R_SP, 3, R_AX);
-  emit_mov_r_imm32(R_AX, 41);
-  emit_mov_r_imm32(R_DI, 2);
+  emit_sub_rsp(8);
   emit_mov_r_imm32(R_SI, 2);
   emit_xor_rr(R_DX, R_DX);
-  emit_syscall();
-  emit_test_rr(R_AX, R_AX);
-  emit_jcc_label(CC_L, ub_fail);
-  emit_mov_rr(R_BX, R_AX);
-  emit_mov_r_imm32(R_AX, 49);
-  emit_mov_rr(R_DI, R_BX);
-  emit_mov_rr(R_SI, R_SP);
-  emit_mov_r_imm32(R_DX, 16);
-  emit_syscall();
-  emit_test_rr(R_AX, R_AX);
-  emit_jcc_label(CC_L, ub_closefail);
-  emit_jmp_label(ub_success);
-  asm_bind_code(ub_closefail);
-  emit_mov_r_imm32(R_AX, 3);
-  emit_mov_rr(R_DI, R_BX);
-  emit_syscall();
-  asm_bind_code(ub_fail);
-  emit_mov_r_imm64(R_AX, (uint64_t)-1);
-  emit_jmp_label(ub_done);
-  asm_bind_code(ub_success);
-  emit_mov_rr(R_AX, R_BX);
-  asm_bind_code(ub_done);
-  emit_add_rsp(32); emit_pop(R_12); emit_pop(R_BX); emit_ret();
+  emit_call_label(bind_any);
+  emit_add_rsp(8);
+  emit_ret();
 
   /* udp_sendto(rdi=fd, rsi=host Text, rdx=port, rcx=data Text) -> Bool */
   asm_bind_code(udp_sendto);
   int us_fail = asm_new_label(), us_done = asm_new_label();
   emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
-  emit_sub_rsp(32);
+  emit_sub_rsp(64);
   emit_mov_rr(R_12, R_DI);
   emit_mov_rr(R_13, R_SI);
   emit_mov_rr(R_14, R_DX);
   emit_mov_rr(R_15, R_CX);
-  emit_mov_mem_imm32(R_SP, 0, 0);
-  emit_mov_mem_imm32(R_SP, 8, 0);
   emit_mov_rr(R_DI, R_13);
-  emit_lea(R_SI, R_SP, 4);
+  emit_lea(R_SI, R_SP, 0);
   emit_call_label(parse_host);
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_E, us_fail);
-  emit_mov_r_imm32(R_AX, 2);
-  emit_mov_mem8_r(R_SP, 0, R_AX);
-  emit_xor_rr(R_AX, R_AX);
-  emit_mov_mem8_r(R_SP, 1, R_AX);
-  emit_mov_rr(R_AX, R_14);
-  emit_shr_imm(R_AX, 8); emit_and_imm(R_AX, 0xff); emit_mov_mem8_r(R_SP, 2, R_AX);
-  emit_mov_rr(R_AX, R_14);
-  emit_and_imm(R_AX, 0xff); emit_mov_mem8_r(R_SP, 3, R_AX);
+  emit_mov_rr(R_DI, R_12);
+  emit_call_label(fd_family);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, us_fail);
+  emit_mov_rr(R_CX, R_AX);
+  emit_lea(R_DI, R_SP, 0);
+  emit_mov_rr(R_SI, R_14);
+  emit_lea(R_DX, R_SP, 32);
+  emit_call_label(fill_sockaddr);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, us_fail);
+  emit_mov_rr(R_BX, R_AX);
   emit_mov_r_imm32(R_AX, 44);
   emit_mov_rr(R_DI, R_12);
   emit_lea(R_SI, R_15, 8);
   emit_mov_r_mem(R_DX, R_15, 0);
   emit_xor_rr(R_10, R_10);
-  emit_mov_rr(R_8, R_SP);
-  emit_mov_r_imm32(R_9, 16);
+  emit_lea(R_8, R_SP, 32);
+  emit_mov_rr(R_9, R_BX);
   emit_syscall();
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_L, us_fail);
@@ -5693,11 +6242,11 @@ static void emit_prim_net(int parse_host) {
   asm_bind_code(us_fail);
   emit_xor_rr(R_AX, R_AX);
   asm_bind_code(us_done);
-  emit_add_rsp(32);
+  emit_add_rsp(64);
   emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
   emit_ret();
 
-  /* udp_recvfrom(rdi=fd, rsi=max) -> Text */
+  /* udp_recvfrom(rdi=fd, rsi=max) -> Text (family-agnostic on dual-stack) */
   asm_bind_code(udp_recvfrom);
   int ur_zero = asm_new_label(), ur_done = asm_new_label();
   emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14);
@@ -5891,11 +6440,11 @@ static void emit_prim_async(void) {
   emit_call_label(RT.text_eq);
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_NE, wd_dns_localhost);
-  emit_sub_rsp(8);
+  emit_sub_rsp(32);
   emit_mov_rr(R_DI, R_13);
   emit_lea(R_SI, R_SP, 0);
   emit_call_label(g_prim_parse_host);
-  emit_add_rsp(8);
+  emit_add_rsp(32);
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_NE, wd_dns_hostip);
   emit_jmp_label(wd_dns_err);
@@ -6149,7 +6698,7 @@ static void emit_prim_async(void) {
   emit_mov_r_mem(R_DX, R_14, 0);
   emit_mov_r_imm32(R_10, 0x40);
   emit_mov_rr(R_8, R_15);
-  emit_mov_r_imm32(R_9, 16);
+  emit_mov_r_mem(R_9, R_12, 80);
   emit_syscall();
   int ju_ok = asm_new_label(), ju_err = asm_new_label();
   emit_test_rr(R_AX, R_AX);
@@ -6209,33 +6758,29 @@ static void emit_prim_async(void) {
   prim_alias("crips_async_tcp_connect_timeout", atc);
   asm_bind_code(atc);
   emit_push(R_BX); emit_push(R_12); emit_push(R_13); emit_push(R_14); emit_push(R_15);
-  emit_sub_rsp(32);
+  emit_sub_rsp(80);
   emit_mov_rr(R_12, R_DI);
   emit_mov_rr(R_13, R_SI);
   emit_call_label(job_new);
   emit_mov_rr(R_14, R_AX);
-  emit_mov_mem_imm32(R_SP, 0, 0);
-  emit_mov_mem_imm32(R_SP, 8, 0);
-  emit_lea(R_SI, R_SP, 4);
+  emit_lea(R_SI, R_SP, 0);
   emit_mov_rr(R_DI, R_12);
   emit_call_label(g_prim_parse_host);
   int atc_fail_job = asm_new_label(), atc_pending = asm_new_label();
   int atc_success = asm_new_label(), atc_done = asm_new_label();
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_E, atc_fail_job);
-  emit_mov_r_imm32(R_AX, 2);
-  emit_mov_mem8_r(R_SP, 0, R_AX);
-  emit_xor_rr(R_AX, R_AX);
-  emit_mov_mem8_r(R_SP, 1, R_AX);
-  emit_mov_rr(R_AX, R_13);
-  emit_shr_imm(R_AX, 8);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_SP, 2, R_AX);
-  emit_mov_rr(R_AX, R_13);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_SP, 3, R_AX);
-  emit_mov_r_imm32(R_AX, 41); /* socket(AF_INET, SOCK_STREAM|SOCK_NONBLOCK) */
-  emit_mov_r_imm32(R_DI, 2);
+  emit_mov_r_mem(R_15, R_SP, 0); /* host family */
+  emit_lea(R_DI, R_SP, 0);
+  emit_mov_rr(R_SI, R_13);
+  emit_lea(R_DX, R_SP, 32);
+  emit_mov_rr(R_CX, R_15);
+  emit_call_label(g_prim_fill_sockaddr);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, atc_fail_job);
+  emit_mov_mem_r(R_SP, 64, R_AX);
+  emit_mov_r_imm32(R_AX, 41); /* socket(AF_*, SOCK_STREAM|SOCK_NONBLOCK) */
+  emit_mov_rr(R_DI, R_15);
   emit_mov_r_imm32(R_SI, 0x801);
   emit_xor_rr(R_DX, R_DX);
   emit_syscall();
@@ -6244,8 +6789,8 @@ static void emit_prim_async(void) {
   emit_mov_rr(R_BX, R_AX);
   emit_mov_r_imm32(R_AX, 42); /* connect */
   emit_mov_rr(R_DI, R_BX);
-  emit_mov_rr(R_SI, R_SP);
-  emit_mov_r_imm32(R_DX, 16);
+  emit_lea(R_SI, R_SP, 32);
+  emit_mov_r_mem(R_DX, R_SP, 64);
   emit_syscall();
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_E, atc_success);
@@ -6278,7 +6823,7 @@ static void emit_prim_async(void) {
   emit_mov_mem_r(R_14, 16, R_AX);
   asm_bind_code(atc_done);
   emit_mov_rr(R_AX, R_14);
-  emit_add_rsp(32);
+  emit_add_rsp(80);
   emit_pop(R_15); emit_pop(R_14); emit_pop(R_13); emit_pop(R_12); emit_pop(R_BX);
   emit_ret();
 
@@ -6770,39 +7315,36 @@ static void emit_prim_async(void) {
   asm_bind_code(aus);
   /* args: rdi fd, rsi host, rdx port, rcx data, extra timeout ignored */
   emit_push(R_BX);
-  emit_sub_rsp(48);
+  emit_sub_rsp(96);
   emit_mov_mem_r(R_SP, 0, R_DI);
   emit_mov_mem_r(R_SP, 8, R_SI);
   emit_mov_mem_r(R_SP, 16, R_DX);
   emit_mov_mem_r(R_SP, 24, R_CX);
   emit_call_label(job_new);
   emit_mov_mem_r(R_SP, 32, R_AX);
-  emit_mov_r_imm32(R_DI, 16);
-  emit_call_label(RT.alloc);
-  emit_mov_mem_r(R_SP, 40, R_AX);
-  emit_mov_mem_imm32(R_AX, 0, 0);
-  emit_mov_mem_imm32(R_AX, 8, 0);
   emit_mov_r_mem(R_DI, R_SP, 8);
-  emit_mov_r_mem(R_SI, R_SP, 40);
-  emit_add_imm(R_SI, 4);
+  emit_lea(R_SI, R_SP, 64);
   emit_call_label(g_prim_parse_host);
   int aus_fail = asm_new_label(), aus_wait = asm_new_label();
   int aus_ok = asm_new_label(), aus_done = asm_new_label();
   emit_test_rr(R_AX, R_AX);
   emit_jcc_label(CC_E, aus_fail);
-  emit_mov_r_mem(R_8, R_SP, 40);
-  emit_mov_r_imm32(R_AX, 2);
-  emit_mov_mem8_r(R_8, 0, R_AX);
-  emit_xor_rr(R_AX, R_AX);
-  emit_mov_mem8_r(R_8, 1, R_AX);
-  emit_mov_r_mem(R_9, R_SP, 16);
-  emit_mov_rr(R_AX, R_9);
-  emit_shr_imm(R_AX, 8);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_8, 2, R_AX);
-  emit_mov_rr(R_AX, R_9);
-  emit_and_imm(R_AX, 0xff);
-  emit_mov_mem8_r(R_8, 3, R_AX);
+  emit_mov_r_mem(R_DI, R_SP, 0);
+  emit_call_label(g_prim_fd_family);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, aus_fail);
+  emit_mov_mem_r(R_SP, 56, R_AX);
+  emit_mov_r_imm32(R_DI, 32);
+  emit_call_label(RT.alloc);
+  emit_mov_mem_r(R_SP, 40, R_AX);
+  emit_lea(R_DI, R_SP, 64);
+  emit_mov_r_mem(R_SI, R_SP, 16);
+  emit_mov_r_mem(R_DX, R_SP, 40);
+  emit_mov_r_mem(R_CX, R_SP, 56);
+  emit_call_label(g_prim_fill_sockaddr);
+  emit_test_rr(R_AX, R_AX);
+  emit_jcc_label(CC_E, aus_fail);
+  emit_mov_mem_r(R_SP, 48, R_AX);
   emit_mov_r_mem(R_BX, R_SP, 32);
   emit_mov_r_mem(R_8, R_SP, 0);
   emit_mov_mem_r(R_BX, 48, R_8);
@@ -6810,6 +7352,8 @@ static void emit_prim_async(void) {
   emit_mov_mem_r(R_BX, 56, R_8);
   emit_mov_r_mem(R_8, R_SP, 40);
   emit_mov_mem_r(R_BX, 72, R_8);
+  emit_mov_r_mem(R_8, R_SP, 48);
+  emit_mov_mem_r(R_BX, 80, R_8);
   emit_mov_r_mem(R_DI, R_SP, 0);
   emit_mov_r_mem(R_SI, R_SP, 24);
   emit_add_imm(R_SI, 8);
@@ -6817,7 +7361,7 @@ static void emit_prim_async(void) {
   emit_mov_r_mem(R_DX, R_DX, 0);
   emit_mov_r_imm32(R_10, 0x40);
   emit_mov_r_mem(R_8, R_SP, 40);
-  emit_mov_r_imm32(R_9, 16);
+  emit_mov_r_mem(R_9, R_SP, 48);
   emit_mov_r_imm32(R_AX, 44);
   emit_syscall();
   emit_test_rr(R_AX, R_AX);
@@ -6826,6 +7370,7 @@ static void emit_prim_async(void) {
   emit_jcc_label(CC_E, aus_wait);
   emit_jmp_label(aus_fail);
   asm_bind_code(aus_wait);
+  emit_mov_r_mem(R_BX, R_SP, 32);
   emit_mov_mem_imm32(R_BX, 40, 5);
   emit_mov_r_mem(R_DI, R_SP, 0);
   emit_mov_rr(R_SI, R_BX);
@@ -6833,6 +7378,7 @@ static void emit_prim_async(void) {
   emit_call_label(ep_add);
   emit_jmp_label(aus_done);
   asm_bind_code(aus_ok);
+  emit_mov_r_mem(R_BX, R_SP, 32);
   emit_mov_mem_imm32(R_BX, 0, 1);
   emit_jmp_label(aus_done);
   asm_bind_code(aus_fail);
@@ -6842,7 +7388,7 @@ static void emit_prim_async(void) {
   emit_mov_mem_r(R_BX, 16, R_AX);
   asm_bind_code(aus_done);
   emit_mov_r_mem(R_AX, R_SP, 32);
-  emit_add_rsp(48);
+  emit_add_rsp(96);
   emit_pop(R_BX);
   emit_ret();
 
@@ -7160,6 +7706,97 @@ static void emit_prim_platform(void) {
     emit_syscall();
     emit_add_rsp(16);
     emit_pop(R_12);
+    emit_ret();
+  }
+
+  /* crips_random_u64() -> Int
+   * Linux: getrandom(2) syscall with EINTR/short-read retry and a
+   * /dev/urandom fallback; all failures fail closed through panic.
+   * Windows: fail closed; no Windows runtime binding is claimed yet. */
+  int random_lbl = prim_define("crips_random_u64");
+  asm_bind_code(random_lbl);
+  if (g_windows_target) {
+    int lbl_random_win = intern_text_label("random source unavailable on windows", 36);
+    emit_mov_r_label(R_DI, lbl_random_win, 0);
+    emit_call_label(RT.panic);
+    emit_hlt();
+    emit_ret();
+  } else {
+    int lbl_random_err = intern_text_label("random source failed", 20);
+    int lbl_urandom = intern_text_label("/dev/urandom", 12);
+    int rnd_loop = asm_new_label();
+    int rnd_nonpos = asm_new_label();
+    int rnd_ok = asm_new_label();
+    int rnd_fallback = asm_new_label();
+    int rnd_fail = asm_new_label();
+    int rnd_read_loop = asm_new_label();
+    int rnd_read_pos = asm_new_label();
+    int rnd_read_fail = asm_new_label();
+    int rnd_close = asm_new_label();
+    emit_sub_rsp(16);
+    emit_xor_rr(R_8, R_8); /* bytes received */
+    asm_bind_code(rnd_loop);
+    emit_mov_r_imm32(R_AX, 318); /* getrandom */
+    emit_mov_rr(R_DI, R_SP);
+    emit_add_rr(R_DI, R_8);
+    emit_mov_r_imm32(R_SI, 8);
+    emit_sub_rr(R_SI, R_8);
+    emit_xor_rr(R_DX, R_DX); /* flags: block until initialized */
+    emit_syscall();
+    emit_test_rr(R_AX, R_AX);
+    emit_jcc_label(CC_LE, rnd_nonpos);
+    emit_add_rr(R_8, R_AX);
+    emit_cmp_imm(R_8, 8);
+    emit_jcc_label(CC_L, rnd_loop);
+    emit_jmp_label(rnd_ok);
+    asm_bind_code(rnd_nonpos);
+    emit_cmp_imm(R_AX, -4); /* -EINTR */
+    emit_jcc_label(CC_E, rnd_loop);
+    /* Fallback: /dev/urandom (also covers ENOSYS on older kernels). */
+    asm_bind_code(rnd_fallback);
+    emit_mov_r_imm32(R_AX, 2); /* open */
+    emit_mov_r_label(R_DI, lbl_urandom, 0);
+    emit_xor_rr(R_SI, R_SI);
+    emit_xor_rr(R_DX, R_DX);
+    emit_syscall();
+    emit_test_rr(R_AX, R_AX);
+    emit_jcc_label(CC_L, rnd_fail);
+    emit_mov_rr(R_9, R_AX); /* fd */
+    emit_xor_rr(R_8, R_8);
+    asm_bind_code(rnd_read_loop);
+    emit_mov_r_imm32(R_AX, 0); /* read */
+    emit_mov_rr(R_DI, R_9);
+    emit_mov_rr(R_SI, R_SP);
+    emit_add_rr(R_SI, R_8);
+    emit_mov_r_imm32(R_DX, 8);
+    emit_sub_rr(R_DX, R_8);
+    emit_syscall();
+    emit_test_rr(R_AX, R_AX);
+    emit_jcc_label(CC_G, rnd_read_pos);
+    emit_cmp_imm(R_AX, -4); /* -EINTR */
+    emit_jcc_label(CC_E, rnd_read_loop);
+    emit_jmp_label(rnd_read_fail);
+    asm_bind_code(rnd_read_pos);
+    emit_add_rr(R_8, R_AX);
+    emit_cmp_imm(R_8, 8);
+    emit_jcc_label(CC_L, rnd_read_loop);
+    asm_bind_code(rnd_close);
+    emit_mov_r_imm32(R_AX, 3); /* close */
+    emit_mov_rr(R_DI, R_9);
+    emit_syscall();
+    asm_bind_code(rnd_ok);
+    emit_mov_r_mem(R_AX, R_SP, 0);
+    emit_add_rsp(16);
+    emit_ret();
+    asm_bind_code(rnd_read_fail);
+    emit_mov_r_imm32(R_AX, 3);
+    emit_mov_rr(R_DI, R_9);
+    emit_syscall();
+    asm_bind_code(rnd_fail);
+    emit_add_rsp(16);
+    emit_mov_r_label(R_DI, lbl_random_err, 0);
+    emit_call_label(RT.panic);
+    emit_hlt();
     emit_ret();
   }
 }
@@ -11664,6 +12301,7 @@ static int func_fast_label(FuncInst *fi) {
   return fl;
 }
 static int func_can_fast_entry(FuncInst *fi) {
+  if (!g_fast_entry_enabled) return 0;
   if (!fi || fi->is_closure || fi->is_extern || !fi->body_expr ||
       fi->nparams > 6) return 0;
   for (int i = 0; i < fi->nparams; i++) {
@@ -11894,6 +12532,8 @@ static void emit_var_addr(FuncInst *fn, Var *v) {
 
 static void emit_mov_imm_reg(int dst, uint64_t v) {
   if (v <= 0xffffffffULL) emit_mov_r_imm32(dst, (uint32_t)v);
+  else if (g_compact_imm && (int64_t)v >= INT32_MIN && (int64_t)v <= INT32_MAX)
+    emit_mov_r_imm_sext32(dst, (int32_t)(int64_t)v);
   else emit_mov_r_imm64(dst, v);
 }
 
@@ -12657,15 +13297,18 @@ static void emit_expr(FuncInst *fn, E *e) {
     record_line(g_code.len, e->loc);
   switch (e->kind) {
     case E_INT:
-      emit_mov_r_imm64(R_AX, (uint64_t)e->ival);
+      if (g_compact_imm) emit_mov_imm_reg(R_AX, (uint64_t)e->ival);
+      else emit_mov_r_imm64(R_AX, (uint64_t)e->ival);
       return;
     case E_UINT:
-      emit_mov_r_imm64(R_AX, e->uval);
+      if (g_compact_imm) emit_mov_imm_reg(R_AX, e->uval);
+      else emit_mov_r_imm64(R_AX, e->uval);
       return;
     case E_FLOAT: {
       uint64_t bits = 0;
       memcpy(&bits, &e->fval, 8);
-      emit_mov_r_imm64(R_AX, bits);
+      if (g_compact_imm) emit_mov_imm_reg(R_AX, bits);
+      else emit_mov_r_imm64(R_AX, bits);
       return;
     }
     case E_BOOL:
@@ -13283,7 +13926,7 @@ static void emit_expr(FuncInst *fn, E *e) {
     case B_AT: {
       Type *ct = type_resolve(e->args[0]->ty);
       if (ct->kind == TY_VIEW || ct->kind == TY_EDIT) ct = type_resolve(ct->elem);
-      if (ct->kind != TY_TEXT &&
+      if (!g_hardened && ct->kind != TY_TEXT &&
           expr_is_simple(e->args[0]) && expr_is_simple(e->args[1])) {
         emit_simple_to_reg(fn, e->args[0], R_AX);
         emit_simple_to_reg(fn, e->args[1], R_9);
@@ -13827,9 +14470,81 @@ static void opt_expr(FuncInst *fn, E *e, OptEnv *env) {
   }
 }
 
+static int fold_int_literal(E *e, int64_t *out) {
+  if (!e || e->kind != E_INT) return 0;
+  *out = e->ival;
+  return 1;
+}
+
+static void fold_const_expr(E *e) {
+  if (!e) return;
+  fold_const_expr(e->a);
+  fold_const_expr(e->b);
+  fold_const_expr(e->c);
+  for (int i = 0; i < e->nargs; i++) fold_const_expr(e->args[i]);
+  for (int i = 0; i < e->narms; i++) {
+    fold_const_expr(e->arms[i].guard);
+    fold_const_expr(e->arms[i].body);
+  }
+  if (e->kind != E_BUILTIN) return;
+  if (e->builtin == B_NOT && e->nargs == 1 && e->args[0] &&
+      e->args[0]->kind == E_BOOL) {
+    int v = e->args[0]->bval;
+    e->kind = E_BOOL;
+    e->bval = !v;
+    e->nargs = 0;
+    return;
+  }
+  if (e->nargs != 2) return;
+  int64_t a = 0, b = 0;
+  if (!fold_int_literal(e->args[0], &a) || !fold_int_literal(e->args[1], &b))
+    return;
+  Type *ty = type_resolve(e->ty);
+  if (ty && ty->kind == TY_INT) {
+    int ok = 0;
+    __int128 r = 0;
+    switch (e->builtin) {
+      case B_ADD: r = (__int128)a + (__int128)b; ok = 1; break;
+      case B_SUB: r = (__int128)a - (__int128)b; ok = 1; break;
+      case B_MUL: r = (__int128)a * (__int128)b; ok = 1; break;
+      case B_DIV:
+        if (b != 0 && !(a == INT64_MIN && b == -1)) { r = a / b; ok = 1; }
+        break;
+      case B_MOD:
+        if (b != 0 && !(a == INT64_MIN && b == -1)) { r = a % b; ok = 1; }
+        break;
+      default: break;
+    }
+    if (ok && r >= (__int128)INT64_MIN && r <= (__int128)INT64_MAX) {
+      e->kind = E_INT;
+      e->ival = (int64_t)r;
+      e->nargs = 0;
+      return;
+    }
+  }
+  Type *at = type_resolve(e->args[0]->ty);
+  if (at && at->kind == TY_INT) {
+    int res = 0;
+    switch (e->builtin) {
+      case B_LT: res = a < b; break;
+      case B_LE: res = a <= b; break;
+      case B_GT: res = a > b; break;
+      case B_GE: res = a >= b; break;
+      case B_EQ: res = a == b; break;
+      case B_NE: res = a != b; break;
+      default: return;
+    }
+    e->kind = E_BOOL;
+    e->bval = res;
+    e->nargs = 0;
+  }
+}
+
 static void optimize_function(FuncInst *fn) {
   if (!fn || !fn->body_expr) return;
   scan_addr_taken_e(fn->body_expr);
+  if (g_opt_level >= 2) fold_const_expr(fn->body_expr);
+  if (g_opt_level <= 0) return;
   OptEnv env;
   env.n = 0;
   opt_expr(fn, fn->body_expr, &env);
@@ -13886,6 +14601,7 @@ static int expr_fits_frameless(FuncInst *fn, E *e) {
 }
 
 static int fn_fits_frameless(FuncInst *fn) {
+  if (!g_frameless_enabled) return 0;
   if (!fn || fn->is_closure || fn->ncaptures > 0 || fn->is_extern) return 0;
   for (int i = 0; i < fn->nlocals; i++) {
     Var *v = fn->locals[i];
@@ -16793,6 +17509,35 @@ static void ensure_parent_dirs(const char *path) {
   free(tmp);
 }
 
+static void apply_build_mode(const char *name, int *opt_level, int *frameless,
+                             int *fast_entry, int *compact_imm, int *hardened) {
+  if (!strcmp(name, "default")) {
+    /* Standard optimized output. */
+  } else if (!strcmp(name, "dev")) {
+    g_debug_symbols = 1;
+    *opt_level = 0;
+    *frameless = 0;
+    *fast_entry = 0;
+  } else if (!strcmp(name, "fast")) {
+    *opt_level = 2;
+    *fast_entry = 1;
+  } else if (!strcmp(name, "small")) {
+    *opt_level = 2;
+    *fast_entry = 0;
+    *compact_imm = 1;
+  } else if (!strcmp(name, "hardened")) {
+    *hardened = 1;
+    *opt_level = 1;
+  } else {
+    die_fmt("unknown build mode '%s' (expected dev, fast, small, or hardened)", name);
+  }
+  g_opt_level = *opt_level;
+  g_frameless_enabled = *frameless;
+  g_fast_entry_enabled = *fast_entry;
+  g_compact_imm = *compact_imm;
+  g_hardened = *hardened;
+}
+
 static void usage(FILE *f) {
   fprintf(f,
     "crips - the Crips native compiler\n"
@@ -16807,6 +17552,11 @@ static void usage(FILE *f) {
     "  --emit-shared    emit a Linux ELF64 shared library (.so) with Crips metadata\n"
     "  --emit-dll       with --target windows, emit a PE32+ DLL with Crips exports\n"
     "  --module <name>  with --emit-object, emit only this module (runtime in main object)\n"
+    "  --mode <name>    build mode: dev, fast, small, or hardened (default: default)\n"
+    "                   dev: debug symbols, frame pointers, optimizer off\n"
+    "                   fast: optimizer level 2 with constant folding\n"
+    "                   small: constant folding, compact immediates, no fast-entry clones\n"
+    "                   hardened: runtime bounds checks on indexing and slicing\n"
     "  --debug          emit function symbol table debug information (ELF)\n"
     "  link <objs...>   link Crips ELF64 relocatable objects/static archives into an executable\n"
     "  ar <objs...>     create a native static archive (.a) from ELF objects\n"
@@ -16821,6 +17571,7 @@ int main(int argc, char **argv) {
   const char *input = NULL;
   const char *output = NULL;
   const char *target = "linux";
+  const char *build_mode = "default";
   const char *link_inputs[256];
   int nlink_inputs = 0;
   const char *lib_inputs[256];
@@ -16872,6 +17623,12 @@ int main(int argc, char **argv) {
       g_object_module_name = xstrdup(a + 9);
       continue;
     }
+    if (!strcmp(a, "--mode")) {
+      if (i + 1 >= argc) die_fmt("--mode expects dev, fast, small, or hardened");
+      build_mode = argv[++i];
+      continue;
+    }
+    if (!strncmp(a, "--mode=", 7)) { build_mode = a + 7; continue; }
     if (!strcmp(a, "--debug")) { g_debug_symbols = 1; continue; }
     if (!strcmp(a, "--start-group") || !strcmp(a, "--end-group") ||
         !strcmp(a, "(") || !strcmp(a, ")")) continue; /* archives rescanned to fixed point */
@@ -16889,6 +17646,13 @@ int main(int argc, char **argv) {
     if (input) die_fmt("multiple input files given");
     input = a;
   }
+  int mode_opt = g_opt_level;
+  int mode_frameless = g_frameless_enabled;
+  int mode_fast_entry = g_fast_entry_enabled;
+  int mode_compact = g_compact_imm;
+  int mode_hardened = g_hardened;
+  apply_build_mode(build_mode, &mode_opt, &mode_frameless, &mode_fast_entry,
+                   &mode_compact, &mode_hardened);
   if (!strcmp(target, "windows")) {
     g_windows_target = 1;
   } else if (strcmp(target, "linux") != 0) {

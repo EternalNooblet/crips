@@ -1,0 +1,8 @@
+c2o_aes256_p256=true
+c2o_chacha_p384=true
+c2o_hrr_p256=true
+o2s_aes256_p256=true
+o2s_chacha_p384=true
+o2s_hrr_p256=true
+o2s_resume=true
+c2o_resume_early=true

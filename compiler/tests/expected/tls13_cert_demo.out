@@ -1,0 +1,13 @@
+trust_ok=true
+chain_ok=true
+chain_missing=true
+host_bad=true
+untrusted=true
+expired=true
+crl_good=true
+crl_revoked=true
+crl_required_missing=true
+ocsp_good=true
+ocsp_revoked=true
+mtls_ok=true
+mtls_revoked_reject=true

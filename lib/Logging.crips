@@ -1,7 +1,7 @@
 (set Logging
   (export Logger logger-new logger-level
-          level-debug level-info level-warn level-error
-          log-debug log-info log-warn log-error log-message)
+    level-debug level-info level-warn level-error
+    log-debug log-info log-warn log-error log-message)
 
   (blueprint Logger
     (minimum Int))
@@ -21,8 +21,8 @@
 
   (cane log-message ((logger (view Logger)) (level Int) (label (view Text)) (message (view Text))) -> ()
     (if (>= level (get logger minimum))
-        (println (format "[~a t=~a] ~a" label (monotonic-ms) message))
-        ()))
+      (println (format "[~a t=~a] ~a" label (monotonic-ms) message))
+      ()))
 
   (cane log-debug ((logger (view Logger)) (message (view Text))) -> ()
     (log-message logger 0 "debug" message))

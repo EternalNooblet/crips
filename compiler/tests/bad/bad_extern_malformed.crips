@@ -1,0 +1,6 @@
+(set BadExternMalformed
+  (export main)
+  (extern "c" crips_random_u64 () Int)
+
+  (cane main () -> ()
+    (println "unreachable")))

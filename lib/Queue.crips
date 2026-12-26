@@ -1,8 +1,8 @@
 (set Queue
   (export queue-new queue-push! queue-pop! queue-peek queue-size queue-empty?
-          stack-new stack-push! stack-pop! stack-peek
-          RingBuffer ring-new ring-push! ring-pop! ring-peek
-          ring-size ring-empty? ring-full?)
+    stack-new stack-push! stack-pop! stack-peek
+    RingBuffer ring-new ring-push! ring-pop! ring-peek
+    ring-size ring-empty? ring-full?)
 
   (cane copy-edit ((xs (edit (List Int)))) -> (List Int)
     (var out (list))
@@ -23,21 +23,21 @@
   (cane queue-pop! ((q (edit (List Int)))) -> (Maybe Int)
     (let items (copy-edit q))
     (if (empty? items)
-        (None)
-        (do
-          (let first (at items 0))
-          (var out (list))
-          (var i 1)
-          (while (< i (len items))
-            (push! out (at items i))
-            (put! i (+ i 1)))
-          (put! q out)
-          (Some first))))
+      (None)
+      (do
+        (let first (at items 0))
+        (var out (list))
+        (var i 1)
+        (while (< i (len items))
+          (push! out (at items i))
+          (put! i (+ i 1)))
+        (put! q out)
+        (Some first))))
 
   (cane queue-peek ((q (view (List Int)))) -> (Maybe Int)
     (if (empty? q)
-        (None)
-        (Some (at q 0))))
+      (None)
+      (Some (at q 0))))
 
   (cane queue-size ((q (view (List Int)))) -> Int
     (len q))
@@ -56,22 +56,22 @@
   (cane stack-pop! ((s (edit (List Int)))) -> (Maybe Int)
     (let items (copy-edit s))
     (if (empty? items)
-        (None)
-        (do
-          (let last (- (len items) 1))
-          (let v (at items last))
-          (var out (list))
-          (var i 0)
-          (while (< i last)
-            (push! out (at items i))
-            (put! i (+ i 1)))
-          (put! s out)
-          (Some v))))
+      (None)
+      (do
+        (let last (- (len items) 1))
+        (let v (at items last))
+        (var out (list))
+        (var i 0)
+        (while (< i last)
+          (push! out (at items i))
+          (put! i (+ i 1)))
+        (put! s out)
+        (Some v))))
 
   (cane stack-peek ((s (view (List Int)))) -> (Maybe Int)
     (if (empty? s)
-        (None)
-        (Some (at s (- (len s) 1)))))
+      (None)
+      (Some (at s (- (len s) 1)))))
 
   (blueprint RingBuffer
     (capacity Int)
@@ -92,37 +92,37 @@
     (let cap (get r capacity))
     (let count (get r count))
     (if (>= count cap)
-        false
-        (do
-          (let head (get r head))
-          (let tail (% (+ head count) cap))
-          (let n (len (get r buf)))
-          (var out (list))
-          (var bi 0)
-          (while (< bi n)
-            (push! out (at (get r buf) bi))
-            (put! bi (+ bi 1)))
-          (set-at! out tail v)
-          (put! r buf out)
-          (put! r count (+ count 1))
-          true)))
+      false
+      (do
+        (let head (get r head))
+        (let tail (% (+ head count) cap))
+        (let n (len (get r buf)))
+        (var out (list))
+        (var bi 0)
+        (while (< bi n)
+          (push! out (at (get r buf) bi))
+          (put! bi (+ bi 1)))
+        (set-at! out tail v)
+        (put! r buf out)
+        (put! r count (+ count 1))
+        true)))
 
   (cane ring-pop! ((r (edit RingBuffer))) -> (Maybe Int)
     (let count (get r count))
     (if (== count 0)
-        (None)
-        (do
-          (let cap (get r capacity))
-          (let head (get r head))
-          (let v (at (get r buf) head))
-          (put! r head (% (+ head 1) cap))
-          (put! r count (- count 1))
-          (Some v))))
+      (None)
+      (do
+        (let cap (get r capacity))
+        (let head (get r head))
+        (let v (at (get r buf) head))
+        (put! r head (% (+ head 1) cap))
+        (put! r count (- count 1))
+        (Some v))))
 
   (cane ring-peek ((r (view RingBuffer))) -> (Maybe Int)
     (if (== (get r count) 0)
-        (None)
-        (Some (at (get r buf) (get r head)))))
+      (None)
+      (Some (at (get r buf) (get r head)))))
 
   (cane ring-size ((r (view RingBuffer))) -> Int
     (get r count))

@@ -1,7 +1,7 @@
 (set Unicode
   (export char-count reverse-text codepoints codepoint-at codepoint-text
-          ascii-upper ascii-lower is-ascii-text is-ascii-code
-          is-digit-code is-alpha-code is-upper-code is-lower-code is-space-code)
+    ascii-upper ascii-lower is-ascii-text is-ascii-code
+    is-digit-code is-alpha-code is-upper-code is-lower-code is-space-code)
 
   ; ASCII scalar values 0..127 indexed by codepoint.
   (cane ascii-table () -> Text
@@ -29,13 +29,13 @@
 
   (cane codepoint-at ((s (view Text)) (i Int)) -> (Outcome Int Problem)
     (if (or (< i 0) (>= i (text-len s)))
-        (Err (problem "codepoint index out of range"))
-        (Ok (char-code (at s i)))))
+      (Err (problem "codepoint index out of range"))
+      (Ok (char-code (at s i)))))
 
   (cane codepoint-text ((n Int)) -> (Outcome Text Problem)
     (if (or (< n 0) (>= n 128))
-        (Err (problem "codepoint outside ASCII range" n))
-        (Ok (text-slice (ascii-table) n (+ n 1)))))
+      (Err (problem "codepoint outside ASCII range" n))
+      (Ok (text-slice (ascii-table) n (+ n 1)))))
 
   (cane ascii-upper ((s (view Text))) -> Text
     (var out "")
@@ -44,8 +44,8 @@
     (while (< i n)
       (let code (char-code (at s i)))
       (if (and (>= code 97) (<= code 122))
-          (put! out (text-concat out (text-slice (ascii-table) (- code 32) (- code 31))))
-          (put! out (text-concat out (text-slice s i (+ i 1)))))
+        (put! out (text-concat out (text-slice (ascii-table) (- code 32) (- code 31))))
+        (put! out (text-concat out (text-slice s i (+ i 1)))))
       (put! i (+ i 1)))
     out)
 
@@ -56,8 +56,8 @@
     (while (< i n)
       (let code (char-code (at s i)))
       (if (and (>= code 65) (<= code 90))
-          (put! out (text-concat out (text-slice (ascii-table) (+ code 32) (+ code 33))))
-          (put! out (text-concat out (text-slice s i (+ i 1)))))
+        (put! out (text-concat out (text-slice (ascii-table) (+ code 32) (+ code 33))))
+        (put! out (text-concat out (text-slice s i (+ i 1)))))
       (put! i (+ i 1)))
     out)
 

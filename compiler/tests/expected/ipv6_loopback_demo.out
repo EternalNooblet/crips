@@ -1,0 +1,8 @@
+ipv4-udp=checked
+ipv6-udp=checked
+ipv6-udp-bracket=checked
+invalid-host=checked
+ipv4-tcp=checked
+ipv6-tcp=checked
+ipv6-tcp-bracket=checked
+done

@@ -1,0 +1,324 @@
+(set DnsFeaturesDemo
+  (export main)
+  (use Dns
+    (DnsCache DnsConfig DnsMessage DnsRecord DnsHeader DnsQuestion
+     TYPE-A TYPE-AAAA TYPE-TXT TYPE-SRV TYPE-OPT
+     config-new config-with-edns-udp resolve-a resolve-type
+     resolve-type-report cache-new parse-message parse-server-string
+     encode-query-a encode-query-edns default-root-hints glue-servers
+     record-ipv4 record-ipv6 record-txt record-srv-priority
+     record-srv-weight record-srv-port message-opt message-rcode
+     opt-udp-size opt-extended-rcode opt-version opt-do? opt-rcode))
+  (use Async (dns-resolve))
+
+  (cane append-u16 ((out (edit (List Int))) (v Int)) -> ()
+    (push! out (& (>> v 8) 255))
+    (push! out (& v 255))
+    ())
+
+  (cane append-u32 ((out (edit (List Int))) (v Int)) -> ()
+    (push! out (& (>> v 24) 255))
+    (push! out (& (>> v 16) 255))
+    (push! out (& (>> v 8) 255))
+    (push! out (& v 255))
+    ())
+
+  (cane write-or-panic ((path (view Text)) (content (view Text))) -> ()
+    (match (write-file path content)
+      ((Ok _) ())
+      ((Err e) (panic (text-concat "write failed: " (get e message))))))
+
+  (cane read-or-panic ((path (view Text))) -> Text
+    (match (read-file path)
+      ((Ok t) t)
+      ((Err e) (panic (get e message)))))
+
+  (cane opt-response () -> (List Int)
+    (var b (list))
+    (append-u16 b 0x3333)
+    (append-u16 b 0x8180)
+    (append-u16 b 1)
+    (append-u16 b 0)
+    (append-u16 b 0)
+    (append-u16 b 1)
+    (push! b 1) (push! b 97) (push! b 0)
+    (append-u16 b 1)
+    (append-u16 b 1)
+    (push! b 0)
+    (append-u16 b TYPE-OPT)
+    (append-u16 b 1400)
+    (append-u32 b 0x01008000)
+    (append-u16 b 0)
+    b)
+
+  (cane check-parser () -> ()
+    (match (encode-query-a 7 "www.crips")
+      ((Ok bs)
+        (match (parse-message bs)
+          ((Ok msg)
+            (do
+              (let h (get msg header))
+              (println (format "rd=~a,ar=~a" (get h rd) (get h arcount)))))
+          ((Err e) (panic (get e message)))))
+      ((Err e) (panic (get e message))))
+    (match (encode-query-edns 0x2222 "www.crips" TYPE-A 0 1400 true)
+      ((Ok bs)
+        (match (parse-message bs)
+          ((Ok msg)
+            (do
+              (let h (get msg header))
+              (match (message-opt msg)
+                ((Some opt)
+                  (println (format "edns-q=~a,~a,~a,~a,~a"
+                                   (get h arcount) (opt-udp-size opt)
+                                   (opt-version opt) (opt-do? opt)
+                                   (message-rcode msg))))
+                ((None) (panic "missing OPT in query")))))
+          ((Err e) (panic (get e message)))))
+      ((Err e) (panic (get e message))))
+    (match (parse-message (opt-response))
+      ((Ok msg)
+        (do
+          (match (message-opt msg)
+            ((Some opt)
+              (println (format "edns-r=~a,~a,~a,~a,~a,~a"
+                               (opt-udp-size opt) (opt-extended-rcode opt)
+                               (opt-version opt) (opt-do? opt)
+                               (opt-rcode opt) (message-rcode msg))))
+            ((None) (panic "missing OPT in response")))))
+      ((Err e) (panic (get e message))))
+    (let s6 (parse-server-string "[::1]:25355" 53))
+    (let s6b (parse-server-string "2001:db8::1" 53))
+    (println (format "server6=~a,~a,~a"
+                     (get s6 host) (get s6 port) (get s6b host)))
+    (let hints (default-root-hints))
+    (var h6 0)
+    (var hi 0)
+    (while (< hi (len hints))
+      (if (text-contains (at hints hi) ":") (put! h6 (+ h6 1)) ())
+      (put! hi (+ hi 1)))
+    (println (format "hints6=~a" h6))
+    (let hdr (DnsHeader 1 0x8180 0 0 0 2 true false false false false 0))
+    (let a
+      (DnsRecord "ns.crips" TYPE-A 1 300 (list 127 0 0 2) "" "" ""
+                 0 0 0 0 0 0 (list) 0 0 0))
+    (let aaaa
+      (DnsRecord "ns.crips" TYPE-AAAA 1 300
+                 (list 0x20 0x01 0x0d 0xb8 0 0 0 0 0 0 0 0 0 0 0 2)
+                 "" "" "" 0 0 0 0 0 0 (list) 0 0 0))
+    (let msg (DnsMessage hdr (list) (list) (list) (list a aaaa)))
+    (let servers (glue-servers msg "." (list "ns.crips") 25355))
+    (println (format "glue=~a,~a,~a"
+                     (len servers)
+                     (get (at servers 0) host)
+                     (get (at servers 1) host))))
+
+  (cane write-fixtures () -> ()
+    (var root-zone
+      (text-concat
+        "$ORIGIN .\n$TTL 3600\n"
+        "@ IN SOA root.crips. hostmaster.crips. 1 3600 600 86400 60\n"
+        "@ IN NS ns.root.crips.\n"
+        "ns.root.crips. IN A 127.0.0.1\n"
+        "crips. IN NS ns.crips.\n"
+        "big. IN NS ns.crips.\n"
+        "ns.crips. IN A 127.0.0.2\n"))
+    (var ri 1)
+    (while (<= ri 40)
+      (put! root-zone
+            (text-concat root-zone
+                         (format "bigroot. IN A 198.51.100.~a\n" ri)))
+      (put! ri (+ ri 1)))
+    (let crips-zone
+      (text-concat
+        "$ORIGIN crips.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 2 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "ns IN A 127.0.0.2\n"
+        "www IN A 192.0.2.10\n"
+        "alias IN CNAME www.crips.\n"
+        "txt IN TXT \"hello\" \"world\"\n"
+        "_sip._tcp IN SRV 10 20 5060 sip.crips.\n"
+        "sip IN A 192.0.2.20\n"))
+    (var big-zone
+      (text-concat
+        "$ORIGIN big.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 1 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"))
+    (var i 1)
+    (while (<= i 40)
+      (put! big-zone
+            (text-concat big-zone
+                         (format "b IN A 198.51.100.~a\n" i)))
+      (put! i (+ i 1)))
+    (let root-conf
+      (text-concat
+        "server:\n"
+        "  interface: 127.0.0.1\n"
+        "  interface: ::1\n"
+        "  port: 25355\n"
+        "  verbosity: 0\n"
+        "  username: \"\"\n"
+        "  chroot: \"\"\n"
+        "  directory: \".\"\n"
+        "  pidfile: \"\"\n"
+        "  use-syslog: no\n"
+        "  logfile: \"\"\n"
+        "  access-control: 127.0.0.0/8 allow\n"
+        "  access-control: ::1 allow\n"
+        "  module-config: \"iterator\"\n\n"
+        "auth-zone:\n"
+        "  name: \".\"\n"
+        "  zonefile: \".work/dns/features/root.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n"))
+    (let auth-conf
+      (text-concat
+        "server:\n"
+        "  interface: 127.0.0.2\n"
+        "  port: 25355\n"
+        "  verbosity: 0\n"
+        "  username: \"\"\n"
+        "  chroot: \"\"\n"
+        "  directory: \".\"\n"
+        "  pidfile: \"\"\n"
+        "  use-syslog: no\n"
+        "  logfile: \"\"\n"
+        "  access-control: 127.0.0.0/8 allow\n"
+        "  module-config: \"iterator\"\n\n"
+        "auth-zone:\n"
+        "  name: \"crips.\"\n"
+        "  zonefile: \".work/dns/features/crips.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"big.\"\n"
+        "  zonefile: \".work/dns/features/big.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n"))
+    (write-or-panic ".work/dns/features/root.zone" root-zone)
+    (write-or-panic ".work/dns/features/crips.zone" crips-zone)
+    (write-or-panic ".work/dns/features/big.zone" big-zone)
+    (write-or-panic ".work/dns/features/root.conf" root-conf)
+    (write-or-panic ".work/dns/features/auth.conf" auth-conf)
+    ())
+
+  (cane run-child-cache () -> ()
+    (match (dns-resolve "www.crips")
+      ((Ok ip) (println (format "cache-www=~a" ip)))
+      ((Err e) (println (format "cache-www=err:~a" (get e message)))))
+    (match (dns-resolve "alias.crips")
+      ((Ok ip) (println (format "cache-alias=~a" ip)))
+      ((Err e) (println (format "cache-alias=err:~a" (get e message)))))
+    (match (dns-resolve "missing.crips")
+      ((Ok ip) (println (format "cache-missing=~a" ip)))
+      ((Err e) (println (format "cache-missing=~a" (get e message))))))
+
+  (cane run-parent ((self (view Text))) -> ()
+    (system "mkdir -p .work/dns/features && rm -f .work/dns/features/*.pid .work/dns/features/*.log .work/dns/features/*.out .work/dns/features/cache")
+    (write-fixtures)
+    (system "timeout 8 unbound -d -c .work/dns/features/root.conf > .work/dns/features/root.log 2>&1 & echo $! > .work/dns/features/root.pid")
+    (system "timeout 8 unbound -d -c .work/dns/features/auth.conf > .work/dns/features/auth.log 2>&1 & echo $! > .work/dns/features/auth.pid")
+    (sleep-ms 300)
+    (let has-v6-loopback (== (system "grep -q ' lo$' /proc/net/if_inet6 2>/dev/null") 0))
+    (check-parser)
+    (let cfg (config-new (list "127.0.0.1:25355") 25355 3000 0 16))
+    (var cache (cache-new))
+    (match (resolve-type cfg cache "txt.crips" TYPE-TXT)
+      ((Ok recs)
+        (do
+          (if (> (len recs) 0)
+              (do
+                (let ss (record-txt (at recs 0)))
+                (println (format "txt=~a,~a,~a"
+                                 (len recs) (len ss)
+                                 (if (> (len ss) 1) (at ss 1) ""))))
+              (println "txt=0"))))
+      ((Err e) (println (format "txt=err:~a" (get e message)))))
+    (match (resolve-type cfg cache "_sip._tcp.crips" TYPE-SRV)
+      ((Ok recs)
+        (do
+          (if (> (len recs) 0)
+              (do
+                (let r (at recs 0))
+                (println (format "srv=~a,~a,~a,~a"
+                                 (record-srv-priority r) (record-srv-weight r)
+                                 (record-srv-port r) (get r target))))
+              (println "srv=0"))))
+      ((Err e) (println (format "srv=err:~a" (get e message)))))
+    (let cfg512 (config-with-edns-udp cfg 512))
+    (var cache512 (cache-new))
+    (match (resolve-type cfg512 cache512 "b.big" TYPE-A)
+      ((Ok recs) (println (format "truncated-fallback=~a" (len recs))))
+      ((Err e) (println (format "truncated-fallback=err:~a" (get e message)))))
+    (let cfgfb (config-new (list "[::1]:25355" "127.0.0.1:25355") 25355 3000 0 16))
+    (var cachefb (cache-new))
+    (match (resolve-a cfgfb cachefb "www.crips")
+      ((Ok recs)
+        (if (> (len recs) 0)
+            (println (format "v6-fallback=~a" (record-ipv4 (at recs 0))))
+            (println "v6-fallback=nodata")))
+      ((Err e) (println (format "v6-fallback=err:~a" (get e message)))))
+    (let cfg6 (config-new (list "[::1]:25355") 25355 1000 0 16))
+    (var cache6 (cache-new))
+    (match (resolve-a cfg6 cache6 "www.crips")
+      ((Ok recs)
+        (do
+          (if has-v6-loopback
+              (do
+                (assert (> (len recs) 0))
+                (assert (== (record-ipv4 (at recs 0)) "192.0.2.10")))
+              ())
+          (println "ipv6-loopback=checked")))
+      ((Err e)
+        (if has-v6-loopback
+            (panic (text-concat "ipv6 loopback query failed: " (get e message)))
+            (println "ipv6-loopback=checked"))))
+    (if has-v6-loopback
+        (do
+          (let cfg6tcp (config-with-edns-udp cfg6 512))
+          (var cache6tcp (cache-new))
+          (match (resolve-type cfg6tcp cache6tcp "bigroot" TYPE-A)
+            ((Ok recs)
+              (assert (> (len recs) 0))
+              (println "ipv6-tcp=checked"))
+            ((Err e)
+              (panic (text-concat "ipv6 tcp fallback failed: " (get e message))))))
+        (println "ipv6-tcp=checked"))
+    (let child1
+      (text-concat
+        "CRIPS_DNS_ROOTS=127.0.0.1:25355 CRIPS_DNS_PORT=25355 "
+        "CRIPS_DNS_TIMEOUT_MS=2000 CRIPS_DNS_RETRIES=0 "
+        "CRIPS_DNS_CACHE_FILE=.work/dns/features/cache timeout 4 "
+        self " child-cache > .work/dns/features/child1.out 2>&1"))
+    (assert (== (system child1) 0))
+    (let out1 (read-or-panic ".work/dns/features/child1.out"))
+    (assert (text-contains out1 "cache-www=192.0.2.10"))
+    (assert (text-contains out1 "cache-alias=192.0.2.10"))
+    (assert (text-contains out1 "cache-missing=nxdomain"))
+    (println "cache-online=ok")
+    (system "for f in .work/dns/features/root.pid .work/dns/features/auth.pid; do if [ -f \"$f\" ]; then kill $(cat \"$f\") 2>/dev/null; fi; done; rm -f .work/dns/features/*.pid; true")
+    (sleep-ms 80)
+    (let child2
+      (text-concat
+        "CRIPS_DNS_ROOTS=127.0.0.1:1 CRIPS_DNS_PORT=1 "
+        "CRIPS_DNS_TIMEOUT_MS=800 CRIPS_DNS_RETRIES=0 "
+        "CRIPS_DNS_CACHE_FILE=.work/dns/features/cache timeout 4 "
+        self " child-cache > .work/dns/features/child2.out 2>&1"))
+    (assert (== (system child2) 0))
+    (let out2 (read-or-panic ".work/dns/features/child2.out"))
+    (assert (text-contains out2 "cache-www=192.0.2.10"))
+    (assert (text-contains out2 "cache-alias=192.0.2.10"))
+    (assert (text-contains out2 "cache-missing=nxdomain"))
+    (let cached (read-or-panic ".work/dns/features/cache"))
+    (assert (text-contains cached "E|"))
+    (println "cache-offline=ok")
+    (system "for f in .work/dns/features/root.pid .work/dns/features/auth.pid; do if [ -f \"$f\" ]; then kill $(cat \"$f\") 2>/dev/null; fi; done; rm -f .work/dns/features/*.pid; true")
+    (sleep-ms 20)
+    (println "cleanup=ok"))
+
+  (cane main () -> ()
+    (let argv (args))
+    (if (and (>= (len argv) 2) (== (at argv 1) "child-cache"))
+        (run-child-cache)
+        (run-parent (at argv 0)))))

@@ -2,8 +2,8 @@
   (export main)
   (use Concurrency
     (TcpListener TcpStream
-     tcp-listen tcp-local-port tcp-accept
-     tcp-recv! tcp-send! tcp-close!))
+      tcp-listen tcp-local-port tcp-accept
+      tcp-recv! tcp-send! tcp-close!))
   (use Storage (Entry load save lookup put-entry! remove!))
 
   (blueprint Reply
@@ -12,11 +12,11 @@
 
   (cane make-reply ((status (view Text)) (body (view Text))) -> Reply
     (Reply (text-slice status 0 (text-len status))
-           (text-slice body 0 (text-len body))))
+      (text-slice body 0 (text-len body))))
 
   (cane respond ((status (view Text)) (body (view Text))) -> Text
     (format "HTTP/1.1 ~a\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ~a\r\nConnection: close\r\n\r\n~a"
-            status (text-len body) body))
+      status (text-len body) body))
 
   (cane parse-pos ((s (view Text)) (fallback Int)) -> Int
     (match (parse-int (text-trim s))
@@ -29,43 +29,43 @@
       ((Err _) false)))
 
   (cane route ((method (view Text)) (path (view Text)) (body (view Text))
-               (entries (edit (List Entry))) (store-path (view Text))) -> Reply
+      (entries (edit (List Entry))) (store-path (view Text))) -> Reply
     (if (and (== method "GET") (== path "/health"))
-        (make-reply "200 OK" "ok")
-        (if (and (== method "GET") (== path "/keys"))
-            (do
-              (var out "")
-              (var i 0)
-              (while (< i (len entries))
-                (let entry (at entries i))
-                (if (> i 0) (put! out (text-concat out "\n")) ())
-                (put! out (text-concat out (get entry key)))
-                (put! i (+ i 1)))
-              (make-reply "200 OK" out))
-            (if (text-starts-with path "/kv/")
+      (make-reply "200 OK" "ok")
+      (if (and (== method "GET") (== path "/keys"))
+        (do
+          (var out "")
+          (var i 0)
+          (while (< i (len entries))
+            (let entry (at entries i))
+            (if (> i 0) (put! out (text-concat out "\n")) ())
+            (put! out (text-concat out (get entry key)))
+            (put! i (+ i 1)))
+          (make-reply "200 OK" out))
+        (if (text-starts-with path "/kv/")
+          (do
+            (let key (text-slice path 4 (text-len path)))
+            (if (== method "GET")
+              (match (lookup entries key)
+                ((Some value) (make-reply "200 OK" value))
+                ((None) (make-reply "404 Not Found" "missing")))
+              (if (== method "PUT")
                 (do
-                  (let key (text-slice path 4 (text-len path)))
-                  (if (== method "GET")
-                      (match (lookup entries key)
-                        ((Some value) (make-reply "200 OK" value))
-                        ((None) (make-reply "404 Not Found" "missing")))
-                      (if (== method "PUT")
-                          (do
-                            (let value (text-slice body 0 (text-len body)))
-                            (put-entry! entries key value)
-                            (if (persist store-path entries)
-                                (make-reply "200 OK" "ok")
-                                (make-reply "500 Internal Server Error" "storage failure")))
-                          (if (== method "DELETE")
-                              (do
-                                (let removed (remove! entries key))
-                                (if (persist store-path entries)
-                                    (if removed
-                                        (make-reply "200 OK" "removed")
-                                        (make-reply "404 Not Found" "missing"))
-                                    (make-reply "500 Internal Server Error" "storage failure")))
-                              (make-reply "405 Method Not Allowed" "method not allowed")))))
-                (make-reply "404 Not Found" "not found")))))
+                  (let value (text-slice body 0 (text-len body)))
+                  (put-entry! entries key value)
+                  (if (persist store-path entries)
+                    (make-reply "200 OK" "ok")
+                    (make-reply "500 Internal Server Error" "storage failure")))
+                (if (== method "DELETE")
+                  (do
+                    (let removed (remove! entries key))
+                    (if (persist store-path entries)
+                      (if removed
+                        (make-reply "200 OK" "removed")
+                        (make-reply "404 Not Found" "missing"))
+                      (make-reply "500 Internal Server Error" "storage failure")))
+                  (make-reply "405 Method Not Allowed" "method not allowed")))))
+          (make-reply "404 Not Found" "not found")))))
 
   (cane main () -> ()
     (let argv (args))
@@ -76,18 +76,18 @@
     (while (< i (len argv))
       (let arg (at argv i))
       (if (text-starts-with arg "--port=")
-          (put! port (parse-pos (text-slice arg 7 (text-len arg)) 8080))
-          (if (text-starts-with arg "--max-requests=")
-              (put! max-requests (parse-pos (text-slice arg 15 (text-len arg)) 0))
-              (if (text-starts-with arg "--store=")
-                  (put! store-path (text-slice arg 8 (text-len arg)))
-                  (if (or (== arg "-h") (== arg "--help"))
-                      (do
-                        (println "usage: http_service [--port=N] [--store=path] [--max-requests=N]")
-                        (return))
-                      (do
-                        (println (text-concat "unknown option: " arg))
-                        (panic "invalid option"))))))
+        (put! port (parse-pos (text-slice arg 7 (text-len arg)) 8080))
+        (if (text-starts-with arg "--max-requests=")
+          (put! max-requests (parse-pos (text-slice arg 15 (text-len arg)) 0))
+          (if (text-starts-with arg "--store=")
+            (put! store-path (text-slice arg 8 (text-len arg)))
+            (if (or (== arg "-h") (== arg "--help"))
+              (do
+                (println "usage: http_service [--port=N] [--store=path] [--max-requests=N]")
+                (return))
+              (do
+                (println (text-concat "unknown option: " arg))
+                (panic "invalid option"))))))
       (put! i (+ i 1)))
     (var entries (list))
     (match (load store-path)
@@ -96,37 +96,37 @@
     (let listener (tcp-listen port))
     (let actual-port (tcp-local-port listener))
     (if (< actual-port 0)
-        (do
-          (println "cannot bind HTTP port")
-          (panic "listen failed"))
-        ())
+      (do
+        (println "cannot bind HTTP port")
+        (panic "listen failed"))
+      ())
     (println (format "http_service listening port=~a store=~a" actual-port store-path))
     (var handled 0)
     (var running true)
     (while running
       (if (and (> max-requests 0) (>= handled max-requests))
-          (put! running false)
-          (do
-            (let stream (tcp-accept listener))
-            (let request (tcp-recv! stream 16384))
-            (if (empty? request)
-                (do
-                  (tcp-close! stream)
-                  (put! handled (+ handled 1)))
-                (do
-                  (let lines (text-split request "\r\n"))
-                  (let first-line (at lines 0))
-                  (let parts (text-split first-line " "))
-                  (var method "GET")
-                  (var path "/")
-                  (if (>= (len parts) 1) (put! method (at parts 0)) ())
-                  (if (>= (len parts) 2) (put! path (at parts 1)) ())
-                  (let body-parts (text-split request "\r\n\r\n"))
-                  (let body (if (>= (len body-parts) 2) (at body-parts 1) ""))
-                  (let reply (route method path body entries store-path))
-                  (let payload (respond (get reply status) (get reply body)))
-                  (let sent (tcp-send! stream payload))
-                  (tcp-close! stream)
-                  (println (format "HTTP ~a ~a ~a" method path (get reply status)))
-                  (put! handled (+ handled 1)))))))
+        (put! running false)
+        (do
+          (let stream (tcp-accept listener))
+          (let request (tcp-recv! stream 16384))
+          (if (empty? request)
+            (do
+              (tcp-close! stream)
+              (put! handled (+ handled 1)))
+            (do
+              (let lines (text-split request "\r\n"))
+              (let first-line (at lines 0))
+              (let parts (text-split first-line " "))
+              (var method "GET")
+              (var path "/")
+              (if (>= (len parts) 1) (put! method (at parts 0)) ())
+              (if (>= (len parts) 2) (put! path (at parts 1)) ())
+              (let body-parts (text-split request "\r\n\r\n"))
+              (let body (if (>= (len body-parts) 2) (at body-parts 1) ""))
+              (let reply (route method path body entries store-path))
+              (let payload (respond (get reply status) (get reply body)))
+              (let sent (tcp-send! stream payload))
+              (tcp-close! stream)
+              (println (format "HTTP ~a ~a ~a" method path (get reply status)))
+              (put! handled (+ handled 1)))))))
     (println (format "http_service served ~a requests" handled))))

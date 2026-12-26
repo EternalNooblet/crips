@@ -1,6 +1,6 @@
 (set Testing
   (export Suite suite-new pass! fail! check check-int check-text check-bool
-          suite-passed suite-failed suite-ok? suite-summary)
+    suite-passed suite-failed suite-ok? suite-summary)
 
   (blueprint Suite
     (passed Int)
@@ -21,8 +21,8 @@
 
   (cane check ((suite (edit Suite)) (name (view Text)) (ok Bool)) -> Bool
     (if ok
-        (do (pass! suite name) true)
-        (do (fail! suite name) false)))
+      (do (pass! suite name) true)
+      (do (fail! suite name) false)))
 
   (cane check-int ((suite (edit Suite)) (name (view Text)) (actual Int) (expected Int)) -> Bool
     (check suite name (== actual expected)))

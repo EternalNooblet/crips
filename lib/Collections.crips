@@ -9,15 +9,15 @@
 
   (cane max-int ((xs (view (List Int))) (fallback Int)) -> Int
     (if (empty? xs)
-        fallback
-        (do
-          (var best (at xs 0))
-          (var i 1)
-          (while (< i (len xs))
-            (let v (at xs i))
-            (if (> v best) (put! best v) ())
-            (put! i (+ i 1)))
-          best)))
+      fallback
+      (do
+        (var best (at xs 0))
+        (var i 1)
+        (while (< i (len xs))
+          (let v (at xs i))
+          (if (> v best) (put! best v) ())
+          (put! i (+ i 1)))
+        best)))
 
   (cane contains-int ((xs (view (List Int))) (want Int)) -> Bool
     (var found false)

@@ -1,0 +1,110 @@
+(set Ipv6LoopbackDemo
+  (export main)
+  (use Concurrency
+    (TcpListener TcpStream tcp-listen tcp-local-port tcp-close!
+     tcp-accept tcp-send! tcp-recv! tcp-connect))
+  (use Async
+    (UdpSocket
+     udp-bind udp-local-port udp-close! udp-send-async udp-recv-async-timeout
+     tcp-connect-async tcp-accept-async tcp-send-async tcp-recv-async))
+  (use Time (sleep))
+
+  (cane udp-round ((s1 (view UdpSocket)) (s2 (view UdpSocket))
+                   (host (view Text)) (msg (view Text))) -> Bool
+    (match (udp-send-async s1 host (udp-local-port s2) msg)
+      ((Ok _)
+        (match (udp-recv-async-timeout s2 32 500)
+          ((Ok got) (== got msg))
+          ((Err _) false)))
+      ((Err _) false)))
+
+  (cane tcp-round-sync ((host (view Text)) (payload (view Text))) -> Bool
+    (let l (tcp-listen 0))
+    (let port (tcp-local-port l))
+    (let srv (spawn (cane () -> Int
+      (let st (tcp-accept l))
+      (let got (tcp-recv! st 16))
+      (tcp-send! st "pong")
+      (tcp-close! st)
+      (if (== got payload) 1 0))))
+    (sleep 10)
+    (let stream (tcp-connect host port))
+    (let sent (tcp-send! stream payload))
+    (let got (tcp-recv! stream 16))
+    (tcp-close! stream)
+    (let joined (await srv))
+    (and sent (and (== got "pong") (== joined 1))))
+
+  (cane tcp-round-async ((host (view Text)) (payload (view Text))) -> Bool
+    (let l (tcp-listen 0))
+    (let port (tcp-local-port l))
+    (let srv (spawn (cane () -> Int
+      (match (tcp-accept-async l)
+        ((Ok st)
+          (let got (match (tcp-recv-async st 16)
+            ((Ok t) t)
+            ((Err _) "?")))
+          (tcp-send-async st "pong")
+          (tcp-close! st)
+          (if (== got payload) 1 0))
+        ((Err _) 0)))))
+    (sleep 10)
+    (match (tcp-connect-async host port)
+      ((Ok stream)
+        (let sent (match (tcp-send-async stream payload)
+          ((Ok _) true)
+          ((Err _) false)))
+        (let got (match (tcp-recv-async stream 16)
+          ((Ok t) t)
+          ((Err _) "?")))
+        (tcp-close! stream)
+        (let joined (await srv))
+        (and sent (and (== got "pong") (== joined 1))))
+      ((Err _) false)))
+
+  (cane main () -> ()
+    (let has-v6-loopback
+      (== (system "grep -q ' lo$' /proc/net/if_inet6 2>/dev/null") 0))
+    (match (udp-bind 0)
+      ((Ok s1)
+        (match (udp-bind 0)
+          ((Ok s2)
+            (do
+              (assert (udp-round s1 s2 "127.0.0.1" "v4-udp"))
+              (assert (udp-round s1 s2 "localhost" "localhost-udp"))
+              (if has-v6-loopback
+                  (do
+                    (assert (udp-round s1 s2 "::1" "v6-udp"))
+                    (assert (udp-round s1 s2 "[::1]" "v6-bracket-udp"))
+                    (assert (udp-round s1 s2 "::ffff:127.0.0.1" "v6-mapped-udp")))
+                  ())
+              (match (udp-send-async s1 ":::" (udp-local-port s2) "bad")
+                ((Err _) ())
+                ((Ok _) (panic "malformed IPv6 literal was accepted")))
+              (match (udp-send-async s1 "300.1.1.1" (udp-local-port s2) "bad")
+                ((Err _) ())
+                ((Ok _) (panic "malformed IPv4 literal was accepted")))
+              (udp-close! s1)
+              (udp-close! s2)
+              ()))
+          ((Err e) (panic (text-concat "udp bind failed: " (get e message))))))
+      ((Err e) (panic (text-concat "udp bind failed: " (get e message)))))
+    (println "ipv4-udp=checked")
+    (println "ipv6-udp=checked")
+    (println "ipv6-udp-bracket=checked")
+    (println "invalid-host=checked")
+    (assert (tcp-round-sync "127.0.0.1" "sync-v4"))
+    (assert (tcp-round-sync "localhost" "sync-localhost"))
+    (assert (tcp-round-async "127.0.0.1" "async-v4"))
+    (assert (tcp-round-async "localhost" "async-localhost"))
+    (if has-v6-loopback
+        (do
+          (assert (tcp-round-sync "::1" "sync-v6"))
+          (assert (tcp-round-sync "[::1]" "sync-v6-bracket"))
+          (assert (tcp-round-async "::1" "async-v6"))
+          (assert (tcp-round-async "[::1]" "async-v6-bracket")))
+        ())
+    (println "ipv4-tcp=checked")
+    (println "ipv6-tcp=checked")
+    (println "ipv6-tcp-bracket=checked")
+    (println "done")))

@@ -1,0 +1,7 @@
+sha384=true,true
+hmac_hkdf384=true,true
+aes256=true,true
+aes256_gcm=true,true,true,true
+chacha20_poly1305=true,true,true
+p384=true,true,true,true,true
+rsa_pss_sha384=true,true,true,true

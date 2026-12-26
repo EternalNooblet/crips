@@ -1,0 +1,4 @@
+train=true,true,true
+raw=true,true,true,true,true,true
+fmt=true,true,true,true,true,true,true,true
+stream=true

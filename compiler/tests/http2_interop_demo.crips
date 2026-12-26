@@ -1,0 +1,59 @@
+(set Http2InteropDemo
+  (export main)
+  (use Concurrency (TcpListener TcpStream tcp-listen tcp-local-port tcp-accept tcp-close!))
+  (use Http (Header))
+  (use Https
+    (Http2Connection Http2Request
+     h2c-server-new h2c-server-next-request h2c-server-respond))
+  (use Time (sleep))
+
+  (cane read-text-or-empty ((path (view Text))) -> Text
+    (match (read-file path)
+      ((Ok t) t)
+      ((Err e) "")))
+
+  (cane main () -> ()
+    (let prep (system "mkdir -p .work/http2"))
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Int
+      (do
+        (var total 0)
+        (var conns 0)
+        (while (< conns 3)
+          (let s (tcp-accept listener))
+          (var h2 (h2c-server-new))
+          (var open true)
+          (while open
+            (match (h2c-server-next-request s h2)
+              ((Ok req)
+                (let path (get req path))
+                (match (h2c-server-respond s h2 (get req stream-id) 200
+                           (list (Header "x-interop" "yes"))
+                           (format "interop:~a" path))
+                  ((Ok _) (put! total (+ total 1)))
+                  ((Err e) (put! open false))))
+              ((Err e) (put! open false))))
+          (tcp-close! s)
+          (put! conns (+ conns 1)))
+        total))))
+    (sleep 30)
+    (let nrc (system (format "timeout 3 .tools/bin/nghttp -nv http://127.0.0.1:~a/nghttp > .work/http2/nghttp.log 2>&1" port)))
+    (let nlog (read-text-or-empty ".work/http2/nghttp.log"))
+    (let nok (and (== nrc 0) (text-contains nlog ":status: 200")))
+    (let hrc (system (format "timeout 3 .tools/bin/h2load -n 3 -c 1 -m 2 http://127.0.0.1:~a/h2load > .work/http2/h2load.log 2>&1" port)))
+    (let hlog (read-text-or-empty ".work/http2/h2load.log"))
+    (let hok (and (== hrc 0) (or (text-contains hlog "3 succeeded")
+                                 (text-contains hlog "succeeded: 3"))))
+    (let crc (system (format "timeout 3 curl -sS --http2-prior-knowledge -o .work/http2/h2c_body.tmp -w '%{http_version},%{http_code}' http://127.0.0.1:~a/curlh2c > .work/http2/h2c_meta.tmp 2> .work/http2/h2c_err.tmp" port)))
+    (let cmeta (text-trim (read-text-or-empty ".work/http2/h2c_meta.tmp")))
+    (let cbody (read-text-or-empty ".work/http2/h2c_body.tmp"))
+    (let cok (and (== crc 0) (== cmeta "2,200") (== cbody "interop:/curlh2c")))
+    (let sres (await server))
+    (let cleanup (system "rm -f .work/http2/h2c_body.tmp .work/http2/h2c_meta.tmp .work/http2/h2c_err.tmp"))
+    (println (format "nghttp=~a,h2load=~a,curl=~a,server=~a" nok hok cok sres))
+    (if (and (not nok) (not hok))
+        (do
+          (println (format "hlog=~a" hlog))
+          (println (format "nlog=~a" nlog)))
+        ())))

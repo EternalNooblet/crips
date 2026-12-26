@@ -1,0 +1,256 @@
+(set DnsDnssecDemo
+  (export main)
+  (use Dns
+    (DnsCache DnsConfig DnsResolution
+     TYPE-A TYPE-AAAA TYPE-TXT TYPE-SRV
+     config-new config-with-dnssec config-with-trust-anchor
+     cache-new resolve-a resolve-type resolve-type-report
+     record-ipv4 record-txt record-srv-port))
+
+  (cane write-or-panic ((path (view Text)) (content (view Text))) -> ()
+    (match (write-file path content)
+      ((Ok _) ())
+      ((Err e) (panic (text-concat "write failed: " (get e message))))))
+
+  (cane read-or-panic ((path (view Text))) -> Text
+    (match (read-file path)
+      ((Ok t) t)
+      ((Err e) (panic (get e message)))))
+
+  (cane write-fixtures () -> (List Text)
+    (let crips-zone
+      (text-concat
+        "$ORIGIN crips.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 2 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "ns IN A 127.0.0.2\n"
+        "www IN A 192.0.2.10\n"
+        "alias IN CNAME www.crips.\n"
+        "v6 IN AAAA 2001:db8::10\n"
+        "txt IN TXT \"hello\" \"world\"\n"
+        "_sip._tcp IN SRV 10 20 5060 sip.crips.\n"
+        "sip IN A 192.0.2.20\n"))
+    (let bogus-zone
+      (text-concat
+        "$ORIGIN bogus.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 2 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "good IN A 192.0.2.50\n"))
+    (let nsec3-zone
+      (text-concat
+        "$ORIGIN nsec3.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 2 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "www IN A 192.0.2.60\n"
+        "v6 IN AAAA 2001:db8::60\n"))
+    (let rsa-zone
+      (text-concat
+        "$ORIGIN rsa.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 2 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "www IN A 192.0.2.88\n"))
+    (let unsigned-zone
+      (text-concat
+        "$ORIGIN unsigned.\n$TTL 300\n"
+        "@ IN SOA ns.crips. hostmaster.crips. 1 3600 600 86400 60\n"
+        "@ IN NS ns.crips.\n"
+        "www IN A 192.0.2.77\n"))
+    (write-or-panic ".work/dns/dnssec/crips.zone" crips-zone)
+    (write-or-panic ".work/dns/dnssec/bogus.zone" bogus-zone)
+    (write-or-panic ".work/dns/dnssec/nsec3.zone" nsec3-zone)
+    (write-or-panic ".work/dns/dnssec/rsa.zone" rsa-zone)
+    (write-or-panic ".work/dns/dnssec/unsigned.zone" unsigned-zone)
+    (let kg
+      (text-concat
+        "cd .work/dns/dnssec && "
+        "ldns-keygen -r /dev/urandom -a ECDSAP256SHA256 -k . > kroot.name && "
+        "ldns-keygen -r /dev/urandom -a ECDSAP256SHA256 -k crips > kcrips.name && "
+        "ldns-keygen -r /dev/urandom -a ECDSAP256SHA256 -k bogus > kbogus.name && "
+        "ldns-keygen -r /dev/urandom -a ECDSAP256SHA256 -k nsec3 > knsec3.name && "
+        "ldns-keygen -r /dev/urandom -a RSASHA256 -b 1024 -k rsa > krsa.name"))
+    (assert (== (system kg) 0))
+    (let kroot (text-trim (read-or-panic ".work/dns/dnssec/kroot.name")))
+    (let kcrips (text-trim (read-or-panic ".work/dns/dnssec/kcrips.name")))
+    (let kbogus (text-trim (read-or-panic ".work/dns/dnssec/kbogus.name")))
+    (let knsec3 (text-trim (read-or-panic ".work/dns/dnssec/knsec3.name")))
+    (let krsa (text-trim (read-or-panic ".work/dns/dnssec/krsa.name")))
+    (let ds-cmd
+      (text-concat
+        "cd .work/dns/dnssec && "
+        "ldns-key2ds -2 -n " kroot ".key > root.ds && "
+        "ldns-key2ds -2 -n " kcrips ".key > crips.ds && "
+        "ldns-key2ds -2 -n " kbogus ".key > bogus.ds && "
+        "ldns-key2ds -2 -n " knsec3 ".key > nsec3.ds && "
+        "ldns-key2ds -2 -n " krsa ".key > rsa.ds"))
+    (assert (== (system ds-cmd) 0))
+    (let root-zone
+      (text-concat
+        "$ORIGIN .\n$TTL 3600\n"
+        "@ IN SOA root.crips. hostmaster.crips. 1 3600 600 86400 60\n"
+        "@ IN NS ns.root.crips.\n"
+        "ns.root.crips. IN A 127.0.0.1\n"
+        "crips. IN NS ns.crips.\n"
+        (text-trim (read-or-panic ".work/dns/dnssec/crips.ds")) "\n"
+        "bogus. IN NS ns.crips.\n"
+        (text-trim (read-or-panic ".work/dns/dnssec/bogus.ds")) "\n"
+        "nsec3. IN NS ns.crips.\n"
+        (text-trim (read-or-panic ".work/dns/dnssec/nsec3.ds")) "\n"
+        "rsa. IN NS ns.crips.\n"
+        (text-trim (read-or-panic ".work/dns/dnssec/rsa.ds")) "\n"
+        "unsigned. IN NS ns.crips.\n"
+        "ns.crips. IN A 127.0.0.2\n"))
+    (write-or-panic ".work/dns/dnssec/root.zone" root-zone)
+    (let sign-cmd
+      (text-concat
+        "cd .work/dns/dnssec && "
+        "ldns-signzone -o . -f root.signed root.zone " kroot " && "
+        "ldns-signzone -o crips. -f crips.signed crips.zone " kcrips " && "
+        "ldns-signzone -o bogus. -f bogus.signed bogus.zone " kbogus " && "
+        "ldns-signzone -n -o nsec3. -f nsec3.signed nsec3.zone " knsec3 " && "
+        "ldns-signzone -o rsa. -f rsa.signed rsa.zone " krsa))
+    (assert (== (system sign-cmd) 0))
+    (let signed-bogus (read-or-panic ".work/dns/dnssec/bogus.signed"))
+    (write-or-panic ".work/dns/dnssec/bogus.signed"
+                    (text-concat signed-bogus "bad.bogus. 300 IN A 192.0.2.99\n"))
+    (let root-conf
+      (text-concat
+        "server:\n"
+        "  interface: 127.0.0.1\n"
+        "  port: 25356\n"
+        "  verbosity: 0\n"
+        "  username: \"\"\n"
+        "  chroot: \"\"\n"
+        "  directory: \".\"\n"
+        "  pidfile: \"\"\n"
+        "  use-syslog: no\n"
+        "  logfile: \"\"\n"
+        "  access-control: 127.0.0.0/8 allow\n"
+        "  module-config: \"iterator\"\n\n"
+        "auth-zone:\n"
+        "  name: \".\"\n"
+        "  zonefile: \".work/dns/dnssec/root.signed\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n"))
+    (let auth-conf
+      (text-concat
+        "server:\n"
+        "  interface: 127.0.0.2\n"
+        "  port: 25356\n"
+        "  verbosity: 0\n"
+        "  username: \"\"\n"
+        "  chroot: \"\"\n"
+        "  directory: \".\"\n"
+        "  pidfile: \"\"\n"
+        "  use-syslog: no\n"
+        "  logfile: \"\"\n"
+        "  access-control: 127.0.0.0/8 allow\n"
+        "  module-config: \"iterator\"\n\n"
+        "auth-zone:\n"
+        "  name: \"crips.\"\n"
+        "  zonefile: \".work/dns/dnssec/crips.signed\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"bogus.\"\n"
+        "  zonefile: \".work/dns/dnssec/bogus.signed\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"nsec3.\"\n"
+        "  zonefile: \".work/dns/dnssec/nsec3.signed\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"rsa.\"\n"
+        "  zonefile: \".work/dns/dnssec/rsa.signed\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n\n"
+        "auth-zone:\n"
+        "  name: \"unsigned.\"\n"
+        "  zonefile: \".work/dns/dnssec/unsigned.zone\"\n"
+        "  for-downstream: yes\n"
+        "  for-upstream: no\n"))
+    (write-or-panic ".work/dns/dnssec/root.conf" root-conf)
+    (write-or-panic ".work/dns/dnssec/auth.conf" auth-conf)
+    (list (text-trim (read-or-panic ".work/dns/dnssec/root.ds"))))
+
+  (cane ipv4-first ((r (view DnsResolution))) -> Text
+    (let recs (get r records))
+    (if (> (len recs) 0)
+        (record-ipv4 (at recs 0))
+        ""))
+
+  (cane run-parent () -> ()
+    (system "mkdir -p .work/dns/dnssec && rm -f .work/dns/dnssec/K* .work/dns/dnssec/*.name .work/dns/dnssec/*.ds .work/dns/dnssec/*.signed .work/dns/dnssec/*.zone .work/dns/dnssec/*.conf .work/dns/dnssec/*.pid .work/dns/dnssec/*.log")
+    (let anchors (write-fixtures))
+    (let anchor (at anchors 0))
+    (system "timeout 8 unbound -d -c .work/dns/dnssec/root.conf > .work/dns/dnssec/root.log 2>&1 & echo $! > .work/dns/dnssec/root.pid")
+    (system "timeout 8 unbound -d -c .work/dns/dnssec/auth.conf > .work/dns/dnssec/auth.log 2>&1 & echo $! > .work/dns/dnssec/auth.pid")
+    (sleep-ms 300)
+    (let cfg0 (config-new (list "127.0.0.1:25356") 25356 4000 0 16))
+    (let cfg1 (config-with-dnssec cfg0 true))
+    (let cfg (config-with-trust-anchor cfg1 anchor))
+    (var cache (cache-new))
+    (let r-www (resolve-type-report cfg cache "www.crips" TYPE-A))
+    (println (format "dns-www=~a,~a" (get r-www validation) (ipv4-first r-www)))
+    (let r-alias (resolve-type-report cfg cache "alias.crips" TYPE-A))
+    (println (format "dns-alias=~a,~a" (get r-alias validation) (ipv4-first r-alias)))
+    (let r-nx (resolve-type-report cfg cache "missing.crips" TYPE-A))
+    (println (format "dns-nxdomain=~a,~a,~a"
+                     (get r-nx validation) (get r-nx rcode) (get r-nx error)))
+    (let r-nodata (resolve-type-report cfg cache "v6.crips" TYPE-A))
+    (println (format "dns-nodata=~a,~a"
+                     (get r-nodata validation) (get r-nodata error)))
+    (let r-txt (resolve-type-report cfg cache "txt.crips" TYPE-TXT))
+    (let txts (if (> (len (get r-txt records)) 0)
+                  (record-txt (at (get r-txt records) 0))
+                  (list)))
+    (println (format "dns-txt=~a,~a"
+                     (get r-txt validation)
+                     (if (> (len txts) 0) (at txts 0) "")))
+    (let r-srv (resolve-type-report cfg cache "_sip._tcp.crips" TYPE-SRV))
+    (println (format "dns-srv=~a,~a"
+                     (get r-srv validation)
+                     (if (> (len (get r-srv records)) 0)
+                         (int->text (record-srv-port (at (get r-srv records) 0)))
+                         "")))
+    (let r-nsec3 (resolve-type-report cfg cache "www.nsec3" TYPE-A))
+    (println (format "dns-nsec3=~a,~a"
+                     (get r-nsec3 validation) (ipv4-first r-nsec3)))
+    (let r-nsec3nx (resolve-type-report cfg cache "missing.nsec3" TYPE-A))
+    (println (format "dns-nsec3-nx=~a,~a"
+                     (get r-nsec3nx validation) (get r-nsec3nx rcode)))
+    (let r-bogus (resolve-type-report cfg cache "bad.bogus" TYPE-A))
+    (println (format "dns-bogus=~a,~a"
+                     (get r-bogus validation)
+                     (if (text-contains (get r-bogus error) "dnssec bogus")
+                         "err"
+                         (get r-bogus error))))
+    (match (resolve-a cfg cache "bad.bogus")
+      ((Ok _) (println "dns-bogus-api=unexpected-ok"))
+      ((Err e) (println (format "dns-bogus-api=~a" (get e message)))))
+    (let r-rsa (resolve-type-report cfg cache "www.rsa" TYPE-A))
+    (println (format "dns-rsa=~a,~a"
+                     (get r-rsa validation) (ipv4-first r-rsa)))
+    (let r-unsigned (resolve-type-report cfg cache "www.unsigned" TYPE-A))
+    (println (format "dns-unsigned=~a,~a"
+                     (get r-unsigned validation) (ipv4-first r-unsigned)))
+    (let dead0 (config-new (list "127.0.0.1:1") 1 500 0 16))
+    (let dead1 (config-with-dnssec dead0 true))
+    (let dead (config-with-trust-anchor dead1 anchor))
+    (let r-cache (resolve-type-report dead cache "www.crips" TYPE-A))
+    (println (format "dns-cache=~a,~a"
+                     (get r-cache validation) (ipv4-first r-cache)))
+    (let r-cache-nx (resolve-type-report dead cache "missing.crips" TYPE-A))
+    (println (format "dns-cache-nx=~a,~a"
+                     (get r-cache-nx validation) (get r-cache-nx rcode)))
+    (let r-cache-insec (resolve-type-report dead cache "www.unsigned" TYPE-A))
+    (println (format "dns-cache-insecure=~a,~a"
+                     (get r-cache-insec validation) (ipv4-first r-cache-insec)))
+    (system "for f in .work/dns/dnssec/root.pid .work/dns/dnssec/auth.pid; do if [ -f \"$f\" ]; then kill $(cat \"$f\") 2>/dev/null; fi; done; rm -f .work/dns/dnssec/*.pid; true")
+    (sleep-ms 20)
+    (println "cleanup=ok"))
+
+  (cane main () -> ()
+    (run-parent))
+  )

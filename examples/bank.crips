@@ -10,10 +10,10 @@
 
   (cane withdraw ((a (edit Account)) (amount Int)) -> (Outcome Int)
     (if (>= (get a balance) amount)
-        (do
-          (put! a balance (- (get a balance) amount))
-          (Ok (get a balance)))
-        (Err (problem "insufficient" amount))))
+      (do
+        (put! a balance (- (get a balance) amount))
+        (Ok (get a balance)))
+      (Err (problem "insufficient" amount))))
 
   (cane spend ((a (edit Account)) (amount Int)) -> (Outcome Text)
     (let left (? (withdraw a amount)))

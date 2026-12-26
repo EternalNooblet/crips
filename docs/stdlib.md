@@ -8,7 +8,7 @@ Source: `lib/Aes.crips`
 
 ## Exports
 
-`aes128-encrypt-block`, `aes128-decrypt-block`, `aes128-encrypt-cbc`, `aes128-decrypt-cbc`, `aes128-gcm-encrypt`, `aes128-gcm-decrypt`
+`aes128-encrypt-block`, `aes128-decrypt-block`, `aes128-encrypt-cbc`, `aes128-decrypt-cbc`, `aes128-gcm-encrypt`, `aes128-gcm-decrypt`, `aes256-encrypt-block`, `aes256-decrypt-block`, `aes256-encrypt-cbc`, `aes256-decrypt-cbc`, `aes256-gcm-encrypt`, `aes256-gcm-decrypt`, `chacha20-block`, `chacha20-poly1305-encrypt`, `chacha20-poly1305-decrypt`
 
 ## Functions
 
@@ -29,9 +29,17 @@ Source: `lib/Aes.crips`
 - `inv-sub-all((st (view (List Int)))) -> (List Int)`
 - `aes128-encrypt-block((key (view (List Int))) (block (view (List Int)))) -> (List Int)`
 - `aes128-decrypt-block((key (view (List Int))) (block (view (List Int)))) -> (List Int)`
+- `expand-key-256((key (view (List Int)))) -> (List Int)`
+- `aes256-encrypt-block((key (view (List Int))) (block (view (List Int)))) -> (List Int)`
+- `aes256-decrypt-block((key (view (List Int))) (block (view (List Int)))) -> (List Int)`
 - `xor-block((a (view (List Int))) (b (view (List Int)))) -> (List Int)`
 - `aes128-encrypt-cbc((key (view (List Int))) (iv (view (List Int))) (data (view (List Int)))) -> (List Int)`
 - `aes128-decrypt-cbc((key (view (List Int))) (iv (view (List Int))) (data (view (List Int)))) -> (List Int)`
+- `aes-block-encrypt-for-key((key (view (List Int))) (block (view (List Int)))) -> (List Int)`
+- `aes-block-decrypt-for-key((key (view (List Int))) (block (view (List Int)))) -> (List Int)`
+- `aes-gcm-cbc-core-n((key (view (List Int))) (iv (view (List Int))) (data (view (List Int))) (enc Bool)) -> (List Int)`
+- `aes256-encrypt-cbc((key (view (List Int))) (iv (view (List Int))) (data (view (List Int)))) -> (List Int)`
+- `aes256-decrypt-cbc((key (view (List Int))) (iv (view (List Int))) (data (view (List Int)))) -> (List Int)`
 - `gcm-append-bytes((dst (edit (List Int))) (src (view (List Int)))) -> ()`
 - `gcm-block-to-words((bs (view (List Int)))) -> (List Int)`
 - `gcm-words-to-block((ws (view (List Int)))) -> (List Int)`
@@ -46,6 +54,21 @@ Source: `lib/Aes.crips`
 - `gcm-bytes-equal?((a (view (List Int))) (b (view (List Int)))) -> Bool`
 - `aes128-gcm-encrypt((key (view (List Int))) (iv (view (List Int))) (aad (view (List Int))) (plaintext (view (List Int)))) -> (List Int)`
 - `aes128-gcm-decrypt((key (view (List Int))) (iv (view (List Int))) (aad (view (List Int))) (data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `aes256-gcm-encrypt((key (view (List Int))) (iv (view (List Int))) (aad (view (List Int))) (plaintext (view (List Int)))) -> (List Int)`
+- `aes256-gcm-decrypt((key (view (List Int))) (iv (view (List Int))) (aad (view (List Int))) (data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `chacha-rotl32((x Int) (n Int)) -> Int`
+- `chacha-qr((x (edit (List Int))) (a Int) (b Int) (c Int) (d Int)) -> ()`
+- `chacha-read32le((bs (view (List Int))) (off Int)) -> Int`
+- `chacha-store32le((dst (edit (List Int))) (v Int)) -> ()`
+- `chacha20-block((key (view (List Int))) (nonce (view (List Int))) (counter Int)) -> (List Int)`
+- `chacha20-xor((key (view (List Int))) (nonce (view (List Int))) (counter Int) (data (view (List Int)))) -> (List Int)`
+- `poly-read32le((bs (view (List Int))) (off Int)) -> Int`
+- `poly1305-tag((key (view (List Int))) (msg (view (List Int)))) -> (List Int)`
+- `aead-pad16((dst (edit (List Int))) (data (view (List Int)))) -> ()`
+- `aead-append-u64le((dst (edit (List Int))) (v Int)) -> ()`
+- `chacha20-poly1305-tag((key (view (List Int))) (nonce (view (List Int))) (aad (view (List Int))) (ct (view (List Int)))) -> (List Int)`
+- `chacha20-poly1305-encrypt((key (view (List Int))) (nonce (view (List Int))) (aad (view (List Int))) (plaintext (view (List Int)))) -> (List Int)`
+- `chacha20-poly1305-decrypt((key (view (List Int))) (nonce (view (List Int))) (aad (view (List Int))) (data (view (List Int)))) -> (Outcome (List Int) Problem)`
 
 
 # Allocator
@@ -302,7 +325,7 @@ Source: `lib/Compression.crips`
 
 ## Exports
 
-`rle-encode`, `rle-decode`, `compress`, `decompress`, `deflate-compress-bytes`, `deflate-decompress-bytes`, `gzip-compress-bytes`, `gzip-decompress-bytes`, `zstd-compress-bytes`, `zstd-decompress-bytes`, `deflate-compress`, `deflate-decompress`, `gzip-compress`, `gzip-decompress`, `zstd-compress`, `zstd-decompress`
+`rle-encode`, `rle-decode`, `compress`, `decompress`, `deflate-compress-bytes`, `deflate-decompress-bytes`, `gzip-compress-bytes`, `gzip-decompress-bytes`, `zstd-compress-bytes`, `zstd-decompress-bytes`, `deflate-compress`, `deflate-decompress`, `gzip-compress`, `gzip-decompress`, `zstd-compress`, `zstd-decompress`, `ZstdEncoder`, `ZstdDecoder`, `ZFrameInfo`, `zstd-compress-bytes-dict`, `zstd-decompress-bytes-dict`, `zstd-compress-dict`, `zstd-decompress-dict`, `zstd-compress-bytes-multisegment`, `zstd-stream-compress-new`, `zstd-stream-compress-new-window`, `zstd-stream-compress-new-dict`, `zstd-stream-compress-new-opts`, `zstd-stream-compress-push!`, `zstd-stream-compress-finish!`, `zstd-stream-compress-finished?`, `zstd-stream-decompress-new`, `zstd-stream-decompress-new-limit`, `zstd-stream-decompress-new-dict`, `zstd-stream-decompress-new-opts`, `zstd-stream-decompress-push!`, `zstd-stream-decompress-finish!`, `zstd-stream-decompress-done?`, `zstd-frame-info`
 
 ## Functions
 
@@ -353,6 +376,9 @@ Source: `lib/Compression.crips`
 - `z-read-u64le((data (view (List Int))) (pos Int)) -> Int`
 - `z-round64((acc Int) (input Int)) -> Int`
 - `z-xxh64((data (view (List Int)))) -> Int`
+- `z-xxh-new() -> ZXxh64`
+- `z-xxh-update!((x (edit ZXxh64)) (data (view (List Int)))) -> ()`
+- `z-xxh-digest((x (view ZXxh64))) -> Int`
 - `z-fse-bad() -> ZFseTable`
 - `z-fse-build((norm (view (List Int))) (log Int)) -> ZFseTable`
 - `z-fse-with-kind((tab (view ZFseTable)) (kind Int)) -> ZFseTable`
@@ -361,15 +387,43 @@ Source: `lib/Compression.crips`
 - `z-fse-parse((data (view (List Int))) (off Int) (limit Int) (maxSym Int) (maxBits Int) (kind Int)) -> ZFseParse`
 - `z-huf-build((weights0 (view (List Int)))) -> ZHufTable`
 - `z-huf-read((data (view (List Int))) (off Int) (limit Int)) -> ZHufParse`
+- `z-huf-copy((h (view ZHufTable))) -> ZHufTable`
+- `z-fse-copy((t (view ZFseTable))) -> ZFseTable`
+- `z-dict-empty() -> ZDictInfo`
+- `z-dict-bad((msg (view Text))) -> ZDictInfo`
+- `z-dict-raw((dict (view (List Int)))) -> ZDictInfo`
+- `z-dict-parse((dict (view (List Int)))) -> ZDictInfo`
+- `z-frame-state-from-dict((d (view ZDictInfo))) -> ZFrameState`
+- `z-dict-clone((d (view ZDictInfo))) -> ZDictInfo`
 - `z-huf-decode-into((data (view (List Int))) (start Int) (end Int) (huf (view ZHufTable)) (count Int) (dst (edit (List Int)))) -> Bool`
 - `z-read-literals((data (view (List Int))) (blockLen Int) (off0 Int) (state (edit ZFrameState))) -> ZLitResult`
 - `z-set-seq-table((data (view (List Int))) (blockLen Int) (off Int) (kind Int) (mode Int) (state (view ZFrameState))) -> ZFseParse`
 - `z-init-seqs((data (view (List Int))) (blockLen Int) (off0 Int) (state (edit ZFrameState))) -> ZSeqInit`
-- `z-exec-seqs((data (view (List Int))) (blockLen Int) (off Int) (lits (view (List Int))) (seqCount Int) (state (edit ZFrameState)) (out (edit (List Int))) (windowSize Int) (blockStart Int) (blockMax Int)) -> Text`
-- `z-decode-compressed-block((data (view (List Int))) (blockSize Int) (state (edit ZFrameState)) (out (edit (List Int))) (windowSize Int) (blockMax Int)) -> Text`
-- `z-frame-err((msg Text) (pos Int)) -> ZFrameDecode`
-- `z-decode-frame-at((data (view (List Int))) (start Int)) -> ZFrameDecode`
+- `z-hist-new((dict (view (List Int))) (windowSize Int)) -> ZDecHistory`
+- `z-hist-byte((h (view ZDecHistory)) (idx Int)) -> Int`
+- `z-hist-add-bytes((h (edit ZDecHistory)) (pending (edit (List Int))) (src (view (List Int)))) -> ()`
+- `z-hist-push-one((h (edit ZDecHistory)) (pending (edit (List Int))) (v Int)) -> ()`
+- `z-hist-trim!((h (edit ZDecHistory))) -> ()`
+- `z-exec-seqs((data (view (List Int))) (blockLen Int) (off Int) (lits (view (List Int))) (seqCount Int) (state (edit ZFrameState)) (hist (edit ZDecHistory)) (pending (edit (List Int))) (blockStart Int) (blockMax Int)) -> Text`
+- `z-decode-compressed-block((data (view (List Int))) (blockSize Int) (state (edit ZFrameState)) (hist (edit ZDecHistory)) (pending (edit (List Int))) (blockMax Int)) -> Text`
+- `z-frame-header-bad((msg Text) (pos Int)) -> ZFrameHeader`
+- `z-parse-frame-header((data (view (List Int))) (start Int)) -> ZFrameHeader`
+- `zstd-frame-info((data (view (List Int))) (start Int)) -> (Outcome ZFrameInfo Problem)`
+- `z-check-dict((d (view ZDictInfo)) (hp (view ZFrameHeader))) -> Text`
+- `z-dec-base((dict (view ZDictInfo)) (limit Int)) -> ZstdDecoder`
+- `zstd-stream-decompress-new() -> ZstdDecoder`
+- `zstd-stream-decompress-new-limit((limit Int)) -> ZstdDecoder`
+- `zstd-stream-decompress-new-opts((limit Int) (dict (view (List Int)))) -> (Outcome ZstdDecoder Problem)`
+- `zstd-stream-decompress-new-dict((dict (view (List Int)))) -> (Outcome ZstdDecoder Problem)`
+- `z-dec-compact!((dec (edit ZstdDecoder))) -> ()`
+- `z-dec-after-block((dec (edit ZstdDecoder))) -> Text`
+- `z-dec-drain((dec (edit ZstdDecoder)) (pending (edit (List Int))) (limit Int) (finish Bool)) -> Text`
+- `zstd-stream-decompress-push!((dec (edit ZstdDecoder)) (data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `zstd-stream-decompress-finish!((dec (edit ZstdDecoder))) -> (Outcome (List Int) Problem)`
+- `zstd-stream-decompress-done?((dec (view ZstdDecoder))) -> Bool`
+- `zstd-decompress-info((data (view (List Int))) (di (view ZDictInfo))) -> (Outcome (List Int) Problem)`
 - `zstd-decompress-bytes((data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `zstd-decompress-bytes-dict((data (view (List Int))) (dict (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `z-seq-sym((s (view ZSeq)) (kind Int)) -> Int`
 - `z-fse-enc-step((tab (view ZFseTable)) (sym Int) (nextState Int)) -> (List Int)`
 - `z-fse-encode-states((tab (view ZFseTable)) (seqs (view (List ZSeq))) (kind Int)) -> ZEncStates`
@@ -377,19 +431,45 @@ Source: `lib/Compression.crips`
 - `z-enc-ml-code((len Int)) -> (List Int)`
 - `z-enc-of-code((dist Int)) -> (List Int)`
 - `z-hash3((block (view (List Int))) (pos Int)) -> Int`
+- `z-enc-lz-prefix((prefix (view (List Int))) (block (view (List Int))) (maxDist Int)) -> ZEncLZ`
 - `z-enc-lz((block (view (List Int)))) -> ZEncLZ`
 - `z-enc-seq-bits((seqs (view (List ZSeq)))) -> (List Int)`
 - `z-huf-lengths((freq (view (List Int))) (maxSym Int)) -> (List Int)`
+- `z-fse-first-state((tab (view ZFseTable)) (sym Int)) -> Int`
+- `z-fse-write-ncount((norm (view (List Int))) (log Int)) -> (List Int)`
+- `z-huf-weight-table() -> ZFseTable`
+- `z-huf-fse-encode((weights (view (List Int)))) -> (List Int)`
+- `z-huf-bitstream((lits (view (List Int))) (start Int) (count Int) (lens (view (List Int))) (codes (view (List Int)))) -> (List Int)`
 - `z-enc-huf-literals((lits (view (List Int)))) -> (List Int)`
-- `z-enc-compressed-payload((block (view (List Int)))) -> (List Int)`
+- `z-enc-compressed-payload-prefix((prefix (view (List Int))) (block (view (List Int))) (maxDist Int)) -> (List Int)`
+- `z-tail-bytes((src (view (List Int))) (limit Int)) -> (List Int)`
+- `z-window-size-decode((wd Int)) -> Int`
+- `z-window-descriptor((window Int)) -> Int`
+- `z-append-frame-header((out (edit (List Int))) (single Bool) (hasFcs Bool) (fcs Int) (checksum Bool) (dictId Int) (window Int)) -> ()`
+- `z-enc-block-bytes((block (view (List Int))) (prefix (view (List Int))) (maxDist Int) (last Bool)) -> (List Int)`
+- `z-enc-frame-generic((data (view (List Int))) (dict (view ZDictInfo)) (single Bool) (includeFcs Bool) (checksum Bool) (window Int)) -> (List Int)`
 - `z-enc-frame-simple((data (view (List Int)))) -> (List Int)`
 - `zstd-compress-bytes((data (view (List Int)))) -> (List Int)`
+- `zstd-compress-bytes-dict((data (view (List Int))) (dict (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `zstd-compress-bytes-multisegment((data (view (List Int))) (window Int)) -> (Outcome (List Int) Problem)`
+- `z-stream-compress-base((window Int) (dict (view ZDictInfo))) -> (Outcome ZstdEncoder Problem)`
+- `zstd-stream-compress-new() -> ZstdEncoder`
+- `zstd-stream-compress-new-window((window Int)) -> (Outcome ZstdEncoder Problem)`
+- `zstd-stream-compress-new-dict((dict (view (List Int)))) -> (Outcome ZstdEncoder Problem)`
+- `zstd-stream-compress-new-opts((window Int) (dict (view (List Int)))) -> (Outcome ZstdEncoder Problem)`
+- `z-enc-history-add!((enc (edit ZstdEncoder)) (blk (view (List Int)))) -> ()`
+- `z-enc-start-frame!((enc (edit ZstdEncoder)) (out (edit (List Int)))) -> ()`
+- `zstd-stream-compress-push!((enc (edit ZstdEncoder)) (data (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `zstd-stream-compress-finish!((enc (edit ZstdEncoder))) -> (Outcome (List Int) Problem)`
+- `zstd-stream-compress-finished?((enc (view ZstdEncoder))) -> Bool`
 - `deflate-compress((s (view Text))) -> Text`
 - `deflate-decompress((s (view Text))) -> (Outcome Text Problem)`
 - `gzip-compress((s (view Text))) -> Text`
 - `gzip-decompress((s (view Text))) -> (Outcome Text Problem)`
 - `zstd-compress((s (view Text))) -> Text`
 - `zstd-decompress((s (view Text))) -> (Outcome Text Problem)`
+- `zstd-compress-dict((s (view Text)) (dict (view Text))) -> (Outcome Text Problem)`
+- `zstd-decompress-dict((s (view Text)) (dict (view Text))) -> (Outcome Text Problem)`
 - `compress((s (view Text))) -> Text`
 - `decompress((s (view Text))) -> (Outcome Text Problem)`
 - `rle-encode((s (view Text))) -> Text`
@@ -414,6 +494,13 @@ Source: `lib/Compression.crips`
 - `ZSeq`
 - `ZEncLZ`
 - `ZEncStates`
+- `ZDictInfo`
+- `ZFrameHeader`
+- `ZFrameInfo`
+- `ZXxh64`
+- `ZDecHistory`
+- `ZstdEncoder`
+- `ZstdDecoder`
 - `HuffPair`
 
 
@@ -488,7 +575,7 @@ Source: `lib/Crypto.crips`
 
 ## Exports
 
-`sha-256`, `sha-256-bytes`, `hmac-sha256`, `constant-time-equal?`, `hkdf-extract`, `hkdf-expand`, `hkdf-expand-label`, `Transcript`, `transcript-new`, `transcript-update!`, `transcript-digest`
+`sha-256`, `sha-256-bytes`, `hmac-sha256`, `constant-time-equal?`, `hkdf-extract`, `hkdf-expand`, `hkdf-expand-label`, `sha-384`, `sha-384-bytes`, `hmac-sha384`, `hkdf-extract-sha384`, `hkdf-expand-sha384`, `hkdf-expand-label-sha384`, `Transcript`, `transcript-new`, `transcript-update!`, `transcript-digest`
 
 ## Functions
 
@@ -509,6 +596,15 @@ Source: `lib/Crypto.crips`
 - `transcript-new() -> Transcript`
 - `transcript-update!((t (edit Transcript)) (msg (view (List Int)))) -> ()`
 - `transcript-digest((t (view Transcript))) -> (List Int)`
+- `rotr64((x Int) (n Int)) -> Int`
+- `k384-table() -> (List Int)`
+- `padded-bytes-384((bs (view (List Int)))) -> (List Int)`
+- `sha-384-bytes((data (view (List Int)))) -> (List Int)`
+- `sha-384((text (view Text))) -> Text`
+- `hmac-sha384((key (view (List Int))) (msg (view (List Int)))) -> (List Int)`
+- `hkdf-extract-sha384((salt (view (List Int))) (ikm (view (List Int)))) -> (List Int)`
+- `hkdf-expand-sha384((prk (view (List Int))) (info (view (List Int))) (need Int)) -> (List Int)`
+- `hkdf-expand-label-sha384((secret (view (List Int))) (label (view Text)) (context (view (List Int))) (need Int)) -> (List Int)`
 
 ## Blueprints
 
@@ -536,7 +632,7 @@ Source: `lib/Dns.crips`
 
 ## Exports
 
-`TYPE-A`, `TYPE-NS`, `TYPE-CNAME`, `TYPE-SOA`, `TYPE-PTR`, `TYPE-MX`, `TYPE-TXT`, `TYPE-AAAA`, `TYPE-SRV`, `TYPE-OPT`, `CLASS-IN`, `RCODE-NOERROR`, `RCODE-FORMERR`, `RCODE-SERVFAIL`, `RCODE-NXDOMAIN`, `RCODE-NOTIMP`, `RCODE-REFUSED`, `DnsHeader`, `DnsQuestion`, `DnsRecord`, `DnsMessage`, `DnsName`, `DnsServer`, `DnsConfig`, `DnsCacheEntry`, `DnsCache`, `normalize-name`, `names-equal?`, `name-in-zone`, `rcode-name`, `parse-header`, `parse-name`, `parse-message`, `parse-record`, `encode-query`, `encode-query-flags`, `encode-query-a`, `encode-query-aaaa`, `format-ipv4`, `format-ipv6`, `record-ipv4`, `record-ipv6`, `default-root-hints`, `config-default`, `config-new`, `config-make`, `config-with-port`, `config-with-timeout`, `config-with-query-timeout`, `config-with-retries`, `config-with-depth`, `config-with-cname`, `cache-new`, `cache-lookup`, `cache-put-record!`, `cache-put-negative!`, `cache-clear-expired!`, `cache-entry-count`, `cache-clear!`, `fast-address`, `resolve-default`, `resolve-default-timeout`, `resolve-default-cancel`, `resolve-type`, `resolve-records`, `resolve-a`, `resolve-aaaa`, `resolve-cached`, `resolve-address`, `resolve-address-timeout`
+`TYPE-A`, `TYPE-NS`, `TYPE-CNAME`, `TYPE-SOA`, `TYPE-PTR`, `TYPE-MX`, `TYPE-TXT`, `TYPE-AAAA`, `TYPE-SRV`, `TYPE-OPT`, `TYPE-DS`, `TYPE-RRSIG`, `TYPE-NSEC`, `TYPE-DNSKEY`, `TYPE-NSEC3`, `TYPE-CAA`, `CLASS-IN`, `RCODE-NOERROR`, `RCODE-FORMERR`, `RCODE-SERVFAIL`, `RCODE-NXDOMAIN`, `RCODE-NOTIMP`, `RCODE-REFUSED`, `RCODE-BADVERS`, `DnsHeader`, `DnsQuestion`, `DnsRecord`, `DnsMessage`, `DnsName`, `DnsServer`, `DnsConfig`, `DnsCacheEntry`, `DnsCache`, `DnsDnskey`, `DnsDs`, `DnsRrsig`, `DnsNsec`, `DnsNsec3`, `DnsResolution`, `normalize-name`, `names-equal?`, `name-in-zone`, `rcode-name`, `parse-header`, `parse-name`, `parse-message`, `parse-record`, `parse-dnskey-record`, `parse-ds-record`, `parse-rrsig-record`, `parse-nsec-record`, `parse-nsec3-record`, `verify-rrsig-with-key`, `verify-rrset-with-keys`, `encode-query`, `encode-query-flags`, `encode-query-edns`, `encode-query-a`, `encode-query-aaaa`, `format-ipv4`, `format-ipv6`, `record-ipv4`, `record-ipv6`, `record-txt`, `record-srv-priority`, `record-srv-weight`, `record-srv-port`, `message-opt`, `message-rcode`, `opt-udp-size`, `opt-extended-rcode`, `opt-version`, `opt-do?`, `opt-rcode`, `glue-servers`, `default-trust-anchors`, `default-root-hints`, `config-default`, `config-new`, `config-make`, `config-with-port`, `config-with-timeout`, `config-with-query-timeout`, `config-with-retries`, `config-with-depth`, `config-with-cname`, `config-with-edns-udp`, `config-with-do`, `config-with-dnssec`, `config-with-trust-anchor`, `config-with-trust-anchors`, `cache-new`, `cache-lookup`, `cache-put-record!`, `cache-put-negative!`, `cache-clear-expired!`, `cache-entry-count`, `cache-clear!`, `cache-save-file!`, `cache-load-file`, `cache-default-file`, `parse-server-string`, `fast-address`, `resolve-default`, `resolve-default-timeout`, `resolve-default-cancel`, `resolve-type`, `resolve-records`, `resolve-a`, `resolve-aaaa`, `resolve-cached`, `resolve-address`, `resolve-address-timeout`, `resolve-type-report`, `resolve-report`, `resolve-a-report`, `resolve-aaaa-report`
 
 ## Functions
 
@@ -556,13 +652,35 @@ Source: `lib/Dns.crips`
 - `bytes-u32((bs (view (List Int))) (pos Int)) -> Int`
 - `append-u16((out (edit (List Int))) (v Int)) -> ()`
 - `append-u32((out (edit (List Int))) (v Int)) -> ()`
+- `bytes-cmp((a (view (List Int))) (b (view (List Int)))) -> Int`
+- `sort-bytes-lists((items (view (List (List Int))))) -> (List (List Int))`
+- `append-bytes-list((dst (edit (List Int))) (src (view (List Int)))) -> ()`
+- `hex-digit-char((v Int)) -> Int`
+- `hex-encode-bytes((bs (view (List Int)))) -> Text`
+- `hex-nibble((b Int)) -> Int`
+- `hex-decode-bytes((s (view Text))) -> (Outcome (List Int) Problem)`
+- `encode-cache-token((s (view Text))) -> Text`
+- `decode-cache-token((s (view Text))) -> Text`
+- `encode-cache-bytes((bs (view (List Int)))) -> Text`
+- `decode-cache-bytes((s (view Text))) -> (List Int)`
+- `encode-cache-string-list((xs (view (List Text)))) -> Text`
+- `decode-cache-string-list((s (view Text))) -> (List Text)`
+- `sha1-rotl((x Int) (n Int)) -> Int`
+- `sha1-padded((data (view (List Int)))) -> (List Int)`
+- `sha1-bytes((data (view (List Int)))) -> (List Int)`
+- `base64-val((b Int)) -> Int`
+- `base64-decode-text((s (view Text))) -> (List Int)`
+- `parse-type-bitmap((bs (view (List Int))) (start Int) (end Int)) -> (Outcome (List Int) Problem)`
 - `parse-header((bs (view (List Int)))) -> (Outcome DnsHeader Problem)`
 - `parse-name((msg (view (List Int))) (start Int)) -> (Outcome DnsName Problem)`
 - `parse-record((msg (view (List Int))) (off Int)) -> (Outcome DnsParsedRecord Problem)`
 - `parse-section((msg (view (List Int))) (off Int) (count Int)) -> (Outcome DnsSection Problem)`
 - `parse-message((bs (view (List Int)))) -> (Outcome DnsMessage Problem)`
 - `encode-name-into((name (view Text)) (out (edit (List Int)))) -> (Outcome () Problem)`
+- `wire-name-bytes((name (view Text))) -> (List Int)`
+- `encode-query-raw((id Int) (name (view Text)) (qtype Int) (flags Int) (arcount Int)) -> (Outcome (List Int) Problem)`
 - `encode-query-flags((id Int) (name (view Text)) (qtype Int) (flags Int)) -> (Outcome (List Int) Problem)`
+- `encode-query-edns((id Int) (name (view Text)) (qtype Int) (flags Int) (udp-size Int) (do-bit Bool)) -> (Outcome (List Int) Problem)`
 - `encode-query((id Int) (name (view Text)) (qtype Int)) -> (Outcome (List Int) Problem)`
 - `encode-query-a((id Int) (name (view Text))) -> (Outcome (List Int) Problem)`
 - `encode-query-aaaa((id Int) (name (view Text))) -> (Outcome (List Int) Problem)`
@@ -572,10 +690,33 @@ Source: `lib/Dns.crips`
 - `format-ipv6((bs (view (List Int)))) -> Text`
 - `record-ipv4((r (view DnsRecord))) -> Text`
 - `record-ipv6((r (view DnsRecord))) -> Text`
+- `record-txt((r (view DnsRecord))) -> (List Text)`
+- `record-srv-priority((r (view DnsRecord))) -> Int`
+- `record-srv-weight((r (view DnsRecord))) -> Int`
+- `record-srv-port((r (view DnsRecord))) -> Int`
 - `default-root-hints() -> (List Text)`
+- `message-opt((msg (view DnsMessage))) -> (Maybe DnsRecord)`
+- `opt-udp-size((r (view DnsRecord))) -> Int`
+- `opt-extended-rcode((r (view DnsRecord))) -> Int`
+- `opt-version((r (view DnsRecord))) -> Int`
+- `opt-do?((r (view DnsRecord))) -> Bool`
+- `opt-rcode((r (view DnsRecord))) -> Int`
+- `message-rcode((msg (view DnsMessage))) -> Int`
+- `parse-wire-name-at((bs (view (List Int))) (start Int)) -> (Outcome DnsName Problem)`
+- `parse-dnskey-record((r (view DnsRecord))) -> (Outcome DnsDnskey Problem)`
+- `parse-ds-record((r (view DnsRecord))) -> (Outcome DnsDs Problem)`
+- `parse-rrsig-record((r (view DnsRecord))) -> (Outcome DnsRrsig Problem)`
+- `parse-nsec-record((r (view DnsRecord))) -> (Outcome DnsNsec Problem)`
+- `parse-nsec3-record((r (view DnsRecord))) -> (Outcome DnsNsec3 Problem)`
 - `env-int((name (view Text)) (fallback Int)) -> Int`
 - `env-roots((default (view (List Text)))) -> (List Text)`
+- `env-flag((name (view Text))) -> Bool`
+- `split-fields((s (view Text))) -> (List Text)`
+- `append-lines((dst (edit (List Text))) (raw (view Text))) -> ()`
+- `env-anchors() -> (List Text)`
+- `default-trust-anchors() -> (List Text)`
 - `config-default() -> DnsConfig`
+- `config-make-full((roots (view (List Text))) (default-port Int) (timeout-ms Int) (query-timeout-ms Int) (retries Int) (max-depth Int) (max-cname Int) (edns-udp-size Int) (edns-do Bool) (dnssec Bool) (trust-anchors (view (List Text)))) -> DnsConfig`
 - `config-make((roots (view (List Text))) (default-port Int) (timeout-ms Int) (query-timeout-ms Int) (retries Int) (max-depth Int) (max-cname Int)) -> DnsConfig`
 - `config-new((roots (view (List Text))) (default-port Int) (timeout-ms Int) (retries Int) (max-depth Int)) -> DnsConfig`
 - `config-with-port((cfg (view DnsConfig)) (port Int)) -> DnsConfig`
@@ -584,16 +725,36 @@ Source: `lib/Dns.crips`
 - `config-with-retries((cfg (view DnsConfig)) (retries Int)) -> DnsConfig`
 - `config-with-depth((cfg (view DnsConfig)) (depth Int)) -> DnsConfig`
 - `config-with-cname((cfg (view DnsConfig)) (max-cname Int)) -> DnsConfig`
+- `config-with-edns-udp((cfg (view DnsConfig)) (udp-size Int)) -> DnsConfig`
+- `config-with-do((cfg (view DnsConfig)) (enabled Bool)) -> DnsConfig`
+- `config-with-dnssec((cfg (view DnsConfig)) (enabled Bool)) -> DnsConfig`
+- `config-with-trust-anchor((cfg (view DnsConfig)) (anchor (view Text))) -> DnsConfig`
+- `config-with-trust-anchors((cfg (view DnsConfig)) (anchors (view (List Text)))) -> DnsConfig`
 - `copy-record-ttl((r (view DnsRecord)) (ttl Int)) -> DnsRecord`
 - `copy-record-list((rs (view (List DnsRecord)))) -> (List DnsRecord)`
+- `copy-question((q (view DnsQuestion))) -> DnsQuestion`
+- `copy-question-list((qs (view (List DnsQuestion)))) -> (List DnsQuestion)`
+- `copy-header((h (view DnsHeader))) -> DnsHeader`
+- `copy-message((m (view DnsMessage))) -> DnsMessage`
 - `clone-cache-entry((e (view DnsCacheEntry))) -> DnsCacheEntry`
 - `cache-new() -> DnsCache`
 - `cache-lookup((cache (view DnsCache)) (name (view Text)) (rtype Int) (now Int)) -> (Maybe DnsCacheEntry)`
+- `cache-put-record-status!((cache (edit DnsCache)) (rec (view DnsRecord)) (now Int) (validation (view Text))) -> ()`
 - `cache-put-record!((cache (edit DnsCache)) (rec (view DnsRecord)) (now Int)) -> ()`
+- `cache-put-negative-status!((cache (edit DnsCache)) (name (view Text)) (rtype Int) (rcode Int) (ttl Int) (now Int) (validation (view Text))) -> ()`
 - `cache-put-negative!((cache (edit DnsCache)) (name (view Text)) (rtype Int) (rcode Int) (ttl Int) (now Int)) -> ()`
 - `cache-clear-expired!((cache (edit DnsCache)) (now Int)) -> ()`
 - `cache-entry-count((cache (view DnsCache))) -> Int`
 - `cache-clear!((cache (edit DnsCache))) -> ()`
+- `field-text((parts (view (List Text))) (idx Int) (fallback (view Text))) -> Text`
+- `field-int((parts (view (List Text))) (idx Int) (fallback Int)) -> Int`
+- `cache-record-line((r (view DnsRecord))) -> Text`
+- `cache-save-file!((cache (view DnsCache)) (path (view Text))) -> ()`
+- `loaded-cache-entry((valid Bool) (name Text) (rtype Int) (neg Int) (rcode Int) (unexp Int) (validation Text) (recs (view (List DnsRecord))) (now Int) (unow Int)) -> (Maybe DnsCacheEntry)`
+- `parse-cache-record-line((line (view Text))) -> (Maybe DnsRecord)`
+- `cache-load-file((path (view Text))) -> DnsCache`
+- `config-fingerprint((cfg (view DnsConfig))) -> Int`
+- `cache-default-file((cfg (view DnsConfig))) -> Text`
 - `poll-job((j Int) (deadline Int) (cancel (view CancellationToken))) -> Int`
 - `wait-job-ok((j Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome () Problem)`
 - `wait-job-text((j Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome Text Problem)`
@@ -606,16 +767,73 @@ Source: `lib/Dns.crips`
 - `exchange-udp((cfg (view DnsConfig)) (srv (view DnsServer)) (query-text (view Text)) (qname (view Text)) (qtype Int) (qid Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)`
 - `tcp-read-exact((fd Int) (need Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome (List Int) Problem)`
 - `exchange-tcp((cfg (view DnsConfig)) (srv (view DnsServer)) (qbytes (view (List Int))) (qname (view Text)) (qtype Int) (qid Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)`
+- `finish-query-response((cfg (view DnsConfig)) (srv (view DnsServer)) (qbytes (view (List Int))) (qname (view Text)) (qtype Int) (qid Int) (deadline Int) (cancel (view CancellationToken)) (msg0 DnsMessage)) -> (Outcome DnsMessage Problem)`
+- `query-one-server((cfg (view DnsConfig)) (srv (view DnsServer)) (qname (view Text)) (qtype Int) (qid Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)`
 - `query-servers((cfg (view DnsConfig)) (servers (view (List DnsServer))) (qname (view Text)) (qtype Int) (deadline Int) (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)`
-- `cache-save-records!((cache (edit DnsCache)) (recs (view (List DnsRecord))) (now Int)) -> ()`
+- `cache-save-records!((cache (edit DnsCache)) (recs (view (List DnsRecord))) (now Int) (validation (view Text))) -> ()`
 - `soa-negative-ttl((msg (view DnsMessage)) (qname (view Text)) (zone (view Text))) -> Int`
 - `find-referral((msg (view DnsMessage)) (qname (view Text)) (zone (view Text))) -> (Maybe DnsReferral)`
+- `add-unique-server((out (edit (List DnsServer))) (host (view Text)) (port Int)) -> ()`
 - `glue-servers((msg (view DnsMessage)) (zone (view Text)) (ns-names (view (List Text))) (default-port Int)) -> (List DnsServer)`
 - `filter-records((records (view (List DnsRecord))) (owner (view Text)) (rtype Int) (zone (view Text))) -> (List DnsRecord)`
 - `add-visited((visited (view (List Text))) (name (view Text))) -> (List Text)`
-- `resolve-name((cfg (view DnsConfig)) (cache (edit DnsCache)) (name (view Text)) (qtype Int) (deadline Int) (depth Int) (visited (view (List Text))) (cancel (view CancellationToken))) -> (Outcome (List DnsRecord) Problem)`
-- `iterate-name((cfg (view DnsConfig)) (cache (edit DnsCache)) (qname (view Text)) (qtype Int) (servers (view (List DnsServer))) (zone (view Text)) (deadline Int) (depth Int) (visited (view (List Text))) (cancel (view CancellationToken))) -> (Outcome (List DnsRecord) Problem)`
+- `join-text-list((parts (view (List Text))) (sep (view Text))) -> Text`
+- `labels-of-name((name (view Text))) -> (List Text)`
+- `strip-left-label((name (view Text))) -> Text`
+- `wildcard-owner-name((owner (view Text)) (sig-labels Int)) -> Text`
+- `canonical-name-cmp((a (view Text)) (b (view Text))) -> Int`
+- `canonical-rdata-bytes((r (view DnsRecord))) -> (List Int)`
+- `rrsig-prefix-bytes((sig (view DnsRrsig))) -> (List Int)`
+- `build-rrsig-signed-data((records (view (List DnsRecord))) (sig (view DnsRrsig))) -> (List Int)`
+- `parse-rsa-public-key((pub (view (List Int)))) -> (Outcome DnsRsaKey Problem)`
+- `verify-rrsig-with-key((records (view (List DnsRecord))) (sig (view DnsRrsig)) (key (view DnsDnskey))) -> Bool`
+- `verify-rrset-with-keys((records (view (List DnsRecord))) (rrsigs (view (List DnsRecord))) (keys (view (List DnsDnskey))) (zone (view Text))) -> Bool`
+- `collect-rrset((records (view (List DnsRecord))) (owner (view Text)) (rtype Int)) -> (List DnsRecord)`
+- `collect-rrsigs((records (view (List DnsRecord)))) -> (List DnsRecord)`
+- `validate-section-rrset((records (view (List DnsRecord))) (owner (view Text)) (rtype Int) (zone (view Text)) (keys (view (List DnsDnskey)))) -> Bool`
+- `ds-matches-key((ds (view DnsDs)) (zone (view Text)) (key (view DnsDnskey))) -> Bool`
+- `parse-trust-anchors-lines((lines (view (List Text)))) -> (List DnsDs)`
+- `effective-trust-anchors((cfg (view DnsConfig))) -> (List DnsDs)`
+- `validate-dnskey-set((dnskey-records (view (List DnsRecord))) (rrsig-records (view (List DnsRecord))) (zone (view Text)) (anchors (view (List DnsDs)))) -> (Outcome (List DnsDnskey) Problem)`
+- `cached-zone-keys((cache (view DnsCache)) (zone (view Text)) (now Int)) -> (Maybe (List DnsDnskey))`
+- `cache-zone-keys!((cache (edit DnsCache)) (recs (view (List DnsRecord))) (now Int)) -> ()`
+- `fetch-zone-keys((cfg (view DnsConfig)) (cache (edit DnsCache)) (servers (view (List DnsServer))) (zone (view Text)) (rrsigs (view (List DnsRecord))) (dnskey-records (view (List DnsRecord))) (anchors (view (List DnsDs))) (deadline Int) (cancel (view CancellationToken))) -> (Outcome (List DnsDnskey) Problem)`
+- `nsec-covers((owner (view Text)) (next (view Text)) (qname (view Text))) -> Bool`
+- `closest-encloser-nsec((qname (view Text)) (zone (view Text)) (owners (view (List Text)))) -> Text`
+- `parse-nsec-records((records (view (List DnsRecord)))) -> (List DnsNsec)`
+- `nsec-owner-list((records (view (List DnsRecord)))) -> (List Text)`
+- `validate-nsec-groups((auths (view (List DnsRecord))) (zone (view Text)) (keys (view (List DnsDnskey)))) -> Bool`
+- `validate-nsec-negative((msg (view DnsMessage)) (qname (view Text)) (qtype Int) (zone (view Text)) (rcode Int) (keys (view (List DnsDnskey)))) -> Bool`
+- `nsec3-decode-base32hex((label (view Text))) -> (List Int)`
+- `nsec3-owner-hash((owner (view Text))) -> (List Int)`
+- `nsec3-hash-name((name (view Text)) (salt (view (List Int))) (iterations Int)) -> (List Int)`
+- `nsec3-hash-between((owner-hash (view (List Int))) (next-hash (view (List Int))) (target (view (List Int)))) -> Bool`
+- `parse-nsec3-records((records (view (List DnsRecord)))) -> (List DnsNsec3)`
+- `nsec3-owner-list((records (view (List DnsRecord)))) -> (List Text)`
+- `validate-nsec3-groups((auths (view (List DnsRecord))) (zone (view Text)) (keys (view (List DnsDnskey)))) -> Bool`
+- `nsec3-find-match((nsecs (view (List DnsNsec3))) (hash (view (List Int)))) -> (Maybe DnsNsec3)`
+- `nsec3-find-cover((nsecs (view (List DnsNsec3))) (hash (view (List Int)))) -> (Maybe DnsNsec3)`
+- `suffix-labels((name (view Text)) (count Int)) -> Text`
+- `nsec3-close-encloser((nsecs (view (List DnsNsec3))) (qname (view Text)) (zone (view Text))) -> Text`
+- `validate-nsec3-negative((msg (view DnsMessage)) (qname (view Text)) (qtype Int) (zone (view Text)) (rcode Int) (keys (view (List DnsDnskey)))) -> Bool`
+- `validate-negative-message((msg (view DnsMessage)) (qname (view Text)) (qtype Int) (zone (view Text)) (rcode Int) (keys (view (List DnsDnskey)))) -> Bool`
+- `validate-nsec-no-ds((msg (view DnsMessage)) (child (view Text)) (zone (view Text)) (keys (view (List DnsDnskey)))) -> Bool`
+- `validate-nsec3-no-ds((msg (view DnsMessage)) (child (view Text)) (zone (view Text)) (keys (view (List DnsDnskey)))) -> Bool`
+- `validate-no-ds((msg (view DnsMessage)) (child (view Text)) (zone (view Text)) (keys (view (List DnsDnskey)))) -> Bool`
+- `resolve-state-new((cfg (view DnsConfig))) -> DnsResolveState`
+- `copy-dnskey((k (view DnsDnskey))) -> DnsDnskey`
+- `copy-dnskey-list((ks (view (List DnsDnskey)))) -> (List DnsDnskey)`
+- `root-dnskeys((cfg (view DnsConfig)) (cache (edit DnsCache)) (servers (view (List DnsServer))) (deadline Int) (cancel (view CancellationToken))) -> (Outcome (List DnsDnskey) Problem)`
+- `parse-ds-records((recs (view (List DnsRecord)))) -> (Outcome (List DnsDs) Problem)`
+- `bogus-result((state (edit DnsResolveState)) (reason (view Text))) -> (Outcome (List DnsRecord) Problem)`
+- `resolve-name((cfg (view DnsConfig)) (cache (edit DnsCache)) (name (view Text)) (qtype Int) (deadline Int) (depth Int) (visited (view (List Text))) (cancel (view CancellationToken)) (state (edit DnsResolveState))) -> (Outcome (List DnsRecord) Problem)`
+- `iterate-name((cfg (view DnsConfig)) (cache (edit DnsCache)) (qname (view Text)) (qtype Int) (servers (view (List DnsServer))) (zone (view Text)) (deadline Int) (depth Int) (visited (view (List Text))) (cancel (view CancellationToken)) (keys (view (List DnsDnskey))) (secure Bool) (state (edit DnsResolveState))) -> (Outcome (List DnsRecord) Problem)`
+- `resolve-type-state((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text)) (qtype Int) (state (edit DnsResolveState))) -> (Outcome (List DnsRecord) Problem)`
 - `resolve-type((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text)) (qtype Int)) -> (Outcome (List DnsRecord) Problem)`
+- `resolve-type-report((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text)) (qtype Int)) -> DnsResolution`
+- `resolve-report((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text))) -> DnsResolution`
+- `resolve-a-report((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text))) -> DnsResolution`
+- `resolve-aaaa-report((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text))) -> DnsResolution`
 - `resolve-records((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text)) (qtype Int)) -> (Outcome (List DnsRecord) Problem)`
 - `resolve-cached((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text)) (qtype Int)) -> (Outcome (List DnsRecord) Problem)`
 - `resolve-a((cfg (view DnsConfig)) (cache (edit DnsCache)) (host (view Text))) -> (Outcome (List DnsRecord) Problem)`
@@ -645,6 +863,14 @@ Source: `lib/Dns.crips`
 - `DnsCache`
 - `DnsReferral`
 - `DnsResolveCtx`
+- `DnsDnskey`
+- `DnsDs`
+- `DnsRrsig`
+- `DnsNsec`
+- `DnsNsec3`
+- `DnsResolution`
+- `DnsResolveState`
+- `DnsRsaKey`
 
 
 # Ecc
@@ -653,13 +879,16 @@ Source: `lib/Ecc.crips`
 
 ## Exports
 
-`Curve`, `p256`, `Point`, `Affine`, `point-infinity`, `point-is-inf?`, `point-double`, `point-add`, `point-affine`, `scalar-mult`, `base-point`, `point-from-affine`, `point-on-curve?`, `ecdsa-verify`, `ecdsa-sign`, `ecdh-shared`, `random-scalar`, `public-key-bytes`, `x25519`, `x25519-public`, `x25519-shared`, `hex-bytes`
+`Curve`, `p256`, `p384`, `curve-len`, `Point`, `Affine`, `point-infinity`, `point-is-inf?`, `point-double`, `point-add`, `point-affine`, `scalar-mult`, `base-point`, `point-from-affine`, `point-on-curve?`, `ecdsa-verify`, `ecdsa-sign`, `ecdh-shared`, `random-scalar`, `public-key-bytes`, `x25519`, `x25519-public`, `x25519-shared`, `hex-bytes`
 
 ## Functions
 
 - `hex-val((c Int)) -> Int`
 - `hex-bytes((s (view Text))) -> (List Int)`
+- `slice-bytes((bs (view (List Int))) (start Int) (end Int)) -> (List Int)`
 - `p256() -> Curve`
+- `p384() -> Curve`
+- `curve-len((c (view Curve))) -> Int`
 - `point-infinity() -> Point`
 - `point-is-inf?((p (view Point))) -> Bool`
 - `point-copy((p (view Point))) -> Point`
@@ -671,6 +900,7 @@ Source: `lib/Ecc.crips`
 - `point-from-affine((c (view Curve)) (a (view Affine))) -> Point`
 - `point-on-curve?((c (view Curve)) (a (view Affine))) -> Bool`
 - `reduce-mod-n((c (view Curve)) (x (view (List Int)))) -> (List Int)`
+- `hash-to-z((c (view Curve)) (hash (view (List Int)))) -> (List Int)`
 - `ecdsa-verify((c (view Curve)) (pubx (view (List Int))) (puby (view (List Int))) (hash (view (List Int))) (rb (view (List Int))) (sb (view (List Int)))) -> Bool`
 - `ecdsa-sign((c (view Curve)) (priv (view (List Int))) (hash (view (List Int))) (seed (view (List Int)))) -> (List Int)`
 - `ecdh-shared((c (view Curve)) (priv (view (List Int))) (peerx (view (List Int))) (peery (view (List Int)))) -> (List Int)`
@@ -838,7 +1068,7 @@ Source: `lib/Https.crips`
 
 ## Exports
 
-`https-psk-request`, `https-psk-get`, `https-psk-post`, `https12-request`, `https12-request-on`, `https12-get`, `https12-post`, `https12-get-follow`, `HpackContext`, `HpackInt`, `HpackString`, `hpack-context-new`, `hpack-set-max-size!`, `hpack-context-size`, `hpack-context-count`, `hpack-dynamic-entry`, `hpack-encode-integer`, `hpack-decode-integer`, `hpack-huffman-encode`, `hpack-huffman-decode`, `hpack-encode-string`, `hpack-encode-headers`, `hpack-decode-headers`, `hpack-static-table`, `Http2FrameHeader`, `Http2Frame`, `Http2Io`, `Http2Connection`, `Http2Request`, `http2-frame-header-encode`, `http2-frame-header-decode`, `http2-frame-encode`, `http2-frame-decode`, `http2-client-new`, `http2-server-new`, `http2-client-handshake`, `http2-server-handshake`, `http2-pump-frame`, `http2-send-frame`, `http2-pump-frame-io`, `http2-send-frame-io`, `http2-client-handshake-io`, `http2-server-handshake-io`, `http2-request-io`, `http2-server-next-request-io`, `http2-server-respond-io`, `http2-request-on`, `http2-client-request`, `http2-server-next-request`, `http2-server-respond`, `http2-pump-frame-13`, `http2-send-frame-13`, `http2-client-handshake-13`, `http2-server-handshake-13`, `http2-request-on-13`, `http2-client-request-13`, `http2-server-next-request-13`, `http2-server-respond-13`, `https2-request`, `https2-get`, `https2-post`, `https2-request-13`, `https2-get-13`, `https2-post-13`
+`https-psk-request`, `https-psk-get`, `https-psk-post`, `https12-request`, `https12-request-on`, `https12-get`, `https12-post`, `https12-get-follow`, `https13-request`, `https13-request-on`, `https13-get`, `https13-post`, `https13-get-follow`, `HpackContext`, `HpackInt`, `HpackString`, `hpack-context-new`, `hpack-set-max-size!`, `hpack-context-size`, `hpack-context-count`, `hpack-dynamic-entry`, `hpack-encode-integer`, `hpack-decode-integer`, `hpack-huffman-encode`, `hpack-huffman-decode`, `hpack-encode-string`, `hpack-encode-headers`, `hpack-decode-headers`, `hpack-static-table`, `Http2FrameHeader`, `Http2Frame`, `Http2Io`, `Http2Connection`, `Http2Request`, `Http2Push`, `http2-frame-header-encode`, `http2-frame-header-decode`, `http2-frame-encode`, `http2-frame-decode`, `http2-header-list-size`, `http2-client-new`, `http2-server-new`, `http2-client-handshake`, `http2-server-handshake`, `http2-pump-frame`, `http2-send-frame`, `http2-pump-frame-io`, `http2-send-frame-io`, `http2-client-handshake-io`, `http2-server-handshake-io`, `http2-request-io`, `http2-server-next-request-io`, `http2-server-respond-io`, `http2-request-on`, `http2-client-request`, `http2-server-next-request`, `http2-server-respond`, `http2-pump-frame-13`, `http2-send-frame-13`, `http2-client-handshake-13`, `http2-server-handshake-13`, `http2-request-on-13`, `http2-client-request-13`, `http2-server-next-request-13`, `http2-server-respond-13`, `https2-request`, `https2-get`, `https2-post`, `https2-request-13`, `https2-get-13`, `https2-post-13`, `http2-set-scheme!`, `http2-set-local-max-concurrent!`, `http2-set-local-max-header-list-size!`, `http2-set-local-initial-window!`, `http2-set-send-padding!`, `http2-set-header-padding!`, `http2-enable-push!`, `http2-set-enable-push!`, `http2-set-priority!`, `http2-client-priority-io`, `http2-client-priority-on`, `http2-client-priority-on-13`, `http2-client-open-io`, `http2-client-flush-io`, `http2-client-await-io`, `http2-client-ready?`, `http2-client-open-on`, `http2-client-flush-on`, `http2-client-await-on`, `http2-client-open-on-13`, `http2-client-flush-on-13`, `http2-client-await-on-13`, `http2-client-take-push`, `http2-client-next-push-io`, `http2-flow-pause!`, `http2-flow-resume-io`, `http2-flow-resume-on`, `http2-flow-resume-on-13`, `http2-server-push-promise-io`, `http2-server-push-io`, `http2-server-queue-response-io`, `http2-server-flush-io`, `http2-tcp-io`, `h2c-client-new`, `h2c-server-new`, `h2c-request`, `h2c-get`, `h2c-post`, `h2c-request-on`, `h2c-server-next-request`, `h2c-server-respond`
 
 ## Functions
 
@@ -907,6 +1137,22 @@ Source: `lib/Https.crips`
 - `h2-child-state-local-end((state Int)) -> Int`
 - `h2-stream-end-remote((h2 (edit Http2Connection)) (idx Int)) -> ()`
 - `h2-stream-end-local((h2 (edit Http2Connection)) (idx Int)) -> ()`
+- `h2-boolean-value((v Bool)) -> Int`
+- `h2-header-list-size((hs (view (List Header)))) -> Int`
+- `h2-list-contains-int((xs (view (List Int))) (want Int)) -> Bool`
+- `h2-count-active-parity((h2 (view Http2Connection)) (parity Int)) -> Int`
+- `h2-peer-concurrency-ok((h2 (view Http2Connection))) -> Bool`
+- `h2-local-concurrency-ok((h2 (view Http2Connection))) -> Bool`
+- `h2-is-descendant((h2 (view Http2Connection)) (candidate Int) (ancestor Int)) -> Bool`
+- `h2-stream-apply-priority((h2 (edit Http2Connection)) (sid Int) (dep Int) (weight Int) (exclusive Bool)) -> ()`
+- `h2-sched-overhead((h2 (view Http2Connection))) -> Int`
+- `h2-stream-schedulable?((h2 (view Http2Connection)) (idx Int)) -> Bool`
+- `h2-ancestor-ready((h2 (view Http2Connection)) (idx Int)) -> Bool`
+- `h2-select-sched-stream((h2 (edit Http2Connection))) -> Int`
+- `h2-scheduler-flush-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Int Problem)`
+- `h2-pad-block((block (view (List Int))) (pad Int)) -> (List Int)`
+- `h2-ready-contains((h2 (view Http2Connection)) (sid Int)) -> Bool`
+- `h2-ready-remove((h2 (edit Http2Connection)) (sid Int)) -> Bool`
 - `h2-list-drop-first((xs (view (List Int)))) -> (List Int)`
 - `h2-send-headers-io((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int) (headers (view (List Header))) (end-stream Bool)) -> (Outcome () Problem)`
 - `h2-send-data-io((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int) (data (view (List Int))) (end-stream Bool)) -> (Outcome () Problem)`
@@ -915,7 +1161,7 @@ Source: `lib/Https.crips`
 - `h2-header-list-has((hs (view (List Header))) (name (view Text))) -> Bool`
 - `h2-parse-status((hs (view (List Header)))) -> Int`
 - `h2-reason((status Int)) -> Text`
-- `h2-build-request-headers((authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header)))) -> (List Header)`
+- `h2-build-request-headers((scheme (view Text)) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header)))) -> (List Header)`
 - `h2-build-response-headers((status Int) (headers (view (List Header))) (body-len Int)) -> (List Header)`
 - `h2-request-from-stream((h2 (view Http2Connection)) (idx Int)) -> Http2Request`
 - `h2-response-from-stream((h2 (view Http2Connection)) (idx Int)) -> Response`
@@ -925,9 +1171,13 @@ Source: `lib/Https.crips`
 - `h2-handle-window-update-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
 - `h2-handle-priority-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
 - `h2-handle-rst-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
+- `h2-push-from-headers((parent Int) (sid Int) (hs (view (List Header)))) -> Http2Push`
+- `h2-apply-push-promise-io((io (view Http2Io)) (h2 (edit Http2Connection)) (parent-sid Int) (promised-id Int) (block (view (List Int)))) -> (Outcome Bool Problem)`
 - `h2-handle-push-promise-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
 - `h2-handle-goaway-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
+- `h2-handle-data-window-io((io (view Http2Io)) (h2 (edit Http2Connection)) (sid Int) (idx Int) (plen Int) (end-stream Bool)) -> (Outcome () Problem)`
 - `h2-handle-data-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
+- `h2-prepare-headers-stream-io((io (view Http2Io)) (h2 (edit Http2Connection)) (sid Int)) -> (Outcome Bool Problem)`
 - `h2-handle-headers-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
 - `h2-handle-continuation-io((io (view Http2Io)) (h2 (edit Http2Connection)) (frame (view Http2Frame))) -> (Outcome Bool Problem)`
 - `http2-pump-frame-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Bool Problem)`
@@ -938,6 +1188,30 @@ Source: `lib/Https.crips`
 - `h2-request-io((io (view Http2Io)) (h2 (edit Http2Connection)) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)`
 - `h2-server-next-request-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Http2Request Problem)`
 - `h2-server-respond-io((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int) (status Int) (headers (view (List Header))) (body (view Text))) -> (Outcome () Problem)`
+- `http2-set-scheme!((h2 (edit Http2Connection)) (scheme (view Text))) -> ()`
+- `http2-set-local-max-concurrent!((h2 (edit Http2Connection)) (limit Int)) -> ()`
+- `http2-set-local-max-header-list-size!((h2 (edit Http2Connection)) (limit Int)) -> ()`
+- `http2-set-local-initial-window!((h2 (edit Http2Connection)) (window Int)) -> ()`
+- `http2-set-send-padding!((h2 (edit Http2Connection)) (bytes Int)) -> ()`
+- `http2-set-header-padding!((h2 (edit Http2Connection)) (bytes Int)) -> ()`
+- `http2-set-enable-push!((h2 (edit Http2Connection)) (enabled Bool)) -> ()`
+- `http2-enable-push!((h2 (edit Http2Connection))) -> ()`
+- `http2-header-list-size((hs (view (List Header)))) -> Int`
+- `h2-send-priority-io((io (view Http2Io)) (h2 (edit Http2Connection)) (sid Int) (dep Int) (weight Int) (exclusive Bool)) -> (Outcome () Problem)`
+- `http2-set-priority!((h2 (edit Http2Connection)) (sid Int) (dep Int) (weight Int) (exclusive Bool)) -> ()`
+- `http2-client-priority-io((io (view Http2Io)) (h2 (edit Http2Connection)) (sid Int) (dep Int) (weight Int) (exclusive Bool)) -> (Outcome () Problem)`
+- `http2-flow-pause!((h2 (edit Http2Connection)) (stream-id Int)) -> ()`
+- `http2-flow-resume-io((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int)) -> (Outcome Int Problem)`
+- `http2-client-open-io((io (view Http2Io)) (h2 (edit Http2Connection)) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Int Problem)`
+- `http2-client-flush-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Int Problem)`
+- `http2-client-ready?((h2 (view Http2Connection)) (stream-id Int)) -> Bool`
+- `http2-client-await-io((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int)) -> (Outcome Response Problem)`
+- `http2-client-take-push((h2 (edit Http2Connection))) -> (Maybe Http2Push)`
+- `http2-client-next-push-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Http2Push Problem)`
+- `h2-send-push-promise-io((io (view Http2Io)) (h2 (edit Http2Connection)) (parent-sid Int) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header)))) -> (Outcome Int Problem)`
+- `http2-server-push-io((io (view Http2Io)) (h2 (edit Http2Connection)) (parent-sid Int) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (status Int) (resp-headers (view (List Header))) (body (view Text))) -> (Outcome Int Problem)`
+- `http2-server-queue-response-io((io (view Http2Io)) (h2 (edit Http2Connection)) (stream-id Int) (status Int) (headers (view (List Header))) (body (view Text))) -> (Outcome () Problem)`
+- `http2-server-flush-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome Int Problem)`
 - `http2-client-handshake-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome () Problem)`
 - `http2-server-handshake-io((io (view Http2Io)) (h2 (edit Http2Connection))) -> (Outcome () Problem)`
 - `http2-request-io((io (view Http2Io)) (h2 (edit Http2Connection)) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)`
@@ -951,6 +1225,11 @@ Source: `lib/Https.crips`
 - `http2-client-request((tls (edit Tls12Connection)) (h2 (edit Http2Connection)) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)`
 - `http2-server-next-request((tls (edit Tls12Connection)) (h2 (edit Http2Connection))) -> (Outcome Http2Request Problem)`
 - `http2-server-respond((tls (edit Tls12Connection)) (h2 (edit Http2Connection)) (stream-id Int) (status Int) (headers (view (List Header))) (body (view Text))) -> (Outcome () Problem)`
+- `http2-client-priority-on((tls (edit Tls12Connection)) (h2 (edit Http2Connection)) (sid Int) (dep Int) (weight Int) (exclusive Bool)) -> (Outcome () Problem)`
+- `http2-client-open-on((tls (edit Tls12Connection)) (h2 (edit Http2Connection)) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Int Problem)`
+- `http2-client-flush-on((tls (edit Tls12Connection)) (h2 (edit Http2Connection))) -> (Outcome Int Problem)`
+- `http2-client-await-on((tls (edit Tls12Connection)) (h2 (edit Http2Connection)) (stream-id Int)) -> (Outcome Response Problem)`
+- `http2-flow-resume-on((tls (edit Tls12Connection)) (h2 (edit Http2Connection)) (stream-id Int)) -> (Outcome Int Problem)`
 - `https2-request((host (view Text)) (port Int) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)`
 - `https2-get((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)`
 - `https2-post((host (view Text)) (port Int) (path (view Text)) (body (view Text))) -> (Outcome Response Problem)`
@@ -965,6 +1244,20 @@ Source: `lib/Https.crips`
 - `https2-request-13((host (view Text)) (port Int) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)`
 - `https2-get-13((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)`
 - `https2-post-13((host (view Text)) (port Int) (path (view Text)) (body (view Text))) -> (Outcome Response Problem)`
+- `http2-client-priority-on-13((tls (edit Tls13Connection)) (h2 (edit Http2Connection)) (sid Int) (dep Int) (weight Int) (exclusive Bool)) -> (Outcome () Problem)`
+- `http2-client-open-on-13((tls (edit Tls13Connection)) (h2 (edit Http2Connection)) (authority (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Int Problem)`
+- `http2-client-flush-on-13((tls (edit Tls13Connection)) (h2 (edit Http2Connection))) -> (Outcome Int Problem)`
+- `http2-client-await-on-13((tls (edit Tls13Connection)) (h2 (edit Http2Connection)) (stream-id Int)) -> (Outcome Response Problem)`
+- `http2-flow-resume-on-13((tls (edit Tls13Connection)) (h2 (edit Http2Connection)) (stream-id Int)) -> (Outcome Int Problem)`
+- `http2-tcp-io((stream TcpStream)) -> Http2Io`
+- `h2c-client-new() -> Http2Connection`
+- `h2c-server-new() -> Http2Connection`
+- `h2c-request-on((stream TcpStream) (h2 (edit Http2Connection)) (host (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)`
+- `h2c-request((host (view Text)) (port Int) (method (view Text)) (path (view Text)) (headers (view (List Header))) (body (view Text))) -> (Outcome Response Problem)`
+- `h2c-get((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)`
+- `h2c-post((host (view Text)) (port Int) (path (view Text)) (body (view Text))) -> (Outcome Response Problem)`
+- `h2c-server-next-request((stream TcpStream) (h2 (edit Http2Connection))) -> (Outcome Http2Request Problem)`
+- `h2c-server-respond((stream TcpStream) (h2 (edit Http2Connection)) (stream-id Int) (status Int) (headers (view (List Header))) (body (view Text))) -> (Outcome () Problem)`
 - `response-content-length((head (view Text))) -> Int`
 - `read-http-response((conn (edit TlsConnection))) -> (Outcome Text Problem)`
 - `https-psk-request((host (view Text)) (port Int) (psk (view Text)) (method (view Text)) (path (view Text)) (body (view Text))) -> (Outcome Text Problem)`
@@ -980,6 +1273,12 @@ Source: `lib/Https.crips`
 - `https12-post((host (view Text)) (port Int) (path (view Text)) (body (view Text))) -> (Outcome Response Problem)`
 - `redirect-path((loc (view Text))) -> Text`
 - `https12-get-follow((host (view Text)) (port Int) (path (view Text)) (max-redirects Int)) -> (Outcome Response Problem)`
+- `read-tls13-response((conn (edit Tls13Connection))) -> (Outcome Text Problem)`
+- `https13-request-on((conn (edit Tls13Connection)) (host (view Text)) (method (view Text)) (path (view Text)) (headers (view (List Text))) (body (view Text))) -> (Outcome Response Problem)`
+- `https13-request((host (view Text)) (port Int) (method (view Text)) (path (view Text)) (headers (view (List Text))) (body (view Text))) -> (Outcome Response Problem)`
+- `https13-get((host (view Text)) (port Int) (path (view Text))) -> (Outcome Response Problem)`
+- `https13-post((host (view Text)) (port Int) (path (view Text)) (body (view Text))) -> (Outcome Response Problem)`
+- `https13-get-follow((host (view Text)) (port Int) (path (view Text)) (max-redirects Int)) -> (Outcome Response Problem)`
 
 ## Blueprints
 
@@ -991,6 +1290,7 @@ Source: `lib/Https.crips`
 - `Http2Io`
 - `Http2Connection`
 - `Http2Request`
+- `Http2Push`
 
 
 # Io
@@ -1323,10 +1623,13 @@ Source: `lib/Random.crips`
 
 ## Exports
 
-`Rng`, `seed`, `next-u64`, `next-range`
+`Rng`, `seed`, `next-u64`, `next-range`, `secure-random-u64`, `secure-random-bytes`, `secure-random-range`
 
 ## Functions
 
+- `secure-random-u64() -> Int`
+- `secure-random-bytes((n Int)) -> (List Int)`
+- `secure-random-range((bound Int)) -> Int`
 - `seed((value U64)) -> Rng`
 - `next-u64((r (edit Rng))) -> U64`
 - `next-range((r (edit Rng)) (bound U64)) -> U64`
@@ -1379,7 +1682,7 @@ Source: `lib/Rsa.crips`
 
 ## Exports
 
-`rsa-verify-pkcs1-sha256`, `rsa-sign-pkcs1-sha256`, `rsa-encrypt-pkcs1`, `rsa-decrypt-pkcs1`, `rsa-modulus-bytes`, `rsa-sign-pss-sha256`, `rsa-verify-pss-sha256`, `mgf1-sha256`
+`rsa-verify-pkcs1-sha256`, `rsa-sign-pkcs1-sha256`, `rsa-encrypt-pkcs1`, `rsa-decrypt-pkcs1`, `rsa-modulus-bytes`, `rsa-sign-pss-sha256`, `rsa-verify-pss-sha256`, `mgf1-sha256`, `rsa-sign-pss-sha384`, `rsa-verify-pss-sha384`, `mgf1-sha384`
 
 ## Functions
 
@@ -1394,11 +1697,18 @@ Source: `lib/Rsa.crips`
 - `rsa-encrypt-pkcs1((n (view (List Int))) (e (view (List Int))) (msg (view (List Int))) (seed (view (List Int)))) -> (List Int)`
 - `rsa-decrypt-pkcs1((n (view (List Int))) (d (view (List Int))) (ct (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `rsa-slice((src (view (List Int))) (start Int) (end Int)) -> (List Int)`
+- `mgf1-generic((seed (view (List Int))) (mask-len Int) (alg Int)) -> (List Int)`
 - `mgf1-sha256((seed (view (List Int))) (mask-len Int)) -> (List Int)`
-- `pss-encode((em-bits Int) (hash (view (List Int))) (salt (view (List Int)))) -> (List Int)`
-- `pss-verify-em((em (view (List Int))) (em-bits Int) (hash (view (List Int)))) -> Bool`
+- `mgf1-sha384((seed (view (List Int))) (mask-len Int)) -> (List Int)`
+- `pss-hash((alg Int) (data (view (List Int)))) -> (List Int)`
+- `pss-encode-generic((em-bits Int) (hash (view (List Int))) (salt (view (List Int))) (alg Int)) -> (List Int)`
+- `pss-verify-em-generic((em (view (List Int))) (em-bits Int) (hash (view (List Int))) (alg Int)) -> Bool`
+- `rsa-sign-pss-generic((n (view (List Int))) (d (view (List Int))) (keylen Int) (hash (view (List Int))) (seed (view (List Int))) (alg Int)) -> (List Int)`
+- `rsa-verify-pss-generic((n (view (List Int))) (e (view (List Int))) (sig (view (List Int))) (hash (view (List Int))) (alg Int)) -> Bool`
 - `rsa-sign-pss-sha256((n (view (List Int))) (d (view (List Int))) (keylen Int) (hash (view (List Int))) (seed (view (List Int)))) -> (List Int)`
 - `rsa-verify-pss-sha256((n (view (List Int))) (e (view (List Int))) (sig (view (List Int))) (hash (view (List Int)))) -> Bool`
+- `rsa-sign-pss-sha384((n (view (List Int))) (d (view (List Int))) (keylen Int) (hash (view (List Int))) (seed (view (List Int)))) -> (List Int)`
+- `rsa-verify-pss-sha384((n (view (List Int))) (e (view (List Int))) (sig (view (List Int))) (hash (view (List Int)))) -> Bool`
 
 
 # SmartPointers
@@ -1654,7 +1964,7 @@ Source: `lib/Tls.crips`
 
 ## Exports
 
-`TlsConnection`, `TlsRecord`, `Tls12Connection`, `Tls13Connection`, `tls-psk-client`, `tls-psk-server`, `tls-write`, `tls-read`, `tls-close`, `tls12-client`, `tls12-server`, `tls12-write`, `tls12-read`, `tls12-close`, `tls12-alpn`, `tls13-client`, `tls13-server`, `tls13-write`, `tls13-read`, `tls13-close`, `tls13-alpn`
+`TlsConnection`, `TlsRecord`, `Tls12Connection`, `Tls13Connection`, `TlsCertPolicy`, `Tls13Session`, `Tls13ClientConfig`, `Tls13ServerConfig`, `tls-psk-client`, `tls-psk-server`, `tls-write`, `tls-read`, `tls-close`, `tls12-client`, `tls12-server`, `tls12-write`, `tls12-read`, `tls12-close`, `tls12-alpn`, `tls13-client`, `tls13-server`, `tls13-write`, `tls13-read`, `tls13-close`, `tls13-alpn`, `tls-cert-policy-default`, `tls-cert-policy-with-roots`, `tls13-client-config`, `tls13-server-config`, `tls13-client-with`, `tls13-server-with`, `tls13-client-resume`, `tls13-client-early`, `tls13-key-update`, `tls13-session`, `tls13-early-data-accepted`, `tls13-peer-cert`, `tls13-resumed`
 
 ## Functions
 
@@ -1736,19 +2046,124 @@ Source: `lib/Tls.crips`
 - `tls13-finished-key((secret (view (List Int)))) -> (List Int)`
 - `tls13-nonce((iv (view (List Int))) (seq Int)) -> (List Int)`
 - `tls13-decrypt-payload((key (view (List Int))) (iv (view (List Int))) (seq Int) (payload (view (List Int)))) -> (Outcome TlsRecord Problem)`
-- `tls13-send-enc((conn (edit Tls13Connection)) (inner-type Int) (content (view (List Int)))) -> (Outcome () Problem)`
+- `tls13-send-enc((conn (edit Tls13LegacyConnection)) (inner-type Int) (content (view (List Int)))) -> (Outcome () Problem)`
 - `tls13-extract-hs((buf (edit (List Int)))) -> Tls13HsExtract`
 - `tls13-recv-raw((stream (view TcpStream))) -> (Outcome TlsRawRecord Problem)`
 - `tls13-plain-hs-next((stream (view TcpStream)) (allow-0301 Bool) (buf (edit (List Int)))) -> (Outcome (List Int) Problem)`
-- `tls13-enc-hs-next((conn (edit Tls13Connection)) (buf (edit (List Int)))) -> (Outcome (List Int) Problem)`
-- `tls13-recv-app((conn (edit Tls13Connection))) -> (Outcome TlsRecord Problem)`
+- `tls13-enc-hs-next((conn (edit Tls13LegacyConnection)) (buf (edit (List Int)))) -> (Outcome (List Int) Problem)`
+- `tls13-recv-app((conn (edit Tls13LegacyConnection))) -> (Outcome TlsRecord Problem)`
 - `tls13-handshake-secrets((shared (view (List Int))) (thash (view (List Int)))) -> Tls13Keys`
-- `tls13-client((stream (view TcpStream)) (host (view Text)) (alpn (view (List Text)))) -> (Outcome Tls13Connection Problem)`
-- `tls13-server((stream (view TcpStream)) (cert-der (view (List Int))) (key-kind Int) (priv (view (List Int))) (alpn-list (view (List Text)))) -> (Outcome Tls13Connection Problem)`
+- `legacy-tls13-client((stream (view TcpStream)) (host (view Text)) (alpn (view (List Text)))) -> (Outcome Tls13LegacyConnection Problem)`
+- `legacy-tls13-server((stream (view TcpStream)) (cert-der (view (List Int))) (key-kind Int) (priv (view (List Int))) (alpn-list (view (List Text)))) -> (Outcome Tls13LegacyConnection Problem)`
+- `legacy-tls13-write((conn (edit Tls13LegacyConnection)) (data (view Text))) -> (Outcome () Problem)`
+- `legacy-tls13-read((conn (edit Tls13LegacyConnection)) (max-bytes Int)) -> (Outcome Text Problem)`
+- `legacy-tls13-close((conn (edit Tls13LegacyConnection))) -> Bool`
+- `legacy-tls13-alpn((conn (view Tls13LegacyConnection))) -> Text`
+- `t13-copy-bytes((bs (view (List Int)))) -> (List Int)`
+- `t13-copy-texts((xs (view (List Text)))) -> (List Text)`
+- `t13-copy-der-list((xs (view (List (List Int))))) -> (List (List Int))`
+- `tls-cert-policy-default() -> TlsCertPolicy`
+- `tls-cert-policy-with-roots((roots (view (List (List Int))))) -> TlsCertPolicy`
+- `tls13-client-config((host (view Text)) (alpn (view (List Text)))) -> Tls13ClientConfig`
+- `tls13-server-config((cert-der (view (List Int))) (key-kind Int) (priv (view (List Int))) (alpn (view (List Text)))) -> Tls13ServerConfig`
+- `t13-hash((alg Int) (data (view (List Int)))) -> (List Int)`
+- `t13-hmac((alg Int) (key (view (List Int))) (msg (view (List Int)))) -> (List Int)`
+- `t13-hash-len((alg Int)) -> Int`
+- `t13-zero-bytes((n Int)) -> (List Int)`
+- `t13-all-zero?((bs (view (List Int)))) -> Bool`
+- `t13-hkdf-extract((alg Int) (salt (view (List Int))) (ikm (view (List Int)))) -> (List Int)`
+- `t13-hkdf-expand((alg Int) (prk (view (List Int))) (info (view (List Int))) (need Int)) -> (List Int)`
+- `t13-expand-label((alg Int) (secret (view (List Int))) (label (view Text)) (context (view (List Int))) (need Int)) -> (List Int)`
+- `t13-derive-secret((alg Int) (secret (view (List Int))) (label (view Text)) (messages (view (List Int)))) -> (List Int)`
+- `t13-finished-key((alg Int) (secret (view (List Int)))) -> (List Int)`
+- `t13-cipher-supported?((cipher Int)) -> Bool`
+- `t13-cipher-hash-alg((cipher Int)) -> Int`
+- `t13-cipher-key-len((cipher Int)) -> Int`
+- `t13-cipher-hash-len((cipher Int)) -> Int`
+- `t13-cipher-aead((cipher Int)) -> Int`
+- `t13-group-supported?((g Int)) -> Bool`
+- `t13-group-key-len((g Int)) -> Int`
+- `t13-group-secret-len((g Int)) -> Int`
+- `t13-group-curve((g Int)) -> Curve`
+- `t13-keypair-generate((g Int)) -> T13KeyPair`
+- `t13-group-shared((g Int) (priv (view (List Int))) (peer (view (List Int)))) -> (List Int)`
+- `t13-nonce((iv (view (List Int))) (seq Int)) -> (List Int)`
+- `t13-aead-encrypt((cipher Int) (key (view (List Int))) (nonce (view (List Int))) (aad (view (List Int))) (pt (view (List Int)))) -> (List Int)`
+- `t13-aead-decrypt((cipher Int) (key (view (List Int))) (nonce (view (List Int))) (aad (view (List Int))) (ct (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `t13-traffic-key((alg Int) (cipher Int) (secret (view (List Int)))) -> (List Int)`
+- `t13-traffic-iv((alg Int) (secret (view (List Int)))) -> (List Int)`
+- `t13-der-in-list((xs (view (List (List Int)))) (der (view (List Int)))) -> Bool`
+- `t13-revocation-ok((serial (view (List Int))) (issuer (view X509Cert)) (policy (view TlsCertPolicy))) -> Bool`
+- `t13-cert-chain-validate((chain (view (List (List Int)))) (host (view Text)) (policy (view TlsCertPolicy))) -> Bool`
+- `t13-der-ecdsa-sig-n((rs (view (List Int))) (clen Int)) -> (List Int)`
+- `t13-der-int-pad((raw (view (List Int))) (clen Int)) -> (List Int)`
+- `t13-parse-ecdsa-sig-n((sig (view (List Int))) (clen Int)) -> (Outcome (List Int) Problem)`
+- `t13-sig-hash-alg((scheme Int)) -> Int`
+- `t13-sign-cert-verify((key-kind Int) (leaf (view X509Cert)) (priv (view (List Int))) (content (view (List Int))) (scheme Int)) -> (List Int)`
+- `t13-verify-cert-verify((leaf (view X509Cert)) (scheme Int) (sig (view (List Int))) (content (view (List Int)))) -> Bool`
+- `t13-choose-scheme((leaf (view X509Cert)) (key-kind Int) (algs (view (List Int)))) -> Int`
+- `t13-parse-certificate((msg (view (List Int)))) -> (Outcome T13CertMsg Problem)`
+- `t13-build-certificate((context (view (List Int))) (chain (view (List (List Int))))) -> (List Int)`
+- `t13-append-u16-list((dst (edit (List Int))) (xs (view (List Int)))) -> ()`
+- `t13-build-certificate-request((context (view (List Int))) (sig-algs (view (List Int)))) -> (List Int)`
+- `t13-parse-certificate-request((msg (view (List Int)))) -> (Outcome T13CertRequest Problem)`
+- `t13-append-u32((dst (edit (List Int))) (v Int)) -> ()`
+- `t13-read-u32((bs (view (List Int))) (off Int)) -> Int`
+- `t13-read-u64((bs (view (List Int))) (off Int)) -> Int`
+- `t13-add-ext((dst (edit (List Int))) (etype Int) (data (view (List Int)))) -> ()`
+- `t13-hrr-magic() -> (List Int)`
+- `t13-append-keyshare-entry((dst (edit (List Int))) (e (view T13KeyShareEntry))) -> ()`
+- `t13-build-keyshare-data((entries (view (List T13KeyShareEntry)))) -> (List Int)`
+- `t13-parse-keyshare-list((data (view (List Int)))) -> (Outcome (List T13KeyShareEntry) Problem)`
+- `t13-parse-psk-data((data (view (List Int))) (msg-len Int)) -> (Outcome T13PskParsed Problem)`
+- `t13-parse-server-hello((msg (view (List Int)))) -> (Outcome T13ServerHello Problem)`
+- `t13-build-server-hello((server-random (view (List Int))) (session-id (view (List Int))) (cipher Int) (is-hrr Bool) (selected-group Int) (key-group Int) (key-pub (view (List Int))) (has-psk Bool) (psk-selected Int)) -> (List Int)`
+- `t13-parse-client-hello((msg (view (List Int)))) -> (Outcome T13ClientHello Problem)`
+- `t13-build-client-hello-body((client-random (view (List Int))) (session-id (view (List Int))) (ciphers (view (List Int))) (groups (view (List Int))) (key-shares (view (List T13KeyShareEntry))) (sig-algs (view (List Int))) (alpn (view (List Text))) (include-psk Bool) (ticket (view (List Int))) (psk-age Int) (binder-len Int) (include-early Bool)) -> (List Int)`
+- `t13-build-encrypted-extensions((alpn (view Text)) (early-accepted Bool)) -> (List Int)`
+- `t13-build-new-session-ticket((lifetime Int) (age-add Int) (nonce (view (List Int))) (ticket (view (List Int))) (max-early-data Int)) -> (List Int)`
+- `t13-parse-new-session-ticket((msg (view (List Int)))) -> (Outcome T13NewTicket Problem)`
+- `t13-encrypt-ticket((ticket-key (view (List Int))) (ticket T13Ticket)) -> (List Int)`
+- `t13-decrypt-ticket((ticket-key (view (List Int))) (ticket (view (List Int)))) -> (Outcome T13Ticket Problem)`
+- `t13-handshake-secrets((alg Int) (shared (view (List Int))) (thash (view (List Int))) (psk (view (List Int)))) -> T13Keys`
+- `t13-send-record-keys((stream (view TcpStream)) (cipher Int) (key (view (List Int))) (iv (view (List Int))) (seq Int) (inner-type Int) (content (view (List Int)))) -> (Outcome Int Problem)`
+- `t13-send-enc((conn (edit Tls13Connection)) (inner-type Int) (content (view (List Int)))) -> (Outcome () Problem)`
+- `t13-decrypt-inner((cipher Int) (key (view (List Int))) (iv (view (List Int))) (seq Int) (payload (view (List Int)))) -> (Outcome TlsRecord Problem)`
+- `t13-recv-app((conn (edit Tls13Connection))) -> (Outcome TlsRecord Problem)`
+- `t13-enc-hs-next((conn (edit Tls13Connection)) (buf (edit (List Int)))) -> (Outcome (List Int) Problem)`
+- `t13-update-read-keys((conn (edit Tls13Connection))) -> ()`
+- `t13-update-write-keys((conn (edit Tls13Connection))) -> ()`
+- `t13-send-key-update((conn (edit Tls13Connection)) (request Bool)) -> (Outcome () Problem)`
+- `t13-process-nst((conn (edit Tls13Connection)) (msg (view (List Int)))) -> (Outcome () Problem)`
+- `t13-process-post-hs((conn (edit Tls13Connection)) (msg (view (List Int)))) -> (Outcome () Problem)`
+- `t13-write((conn (edit Tls13Connection)) (data (view Text))) -> (Outcome () Problem)`
+- `t13-read((conn (edit Tls13Connection)) (max-bytes Int)) -> (Outcome Text Problem)`
+- `t13-key-update((conn (edit Tls13Connection)) (request Bool)) -> (Outcome () Problem)`
+- `t13-close((conn (edit Tls13Connection))) -> Bool`
+- `t13-alpn((conn (view Tls13Connection))) -> Text`
 - `tls13-write((conn (edit Tls13Connection)) (data (view Text))) -> (Outcome () Problem)`
 - `tls13-read((conn (edit Tls13Connection)) (max-bytes Int)) -> (Outcome Text Problem)`
 - `tls13-close((conn (edit Tls13Connection))) -> Bool`
 - `tls13-alpn((conn (view Tls13Connection))) -> Text`
+- `tls13-key-update((conn (edit Tls13Connection)) (request Bool)) -> (Outcome () Problem)`
+- `t13-compute-binder((alg Int) (psk (view (List Int))) (prefix (view (List Int))) (partial (view (List Int)))) -> (List Int)`
+- `t13-patch-binder((msg (edit (List Int))) (binder (view (List Int)))) -> ()`
+- `t13-client-core((stream (view TcpStream)) (config (view Tls13ClientConfig)) (has-session Bool) (session (view Tls13Session)) (early-enabled Bool) (early-bytes (view (List Int)))) -> (Outcome Tls13Connection Problem)`
+- `tls13-client((stream (view TcpStream)) (host (view Text)) (alpn (view (List Text)))) -> (Outcome Tls13Connection Problem)`
+- `tls13-client-with((stream (view TcpStream)) (config (view Tls13ClientConfig))) -> (Outcome Tls13Connection Problem)`
+- `tls13-client-resume((stream (view TcpStream)) (config (view Tls13ClientConfig)) (session (view Tls13Session))) -> (Outcome Tls13Connection Problem)`
+- `tls13-client-early((stream (view TcpStream)) (config (view Tls13ClientConfig)) (session (view Tls13Session)) (early-data (view Text))) -> (Outcome Tls13Connection Problem)`
+- `tls13-session((conn (view Tls13Connection))) -> (Outcome Tls13Session Problem)`
+- `tls13-early-data-accepted((conn (view Tls13Connection))) -> Bool`
+- `tls13-peer-cert((conn (view Tls13Connection))) -> (List Int)`
+- `tls13-resumed((conn (view Tls13Connection))) -> Bool`
+- `t13-find-keyshare((entries (view (List T13KeyShareEntry))) (g Int)) -> T13KeyShareFound`
+- `t13-first-common-cipher((ch (view T13ClientHello))) -> Int`
+- `t13-ticket-state((config (view Tls13ServerConfig)) (ch (view T13ClientHello)) (now Int)) -> T13TicketState`
+- `t13-server-hs-next((conn (edit Tls13Connection)) (buf (edit (List Int))) (est (edit T13EarlyState))) -> (Outcome (List Int) Problem)`
+- `t13-server-core((stream (view TcpStream)) (config (view Tls13ServerConfig))) -> (Outcome Tls13Connection Problem)`
+- `tls13-server((stream (view TcpStream)) (cert-der (view (List Int))) (key-kind Int) (priv (view (List Int))) (alpn-list (view (List Text)))) -> (Outcome Tls13Connection Problem)`
+- `tls13-server-with((stream (view TcpStream)) (config (view Tls13ServerConfig))) -> (Outcome Tls13Connection Problem)`
 
 ## Blueprints
 
@@ -1758,7 +2173,7 @@ Source: `lib/Tls.crips`
 - `ServerHelloInfo`
 - `ClientHelloInfo`
 - `SkeInfo`
-- `Tls13Connection`
+- `Tls13LegacyConnection`
 - `Tls13Ext`
 - `Tls13ExtFound`
 - `Tls13KeyShare`
@@ -1767,6 +2182,25 @@ Source: `lib/Tls.crips`
 - `Tls13ServerHello`
 - `Tls13ClientHello`
 - `Tls13Keys`
+- `TlsCertPolicy`
+- `Tls13Session`
+- `Tls13ClientConfig`
+- `Tls13ServerConfig`
+- `Tls13Connection`
+- `T13KeyShareEntry`
+- `T13KeyPair`
+- `T13PskIdentity`
+- `T13ServerHello`
+- `T13ClientHello`
+- `T13CertMsg`
+- `T13CertRequest`
+- `T13Keys`
+- `T13Ticket`
+- `T13KeyShareFound`
+- `T13TicketState`
+- `T13PskParsed`
+- `T13NewTicket`
+- `T13EarlyState`
 
 
 # Unicode
@@ -1802,7 +2236,7 @@ Source: `lib/X509.crips`
 
 ## Exports
 
-`Tlv`, `X509Cert`, `RsaPrivateKey`, `x509-parse`, `x509-verify-chain`, `x509-verify-with-key`, `x509-valid-time?`, `x509-hostname?`, `x509-public-key`, `x509-cert-serial`, `der-scan-oid`, `der-find-san`, `parse-ecdsa-sig`, `x509-parse-ec-private-key`, `x509-parse-rsa-private-key`, `CrlRevokedEntry`, `Crl`, `x509-parse-crl`, `x509-crl-verify`, `x509-crl-valid-time?`, `x509-crl-valid-time-at?`, `x509-crl-revoked?`, `OcspCertId`, `OcspSingle`, `OcspResponse`, `x509-ocsp-build-request`, `x509-ocsp-build-request-sha1`, `x509-ocsp-build-request-sha256`, `x509-parse-ocsp-response`, `x509-ocsp-verify`, `x509-ocsp-verify-with-cert`, `x509-ocsp-valid-time?`, `x509-ocsp-valid-time-at?`, `x509-ocsp-cert-status`, `x509-ocsp-status-for`
+`Tlv`, `SigAlg`, `X509Cert`, `RsaPrivateKey`, `x509-parse`, `x509-verify-chain`, `x509-verify-chain-with-roots`, `x509-verify-chain-with-roots-at`, `x509-build-chain`, `x509-validate`, `x509-validate-at`, `x509-verify-with-key`, `x509-valid-time?`, `x509-valid-time-at?`, `x509-hostname?`, `x509-public-key`, `x509-cert-serial`, `x509-names-equal?`, `der-scan-oid`, `der-find-san`, `parse-ecdsa-sig`, `x509-parse-ec-private-key`, `x509-parse-rsa-private-key`, `CrlRevokedEntry`, `Crl`, `x509-parse-crl`, `x509-crl-verify`, `x509-crl-valid-time?`, `x509-crl-valid-time-at?`, `x509-crl-revoked?`, `x509-crl-revocation-reason`, `x509-crl-issuer-matches?`, `x509-crl-extensions-valid?`, `OcspCertId`, `OcspSingle`, `OcspResponse`, `x509-ocsp-build-request`, `x509-ocsp-build-request-sha1`, `x509-ocsp-build-request-sha256`, `x509-ocsp-build-request-nonce`, `x509-ocsp-build-request-multi`, `x509-parse-ocsp-response`, `x509-ocsp-verify`, `x509-ocsp-verify-at`, `x509-ocsp-verify-with-cert`, `x509-ocsp-verify-with-cert-at`, `x509-ocsp-verify-with-nonce`, `x509-ocsp-verify-with-cert-and-nonce`, `x509-ocsp-nonce`, `x509-ocsp-nonce-matches?`, `x509-ocsp-valid-time?`, `x509-ocsp-valid-time-at?`, `x509-ocsp-cert-status`, `x509-ocsp-status-for`
 
 ## Functions
 
@@ -1822,17 +2256,57 @@ Source: `lib/X509.crips`
 - `days-from-civil((y0 Int) (m Int) (d Int)) -> Int`
 - `der-time-unix((bs (view (List Int))) (t (view Tlv))) -> Int`
 - `parse-alg-oid((bs (view (List Int))) (t (view Tlv))) -> (List Int)`
+- `hash-alg-from-oid((oid (view (List Int)))) -> Int`
+- `parse-hash-alg-id((bs (view (List Int))) (alg (view Tlv))) -> (Outcome Int Problem)`
+- `parse-pss-params((bs (view (List Int))) (pstart Int) (pend Int)) -> (Outcome SigAlg Problem)`
+- `parse-sig-alg((bs (view (List Int))) (alg (view Tlv))) -> (Outcome SigAlg Problem)`
 - `parse-validity((der (view (List Int))) (val (view Tlv))) -> (Outcome Validity Problem)`
+- `parse-extensions((der (view (List Int))) (ext-seq (view Tlv))) -> (Outcome (List DerExt) Problem)`
+- `parse-aki-value((value (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `parse-crl-number-value((value (view (List Int)))) -> (Outcome (List Int) Problem)`
+- `parse-key-usage-value((value (view (List Int)))) -> (Outcome Int Problem)`
+- `parse-basic-constraints-value((value (view (List Int)))) -> (Outcome BasicConstraintsInfo Problem)`
+- `parse-eku-value((value (view (List Int)))) -> (Outcome Int Problem)`
+- `parse-san-value((value (view (List Int)))) -> (Outcome SanInfo Problem)`
+- `parse-name-attrs((raw (view (List Int)))) -> (Outcome (List DerAttr) Problem)`
+- `string-tag?((tag Int)) -> Bool`
+- `normalize-attr-value((tag Int) (value (view (List Int)))) -> (List Int)`
+- `attr-matches?((a (view DerAttr)) (b (view DerAttr))) -> Bool`
+- `x509-names-equal?((a (view (List Int))) (b (view (List Int)))) -> Bool`
+- `parse-name-cn((raw (view (List Int)))) -> Text`
 - `parse-spki((der (view (List Int))) (spki (view Tlv))) -> (Outcome Spki Problem)`
+- `parse-cert-extensions((exts (view (List DerExt)))) -> (Outcome CertExtInfo Problem)`
 - `parse-cert((der (view (List Int)))) -> (Outcome X509Cert Problem)`
 - `x509-parse((der (view (List Int)))) -> (Outcome X509Cert Problem)`
 - `x509-parse-ec-private-key((der (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `x509-parse-rsa-private-key((der (view (List Int)))) -> (Outcome RsaPrivateKey Problem)`
 - `parse-ecdsa-sig((sig (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `x509-verify-with-key((cert (view X509Cert)) (issuer (view X509Cert))) -> Bool`
+- `x509-valid-time-at?((cert (view X509Cert)) (now Int)) -> Bool`
 - `x509-valid-time?((cert (view X509Cert))) -> Bool`
-- `host-match((pattern (view Text)) (host (view Text))) -> Bool`
-- `x509-hostname?((cert (view X509Cert)) (host (view Text))) -> Bool`
+- `ascii-lower-text((s (view Text))) -> Text`
+- `parse-u8-text((s (view Text))) -> Int`
+- `parse-ipv4-text((host (view Text))) -> (List Int)`
+- `host-match((pattern0 (view Text)) (host0 (view Text))) -> Bool`
+- `x509-hostname?((cert (view X509Cert)) (host0 (view Text))) -> Bool`
+- `load-certs((ders (view (List (List Int))))) -> (Outcome (List X509Cert) Problem)`
+- `copy-sig-alg((s (view SigAlg))) -> SigAlg`
+- `copy-text-view((s (view Text))) -> Text`
+- `copy-int-lists((xs (view (List (List Int))))) -> (List (List Int))`
+- `copy-text-list((xs (view (List Text)))) -> (List Text)`
+- `copy-cert((c (view X509Cert))) -> X509Cert`
+- `cert-issuer-link?((child (view X509Cert)) (parent (view X509Cert))) -> Bool`
+- `cert-issued-by((child (view X509Cert)) (parent (view X509Cert))) -> Bool`
+- `cert-anchor-match?((cert (view X509Cert)) (root (view X509Cert))) -> Bool`
+- `x509-build-chain((chain (view (List (List Int)))) (roots (view (List (List Int))))) -> (Outcome (List X509Cert) Problem)`
+- `cert-has-ku-bit((cert (view X509Cert)) (bit Int)) -> Bool`
+- `cert-issuer-constraints-ok((cert (view X509Cert)) (is-anchor Bool)) -> Bool`
+- `cert-leaf-constraints-ok((cert (view X509Cert))) -> Bool`
+- `cert-leaf-eku-ok((cert (view X509Cert))) -> Bool`
+- `chain-path-len-ok((built (view (List X509Cert)))) -> Bool`
+- `verify-built-chain-at((built (view (List X509Cert))) (host (view Text)) (now Int)) -> Bool`
+- `x509-verify-chain-with-roots-at((chain (view (List (List Int)))) (roots (view (List (List Int)))) (host (view Text)) (now Int)) -> Bool`
+- `x509-verify-chain-with-roots((chain (view (List (List Int)))) (roots (view (List (List Int)))) (host (view Text))) -> Bool`
 - `x509-verify-chain((chain (view (List (List Int)))) (host (view Text))) -> Bool`
 - `x509-public-key((cert (view X509Cert))) -> (List Int)`
 - `tlv-in((bs (view (List Int))) (pos Int) (limit Int)) -> (Outcome Tlv Problem)`
@@ -1843,44 +2317,86 @@ Source: `lib/X509.crips`
 - `der-small-uint((bs (view (List Int))) (t (view Tlv))) -> (Outcome Int Problem)`
 - `der-time-safe((bs (view (List Int))) (t (view Tlv))) -> (Outcome Int Problem)`
 - `alg-oid-safe((bs (view (List Int))) (alg (view Tlv))) -> (Outcome (List Int) Problem)`
-- `sig-alg-code-from-oid((oid (view (List Int)))) -> Int`
 - `parse-sig-alg-code((bs (view (List Int))) (alg (view Tlv))) -> (Outcome Int Problem)`
 - `append-u32-be((dst (edit (List Int))) (v Int)) -> ()`
 - `sha-1-bytes((data (view (List Int)))) -> (List Int)`
+- `ushr64((x Int) (n Int)) -> Int`
+- `rotl64((x Int) (n Int)) -> Int`
+- `rotr64((x Int) (n Int)) -> Int`
+- `sha512-k-table() -> (List Int)`
+- `sha512-iv((is384 Bool)) -> (List Int)`
+- `read-u64-be((bs (view (List Int))) (pos Int)) -> Int`
+- `sha512-core((data (view (List Int))) (is384 Bool) (outlen Int)) -> (List Int)`
+- `sha-384-bytes((data (view (List Int)))) -> (List Int)`
+- `sha-512-bytes((data (view (List Int)))) -> (List Int)`
 - `hash-by-alg((alg Int) (data (view (List Int)))) -> (List Int)`
 - `sha1-digest-info() -> (List Int)`
 - `sha256-digest-info() -> (List Int)`
+- `sha384-digest-info() -> (List Int)`
+- `sha512-digest-info() -> (List Int)`
+- `digest-info-by-alg((alg Int)) -> (List Int)`
 - `der-encode-len((n Int)) -> (List Int)`
 - `der-wrap((tag Int) (content (view (List Int)))) -> (List Int)`
 - `der-int-content((raw (view (List Int)))) -> (List Int)`
 - `der-hash-alg((alg Int)) -> (List Int)`
 - `cert-spki-bits((cert (view X509Cert))) -> (List Int)`
 - `rsa-verify-pkcs1-digest((n (view (List Int))) (e (view (List Int))) (sig (view (List Int))) (hash (view (List Int))) (prefix (view (List Int)))) -> Bool`
+- `mgf1-generic((seed (view (List Int))) (mask-len Int) (alg Int)) -> (List Int)`
+- `pss-verify-em-generic((em (view (List Int))) (em-bits Int) (hash (view (List Int))) (hash-alg Int) (mgf-hash Int) (s-len Int)) -> Bool`
+- `rsa-verify-pss-generic((n (view (List Int))) (e (view (List Int))) (sig (view (List Int))) (tbs (view (List Int))) (params (view SigAlg))) -> Bool`
+- `verify-raw-sig-params((tbs (view (List Int))) (sig-alg Int) (params (view SigAlg)) (sig (view (List Int))) (cert (view X509Cert))) -> Bool`
+- `sig-params-default((sig-alg Int)) -> SigAlg`
 - `verify-raw-sig((tbs (view (List Int))) (sig-alg Int) (sig (view (List Int))) (cert (view X509Cert))) -> Bool`
 - `x509-cert-serial((der (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `parse-crl-entry((der (view (List Int))) (t (view Tlv))) -> (Outcome CrlRevokedEntry Problem)`
 - `x509-parse-crl((der (view (List Int)))) -> (Outcome Crl Problem)`
+- `x509-crl-issuer-matches?((crl (view Crl)) (issuer (view X509Cert))) -> Bool`
+- `x509-crl-extensions-valid?((crl (view Crl))) -> Bool`
 - `x509-crl-verify((crl (view Crl)) (issuer (view X509Cert))) -> Bool`
 - `x509-crl-valid-time-at?((crl (view Crl)) (now Int)) -> Bool`
 - `x509-crl-valid-time?((crl (view Crl))) -> Bool`
+- `crl-find-entry((crl (view Crl)) (serial (view (List Int)))) -> Int`
 - `x509-crl-revoked?((crl (view Crl)) (serial (view (List Int)))) -> Bool`
+- `x509-crl-revocation-reason((crl (view Crl)) (serial (view (List Int)))) -> Int`
+- `ocsp-cert-id-der((issuer (view X509Cert)) (serial (view (List Int))) (hash-alg Int)) -> (Outcome (List Int) Problem)`
+- `x509-ocsp-build-request-multi((issuers (view (List X509Cert))) (serials (view (List (List Int)))) (hash-alg Int) (nonce (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `x509-ocsp-build-request((issuer (view X509Cert)) (serial (view (List Int))) (hash-alg Int)) -> (Outcome (List Int) Problem)`
+- `x509-ocsp-build-request-nonce((issuer (view X509Cert)) (serial (view (List Int))) (hash-alg Int) (nonce (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `x509-ocsp-build-request-sha1((issuer (view X509Cert)) (serial (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `x509-ocsp-build-request-sha256((issuer (view X509Cert)) (serial (view (List Int)))) -> (Outcome (List Int) Problem)`
 - `parse-ocsp-cert-id((der (view (List Int))) (t (view Tlv))) -> (Outcome OcspCertId Problem)`
 - `parse-ocsp-single((der (view (List Int))) (t (view Tlv))) -> (Outcome OcspSingle Problem)`
 - `parse-ocsp-basic-response((basic (view (List Int))) (status Int)) -> (Outcome OcspResponse Problem)`
 - `x509-parse-ocsp-response((der (view (List Int)))) -> (Outcome OcspResponse Problem)`
+- `cert-is-issuer-cert?((candidate (view X509Cert)) (issuer (view X509Cert))) -> Bool`
+- `cert-has-ocsp-signing?((cert (view X509Cert))) -> Bool`
+- `responder-id-matches?((resp (view OcspResponse)) (cert (view X509Cert))) -> Bool`
+- `x509-ocsp-verify-with-cert-at((resp (view OcspResponse)) (issuer (view X509Cert)) (responder (view X509Cert)) (now Int)) -> Bool`
 - `x509-ocsp-verify-with-cert((resp (view OcspResponse)) (issuer (view X509Cert)) (responder (view X509Cert))) -> Bool`
+- `x509-ocsp-verify-at((resp (view OcspResponse)) (issuer (view X509Cert)) (now Int)) -> Bool`
 - `x509-ocsp-verify((resp (view OcspResponse)) (issuer (view X509Cert))) -> Bool`
+- `x509-ocsp-nonce((resp (view OcspResponse))) -> (List Int)`
+- `x509-ocsp-nonce-matches?((resp (view OcspResponse)) (nonce (view (List Int)))) -> Bool`
+- `x509-ocsp-verify-with-nonce((resp (view OcspResponse)) (issuer (view X509Cert)) (nonce (view (List Int)))) -> Bool`
+- `x509-ocsp-verify-with-cert-and-nonce((resp (view OcspResponse)) (issuer (view X509Cert)) (responder (view X509Cert)) (nonce (view (List Int)))) -> Bool`
 - `x509-ocsp-valid-time-at?((resp (view OcspResponse)) (now Int)) -> Bool`
 - `x509-ocsp-valid-time?((resp (view OcspResponse))) -> Bool`
 - `x509-ocsp-cert-status((resp (view OcspResponse)) (serial (view (List Int)))) -> Int`
 - `x509-ocsp-status-for((resp (view OcspResponse)) (issuer (view X509Cert)) (serial (view (List Int)))) -> Int`
+- `crl-revocation-check-at((crl (view Crl)) (leaf (view X509Cert)) (issuer (view X509Cert)) (now Int)) -> Int`
+- `ocsp-revocation-check-at((resp (view OcspResponse)) (leaf (view X509Cert)) (issuer (view X509Cert)) (now Int)) -> Int`
+- `x509-validate-at((chain (view (List (List Int)))) (roots (view (List (List Int)))) (host (view Text)) (crls (view (List Crl))) (ocsps (view (List OcspResponse))) (now Int)) -> Bool`
+- `x509-validate((chain (view (List (List Int)))) (roots (view (List (List Int)))) (host (view Text)) (crls (view (List Crl))) (ocsps (view (List OcspResponse)))) -> Bool`
 
 ## Blueprints
 
 - `Tlv`
+- `SigAlg`
+- `DerExt`
+- `DerAttr`
+- `BasicConstraintsInfo`
+- `SanInfo`
+- `CertExtInfo`
 - `RsaPrivateKey`
 - `Spki`
 - `Validity`

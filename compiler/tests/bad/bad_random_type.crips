@@ -1,0 +1,9 @@
+(set BadRandomType
+  (export main)
+  (extern "c" crips_random_u64 () -> Int)
+
+  (cane want-text ((s Text)) -> ()
+    (println s))
+
+  (cane main () -> ()
+    (want-text (crips_random_u64))))

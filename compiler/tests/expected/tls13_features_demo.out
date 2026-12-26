@@ -1,0 +1,7 @@
+aes128_x25519=true
+aes256_p256=true
+chacha_p384=true
+hrr_p256=true
+hrr_p384=true
+key_update=true
+key_update_request=true

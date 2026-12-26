@@ -1,8 +1,8 @@
 (set Strings
   (export strings-join strings-split strings-lines strings-replace
-          strings-starts? strings-ends? strings-contains?
-          strings-pad-left strings-pad-right strings-chars
-          StringBuilder sb-new sb-append! sb-finish)
+    strings-starts? strings-ends? strings-contains?
+    strings-pad-left strings-pad-right strings-chars
+    StringBuilder sb-new sb-append! sb-finish)
 
   (cane strings-join ((parts (view (List Text))) (sep (view Text))) -> Text
     (var out "")
@@ -21,8 +21,8 @@
 
   (cane strings-replace ((s (view Text)) (from (view Text)) (to (view Text))) -> Text
     (if (empty? from)
-        (text-slice s 0 (text-len s))
-        (strings-join (text-split s from) to)))
+      (text-slice s 0 (text-len s))
+      (strings-join (text-split s from) to)))
 
   (cane strings-starts? ((s (view Text)) (prefix (view Text))) -> Bool
     (text-starts-with s prefix))
@@ -44,14 +44,14 @@
   (cane strings-pad-left ((s (view Text)) (width Int) (c Char)) -> Text
     (let n (text-len s))
     (if (>= n width)
-        (text-slice s 0 n)
-        (text-concat (repeat-char c (- width n)) s)))
+      (text-slice s 0 n)
+      (text-concat (repeat-char c (- width n)) s)))
 
   (cane strings-pad-right ((s (view Text)) (width Int) (c Char)) -> Text
     (let n (text-len s))
     (if (>= n width)
-        (text-slice s 0 n)
-        (text-concat s (repeat-char c (- width n)))))
+      (text-slice s 0 n)
+      (text-concat s (repeat-char c (- width n)))))
 
   (cane strings-chars ((s (view Text))) -> (List Text)
     (var out (list))

@@ -1,8 +1,43 @@
 (set Random
-  (export Rng seed next-u64 next-range)
+  (export Rng seed next-u64 next-range
+    secure-random-u64 secure-random-bytes secure-random-range)
+
+  (extern "c" crips_random_u64 () -> Int)
 
   (blueprint Rng
     (state U64))
+
+  (cane secure-random-u64 () -> Int
+    (crips_random_u64))
+
+  (cane secure-random-bytes ((n Int)) -> (List Int)
+    (var out (List Int) (list))
+    (var remaining n)
+    (while (> remaining 0)
+      (let v (crips_random_u64))
+      (var shift 0)
+      (while (and (< shift 64) (> remaining 0))
+        (push! out (& (>> v shift) 255))
+        (put! shift (+ shift 8))
+        (put! remaining (- remaining 1))))
+    out)
+
+  (cane secure-random-range ((bound Int)) -> Int
+    (if (<= bound 1)
+      0
+      (do
+        (var bits 1)
+        (while (< (<< 1 bits) bound)
+          (put! bits (+ bits 1)))
+        (let mask (- (<< 1 bits) 1))
+        (var out 0)
+        (var done false)
+        (while (not done)
+          (let r (& (crips_random_u64) mask))
+          (if (< r bound)
+            (do (put! out r) (put! done true))
+            ()))
+        out)))
 
   (cane seed ((value U64)) -> Rng
     (if (== value 0u64) (Rng 0x9e3779b97f4a7c15u64) (Rng value)))
@@ -15,5 +50,5 @@
 
   (cane next-range ((r (edit Rng)) (bound U64)) -> U64
     (if (== bound 0u64)
-        0u64
-        (% (next-u64 r) bound))))
+      0u64
+      (% (next-u64 r) bound))))

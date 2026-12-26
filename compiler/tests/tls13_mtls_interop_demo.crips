@@ -1,0 +1,116 @@
+(set Tls13MtlsInteropDemo
+  (export main)
+  (use Concurrency (TcpListener TcpStream tcp-listen tcp-local-port tcp-accept tcp-connect tcp-close!))
+  (use Tls (Tls13Connection Tls13ClientConfig Tls13ServerConfig
+            tls13-client-config tls13-server-config tls13-client-with tls13-server-with
+            tls13-write tls13-read tls13-close tls-cert-policy-with-roots tls13-peer-cert))
+  (use X509 (x509-parse-ec-private-key))
+  (use Time (sleep))
+
+  (cane load-bytes ((path (view Text))) -> (List Int)
+    (match (read-file path) ((Ok t) (text-to-bytes t)) ((Err e) (list))))
+  (cane read-text ((path (view Text))) -> Text
+    (match (read-file path) ((Ok t) t) ((Err e) "")))
+  (cane copy-der ((x (view (List Int)))) -> (List Int)
+    (var out (list))(var i 0)
+    (while (< i (len x)) (push! out (at x i)) (put! i (+ i 1)))
+    out)
+
+  (cane openssl-to-mtls ((scert (view (List Int))) (spriv (view (List Int)))
+                          (ca (view (List Int))) (ca-pem Text) (client-pem Text)
+                          (client-key Text) (use-cert Bool) (require Bool)) -> Bool
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (var sc (tls13-server-config scert 2 spriv (list "http/1.1")))
+    (put! sc cert-policy (tls-cert-policy-with-roots (list (copy-der ca))))
+    (put! sc request-client-cert true)
+    (put! sc require-client-cert require)
+    (let outfile ".work/tls/mti/sout")
+    (let errfile ".work/tls/mti/serr")
+    (let cert-args (if use-cert (text-concat "-cert " client-pem " -key " client-key) ""))
+    (let job (spawn (cane () -> Int
+      (system (format "printf 'ping' | timeout 4 openssl s_client -connect 127.0.0.1:~a -tls1_3 -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 -alpn http/1.1 -CAfile ~a -verify_return_error -verify_hostname localhost ~a -quiet > ~a 2> ~a"
+                      port ca-pem cert-args outfile errfile)))))
+    (let stream (tcp-accept listener))
+    (var ok false)
+    (match (tls13-server-with stream sc)
+      ((Ok sconn)
+        (do
+          (var conn sconn)
+          (let pcert (tls13-peer-cert conn))
+          (let got (match (tls13-read conn 64) ((Ok t) t) ((Err e) "")))
+          (let wr (tls13-write conn (text-concat "pong:" got)))
+          (let cl (tls13-close conn))
+          (tcp-close! stream)
+          (let rc (await job))
+          (let sout (read-text outfile))
+          (if (and (== rc 0) (== got "ping") (text-contains sout "pong:ping")
+                   (if use-cert (> (len pcert) 0) true))
+              (do (put! ok true) ())
+              ())
+          ()))
+      ((Err e)
+        (do
+          (tcp-close! stream)
+          (let rc (await job))
+          (if (and require (not use-cert)) (put! ok true) ())
+          ())))
+    ok)
+
+  (cane client-to-openssl-mtls ((ca-pem Text) (server-pem Text) (server-key Text)
+                                (ccert (view (List Int))) (cpriv (view (List Int)))
+                                (ca (view (List Int)))) -> Bool
+    (let pidfile ".work/tls/mti/srv.pid")
+    (let log ".work/tls/mti/srv.log")
+    (let launch (system (format "timeout 4 openssl s_server -accept 18821 -cert ~a -key ~a -tls1_3 -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 -alpn http/1.1 -CAfile ~a -Verify 1 -www > ~a 2>&1 & echo $! > ~a"
+                                server-pem server-key ca-pem log pidfile)))
+    (sleep 160)
+    (var cc (tls13-client-config "localhost" (list "http/1.1")))
+    (put! cc cert-policy (tls-cert-policy-with-roots (list (copy-der ca))))
+    (put! cc client-cert (copy-der ccert))
+    (put! cc client-key-kind 2)
+    (put! cc client-key (copy-der cpriv))
+    (let stream (tcp-connect "127.0.0.1" 18821))
+    (var ok false)
+    (match (tls13-client-with stream cc)
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (let wr (tls13-write conn "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"))
+          (let reply (match (tls13-read conn 4096) ((Ok t) t) ((Err e) "")))
+          (let cl (tls13-close conn))
+          (tcp-close! stream)
+          (if (and (== launch 0) (text-contains reply "HTTP/1.0 200 ok"))
+              (do (put! ok true) ())
+              ())
+          ()))
+      ((Err e)
+        (do (tcp-close! stream) ())))
+    (let stop (system (format "if [ -f ~a ]; then kill $(cat ~a) 2>/dev/null; rm -f ~a; fi" pidfile pidfile pidfile)))
+    ok)
+
+  (cane main () -> ()
+    (let cfg "[ca]\ndefault_ca = CA_default\n[CA_default]\ndir = .\ndatabase = ./index.txt\nnew_certs_dir = ./newcerts\ncertificate = ./ca.pem\nprivate_key = ./ca.key\nserial = ./serial\ncrlnumber = ./crlnumber\ndefault_md = sha256\ndefault_days = 30\ndefault_crl_days = 1\npolicy = policy_any\nunique_subject = no\n[policy_any]\ncommonName = supplied\n[server_ext]\nbasicConstraints = CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:localhost\n[client_ext]\nbasicConstraints = CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = clientAuth\n")
+    (let mk (system "rm -rf .work/tls/mti && mkdir -p .work/tls/mti/newcerts"))
+    (let wcfg (match (write-file ".work/tls/mti/openssl.cnf" cfg) ((Ok _) true) ((Err e) false)))
+    (let rc (system "set -e; cd .work/tls/mti; : > index.txt; echo 1000 > serial; echo 1000 > crlnumber; openssl genrsa -out ca.key 2048 >/dev/null 2>&1; openssl req -new -x509 -key ca.key -out ca.pem -days 30 -subj /CN=TestCA -addext basicConstraints=critical,CA:true -addext keyUsage=critical,keyCertSign,cRLSign,digitalSignature >/dev/null 2>&1; openssl ecparam -name prime256v1 -genkey -noout -out server.key >/dev/null 2>&1; openssl req -new -key server.key -out server.csr -subj /CN=localhost >/dev/null 2>&1; openssl ca -batch -config openssl.cnf -in server.csr -out server.pem -extensions server_ext -notext -md sha256 >/dev/null 2>&1; openssl ecparam -name prime256v1 -genkey -noout -out client.key >/dev/null 2>&1; openssl req -new -key client.key -out client.csr -subj /CN=client >/dev/null 2>&1; openssl ca -batch -config openssl.cnf -in client.csr -out client.pem -extensions client_ext -notext -md sha256 >/dev/null 2>&1; openssl x509 -in ca.pem -outform DER -out ca.der; openssl x509 -in server.pem -outform DER -out server.der; openssl x509 -in client.pem -outform DER -out client.der; openssl ec -in server.key -outform DER -out server.key.der >/dev/null 2>&1; openssl ec -in client.key -outform DER -out client.key.der >/dev/null 2>&1"))
+    (if (not (and (== mk 0) wcfg (== rc 0)))
+        (println "setup-failed")
+        (do
+          (let ca (load-bytes ".work/tls/mti/ca.der"))
+          (let scert (load-bytes ".work/tls/mti/server.der"))
+          (let spriv (match (x509-parse-ec-private-key (load-bytes ".work/tls/mti/server.key.der")) ((Ok k) k) ((Err e) (list))))
+          (let ccert (load-bytes ".work/tls/mti/client.der"))
+          (let cpriv (match (x509-parse-ec-private-key (load-bytes ".work/tls/mti/client.key.der")) ((Ok k) k) ((Err e) (list))))
+          (println (format "openssl_client_mtls=~a"
+                           (openssl-to-mtls scert spriv ca ".work/tls/mti/ca.pem"
+                                            ".work/tls/mti/client.pem" ".work/tls/mti/client.key" true true)))
+          (println (format "openssl_client_missing=~a"
+                           (openssl-to-mtls scert spriv ca ".work/tls/mti/ca.pem"
+                                            ".work/tls/mti/client.pem" ".work/tls/mti/client.key" false true)))
+          (println (format "client_openssl_mtls=~a"
+                           (client-to-openssl-mtls ".work/tls/mti/ca.pem" ".work/tls/mti/server.pem"
+                                                  ".work/tls/mti/server.key" ccert cpriv ca)))))
+    (let cleanup (system "rm -rf .work/tls/mti"))
+    ())
+)

@@ -3,9 +3,9 @@
   (use Http (Request build))
 
   (export UrlParts QueryParam Header
-          url-encode url-decode parse-url
-          parse-query build-query get-query
-          parse-headers build-headers header-value build-http-request)
+    url-encode url-decode parse-url
+    parse-query build-query get-query
+    parse-headers build-headers header-value build-http-request)
 
   (blueprint UrlParts
     (scheme Text)
@@ -38,8 +38,8 @@
     (var i from)
     (while (and (<= (+ i nlen) n) (< found 0))
       (if (text-starts-with (text-slice s i (+ i nlen)) needle)
-          (put! found i)
-          ())
+        (put! found i)
+        ())
       (put! i (+ i 1)))
     found)
 
@@ -54,10 +54,10 @@
 
   (cane unreserved-code ((code Int)) -> Bool
     (or (and (>= code 65) (<= code 90))
-        (or (and (>= code 97) (<= code 122))
-            (or (and (>= code 48) (<= code 57))
-                (or (== code 45)
-                    (or (== code 46) (or (== code 95) (== code 126))))))))
+      (or (and (>= code 97) (<= code 122))
+        (or (and (>= code 48) (<= code 57))
+          (or (== code 45)
+            (or (== code 46) (or (== code 95) (== code 126))))))))
 
   (cane percent-byte ((b Int)) -> Text
     (let hex "0123456789ABCDEF")
@@ -67,21 +67,21 @@
 
   (cane encode-codepoint ((code Int)) -> Text
     (if (< code 128)
-        (percent-byte code)
-        (if (< code 2048)
-            (text-concat
-              (percent-byte (| 192 (>> code 6)))
-              (percent-byte (| 128 (& code 63))))
-            (if (< code 65536)
-                (text-concat
-                  (percent-byte (| 224 (>> code 12)))
-                  (percent-byte (| 128 (& (>> code 6) 63)))
-                  (percent-byte (| 128 (& code 63))))
-                (text-concat
-                  (percent-byte (| 240 (>> code 18)))
-                  (percent-byte (| 128 (& (>> code 12) 63)))
-                  (percent-byte (| 128 (& (>> code 6) 63)))
-                  (percent-byte (| 128 (& code 63))))))))
+      (percent-byte code)
+      (if (< code 2048)
+        (text-concat
+          (percent-byte (| 192 (>> code 6)))
+          (percent-byte (| 128 (& code 63))))
+        (if (< code 65536)
+          (text-concat
+            (percent-byte (| 224 (>> code 12)))
+            (percent-byte (| 128 (& (>> code 6) 63)))
+            (percent-byte (| 128 (& code 63))))
+          (text-concat
+            (percent-byte (| 240 (>> code 18)))
+            (percent-byte (| 128 (& (>> code 12) 63)))
+            (percent-byte (| 128 (& (>> code 6) 63)))
+            (percent-byte (| 128 (& code 63))))))))
 
   (cane url-encode ((s (view Text))) -> Text
     (var out "")
@@ -91,20 +91,20 @@
       (let ch (at s i))
       (let code (char-code ch))
       (if (unreserved-code code)
-          (put! out (text-concat out (text-slice s i (+ i 1))))
-          (put! out (text-concat out (encode-codepoint code))))
+        (put! out (text-concat out (text-slice s i (+ i 1))))
+        (put! out (text-concat out (encode-codepoint code))))
       (put! i (+ i 1)))
     out)
 
   (cane hex-val ((ch Char)) -> Int
     (let code (char-code ch))
     (if (and (>= code 48) (<= code 57))
-        (- code 48)
-        (if (and (>= code 65) (<= code 70))
-            (+ 10 (- code 65))
-            (if (and (>= code 97) (<= code 102))
-                (+ 10 (- code 97))
-                -1))))
+      (- code 48)
+      (if (and (>= code 65) (<= code 70))
+        (+ 10 (- code 65))
+        (if (and (>= code 97) (<= code 102))
+          (+ 10 (- code 97))
+          -1))))
 
   (cane percent-decode ((s (view Text)) (plus-space Bool)) -> (Outcome Text Problem)
     (var out "")
@@ -114,33 +114,33 @@
     (while (and (< i n) (empty? err))
       (let ch (at s i))
       (if (and plus-space (== ch #\+))
+        (do
+          (put! out (text-concat out " "))
+          (put! i (+ i 1)))
+        (if (== ch #\%)
+          (if (< (+ i 2) n)
+            (do
+              (let hi (hex-val (at s (+ i 1))))
+              (let lo (hex-val (at s (+ i 2))))
+              (if (or (< hi 0) (< lo 0))
+                (put! err "invalid percent escape")
+                (do
+                  (let b (+ (* hi 16) lo))
+                  (if (>= b 128)
+                    (put! err "non-ascii percent escape")
+                    (match (codepoint-text b)
+                      ((Ok piece)
+                        (put! out (text-concat out piece))
+                        (put! i (+ i 3)))
+                      ((Err _)
+                        (put! err "invalid percent escape")))))))
+            (put! err "incomplete percent escape"))
           (do
-            (put! out (text-concat out " "))
-            (put! i (+ i 1)))
-          (if (== ch #\%)
-              (if (< (+ i 2) n)
-                  (do
-                    (let hi (hex-val (at s (+ i 1))))
-                    (let lo (hex-val (at s (+ i 2))))
-                    (if (or (< hi 0) (< lo 0))
-                        (put! err "invalid percent escape")
-                        (do
-                          (let b (+ (* hi 16) lo))
-                          (if (>= b 128)
-                              (put! err "non-ascii percent escape")
-                              (match (codepoint-text b)
-                                ((Ok piece)
-                                  (put! out (text-concat out piece))
-                                  (put! i (+ i 3)))
-                                ((Err _)
-                                  (put! err "invalid percent escape")))))))
-                  (put! err "incomplete percent escape"))
-              (do
-                (put! out (text-concat out (text-slice s i (+ i 1))))
-                (put! i (+ i 1))))))
+            (put! out (text-concat out (text-slice s i (+ i 1))))
+            (put! i (+ i 1))))))
     (if (empty? err)
-        (Ok out)
-        (Err (problem err))))
+      (Ok out)
+      (Err (problem err))))
 
   (cane url-decode ((s (view Text))) -> (Outcome Text Problem)
     (percent-decode s false))
@@ -155,69 +155,69 @@
     (var scheme "")
     (let sep (find-text rest "://" 0))
     (if (>= sep 0)
-        (do
-          (put! scheme (text-slice rest 0 sep))
-          (put! rest (text-slice rest (+ sep 3) (text-len rest))))
-        ())
+      (do
+        (put! scheme (text-slice rest 0 sep))
+        (put! rest (text-slice rest (+ sep 3) (text-len rest))))
+      ())
     (var fragment "")
     (let hidx (find-char rest #\# 0))
     (if (>= hidx 0)
-        (do
-          (put! fragment (text-slice rest (+ hidx 1) (text-len rest)))
-          (put! rest (text-slice rest 0 hidx)))
-        ())
+      (do
+        (put! fragment (text-slice rest (+ hidx 1) (text-len rest)))
+        (put! rest (text-slice rest 0 hidx)))
+      ())
     (var query "")
     (let qidx (find-char rest #\? 0))
     (if (>= qidx 0)
-        (do
-          (put! query (text-slice rest (+ qidx 1) (text-len rest)))
-          (put! rest (text-slice rest 0 qidx)))
-        ())
+      (do
+        (put! query (text-slice rest (+ qidx 1) (text-len rest)))
+        (put! rest (text-slice rest 0 qidx)))
+      ())
     (var path "")
     (var authority (text-slice rest 0 (text-len rest)))
     (let pidx (find-char rest #\/ 0))
     (if (>= pidx 0)
-        (do
-          (put! path (text-slice rest pidx (text-len rest)))
-          (put! authority (text-slice rest 0 pidx)))
-        ())
+      (do
+        (put! path (text-slice rest pidx (text-len rest)))
+        (put! authority (text-slice rest 0 pidx)))
+      ())
     (var host (text-slice authority 0 (text-len authority)))
     (var port 0)
     (let cidx (find-char authority #\: 0))
     (if (>= cidx 0)
-        (do
-          (put! host (text-slice authority 0 cidx))
-          (let ptext (text-slice authority (+ cidx 1) (text-len authority)))
-          (match (parse-int ptext)
-            ((Ok p) (put! port p))
-            ((Err _) (put! port 0))))
-        ())
+      (do
+        (put! host (text-slice authority 0 cidx))
+        (let ptext (text-slice authority (+ cidx 1) (text-len authority)))
+        (match (parse-int ptext)
+          ((Ok p) (put! port p))
+          ((Err _) (put! port 0))))
+      ())
     (UrlParts scheme host port path query fragment))
 
   (cane parse-query-part ((part (view Text))) -> QueryParam
     (let eq (find-char part #\= 0))
     (if (>= eq 0)
-        (QueryParam (decode-query-piece (text-slice part 0 eq))
-                    (decode-query-piece (text-slice part (+ eq 1) (text-len part))))
-        (QueryParam (decode-query-piece part) "")))
+      (QueryParam (decode-query-piece (text-slice part 0 eq))
+        (decode-query-piece (text-slice part (+ eq 1) (text-len part))))
+      (QueryParam (decode-query-piece part) "")))
 
   (cane parse-query ((query (view Text))) -> (List QueryParam)
     (var q (text-slice query 0 (text-len query)))
     (if (and (not (empty? q)) (== (at q 0) #\?))
-        (put! q (text-slice q 1 (text-len q)))
-        ())
+      (put! q (text-slice q 1 (text-len q)))
+      ())
     (var out (list))
     (if (not (empty? q))
-        (do
-          (let parts (text-split q "&"))
-          (var i 0)
-          (while (< i (len parts))
-            (let part (at parts i))
-            (if (not (empty? part))
-                (push! out (parse-query-part part))
-                ())
-            (put! i (+ i 1))))
-        ())
+      (do
+        (let parts (text-split q "&"))
+        (var i 0)
+        (while (< i (len parts))
+          (let part (at parts i))
+          (if (not (empty? part))
+            (push! out (parse-query-part part))
+            ())
+          (put! i (+ i 1))))
+      ())
     out)
 
   (cane build-query ((params (view (List QueryParam)))) -> Text
@@ -237,19 +237,19 @@
     (while (and (< i (len params)) (not found))
       (let param (at params i))
       (if (== (get param key) key)
-          (do
-            (put! found true)
-            (put! result (get param value)))
-          ())
+        (do
+          (put! found true)
+          (put! result (get param value)))
+        ())
       (put! i (+ i 1)))
     (if found
-        (Some result)
-        (None)))
+      (Some result)
+      (None)))
 
   (cane trim-cr ((line (view Text))) -> Text
     (if (and (not (empty? line)) (text-ends-with line "\r"))
-        (text-slice line 0 (- (text-len line) 1))
-        (text-slice line 0 (text-len line))))
+      (text-slice line 0 (- (text-len line) 1))
+      (text-slice line 0 (text-len line))))
 
   (cane parse-headers ((raw (view Text))) -> (List Header)
     (var out (list))
@@ -258,20 +258,20 @@
     (while (< i (len lines))
       (let line (text-trim (trim-cr (at lines i))))
       (if (or (empty? line)
-              (or (text-starts-with line "HTTP/")
-                  (text-contains line " HTTP/")))
-          ()
-          (do
-            (let colon (find-char line #\: 0))
-            (if (>= colon 0)
-                (do
-                  (let name (text-trim (text-slice line 0 colon)))
-                  (let value (text-trim (text-slice line (+ colon 1) (text-len line))))
-                  (if (not (empty? name))
-                      (push! out (Header (text-slice name 0 (text-len name))
-                                         (text-slice value 0 (text-len value))))
-                      ()))
-                ())))
+          (or (text-starts-with line "HTTP/")
+            (text-contains line " HTTP/")))
+        ()
+        (do
+          (let colon (find-char line #\: 0))
+          (if (>= colon 0)
+            (do
+              (let name (text-trim (text-slice line 0 colon)))
+              (let value (text-trim (text-slice line (+ colon 1) (text-len line))))
+              (if (not (empty? name))
+                (push! out (Header (text-slice name 0 (text-len name))
+                    (text-slice value 0 (text-len value))))
+                ()))
+            ())))
       (put! i (+ i 1)))
     out)
 
@@ -292,17 +292,17 @@
     (while (and (< i (len headers)) (not found))
       (let header (at headers i))
       (if (== (ascii-lower (get header name)) wanted)
-          (do
-            (put! found true)
-            (put! result (get header value)))
-          ())
+        (do
+          (put! found true)
+          (put! result (get header value)))
+        ())
       (put! i (+ i 1)))
     (if found
-        (Some result)
-        (None)))
+      (Some result)
+      (None)))
 
   (cane build-http-request ((method (view Text)) (path (view Text))
-                           (headers (view (List Header))) (body (view Text))) -> Text
+      (headers (view (List Header))) (body (view Text))) -> Text
     (var lines (list))
     (var i 0)
     (while (< i (len headers))
@@ -310,7 +310,7 @@
       (push! lines (format "~a: ~a" (get header name) (get header value)))
       (put! i (+ i 1)))
     (let req (Request (text-slice method 0 (text-len method))
-                      (text-slice path 0 (text-len path))
-                      lines
-                      (text-slice body 0 (text-len body))))
+        (text-slice path 0 (text-len path))
+        lines
+        (text-slice body 0 (text-len body))))
     (build req)))

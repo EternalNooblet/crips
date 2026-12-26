@@ -1,31 +1,31 @@
 (set Async
   (use Concurrency (TcpListener TcpStream AtomicInt
-                    atomic-new atomic-load atomic-store! atomic-cas!))
+      atomic-new atomic-load atomic-store! atomic-cas!))
   (use Prelude (CancellationToken cancel-new cancel-request!))
   (use Dns (config-default resolve-default-cancel fast-address))
 
   (export AsyncJob UdpSocket
-          read-text-start write-text-start
-          read-text-start-timeout write-text-start-timeout
-          tcp-connect-start tcp-accept-start tcp-send-start tcp-recv-start
-          tcp-connect-start-timeout tcp-accept-start-timeout
-          tcp-send-start-timeout tcp-recv-start-timeout
-          job-status job-done? job-try-await job-await job-await-timeout
-          job-cancel! job-cancel job-release! job-release job-error
-          job-result-text job-result-stream
-          job-table-capacity job-table-used
-          read-text-async write-text-async
-          read-text-async-timeout write-text-async-timeout
-          tcp-connect-async tcp-accept-async tcp-send-async tcp-recv-async
-          tcp-connect-async-timeout tcp-accept-async-timeout
-          tcp-send-async-timeout tcp-recv-async-timeout
-          udp-bind udp-local-port udp-local-addr udp-close!
-          udp-send-start udp-send-start-timeout
-          udp-recv-start udp-recv-start-timeout
-          udp-send-async udp-send-async-timeout
-          udp-recv-async udp-recv-async-timeout
-          dns-resolve-start dns-resolve-start-timeout
-          dns-resolve dns-resolve-timeout)
+    read-text-start write-text-start
+    read-text-start-timeout write-text-start-timeout
+    tcp-connect-start tcp-accept-start tcp-send-start tcp-recv-start
+    tcp-connect-start-timeout tcp-accept-start-timeout
+    tcp-send-start-timeout tcp-recv-start-timeout
+    job-status job-done? job-try-await job-await job-await-timeout
+    job-cancel! job-cancel job-release! job-release job-error
+    job-result-text job-result-stream
+    job-table-capacity job-table-used
+    read-text-async write-text-async
+    read-text-async-timeout write-text-async-timeout
+    tcp-connect-async tcp-accept-async tcp-send-async tcp-recv-async
+    tcp-connect-async-timeout tcp-accept-async-timeout
+    tcp-send-async-timeout tcp-recv-async-timeout
+    udp-bind udp-local-port udp-local-addr udp-close!
+    udp-send-start udp-send-start-timeout
+    udp-recv-start udp-recv-start-timeout
+    udp-send-async udp-send-async-timeout
+    udp-recv-async udp-recv-async-timeout
+    dns-resolve-start dns-resolve-start-timeout
+    dns-resolve dns-resolve-timeout)
 
   (blueprint AsyncJob
     (case CJob (handle Int))
@@ -109,8 +109,8 @@
 
   (cane dns-finalize ((status (view AtomicInt)) (desired Int)) -> ()
     (if (== (atomic-load status) 0)
-        (if (atomic-cas! status 0 desired) () ())
-        ()))
+      (if (atomic-cas! status 0 desired) () ())
+      ()))
 
   (cane dns-task-job ((host (view Text)) (timeout-ms Int)) -> AsyncJob
     (let host-copy (text-slice host 0 (text-len host)))
@@ -118,50 +118,50 @@
     (let cancel (cancel-new))
     (let task
       (spawn (cane () -> (Outcome Text Problem)
-        (do
-          (let out (resolve-default-cancel host-copy timeout-ms cancel))
-          (match out
-            ((Ok _) (dns-finalize status 1))
-            ((Err _) (dns-finalize status 2)))
-          out))))
+          (do
+            (let out (resolve-default-cancel host-copy timeout-ms cancel))
+            (match out
+              ((Ok _) (dns-finalize status 1))
+              ((Err _) (dns-finalize status 2)))
+            out))))
     (DnsJob task status cancel))
 
   (cane dns-job-outcome ((task (Task (Outcome Text Problem)))
-                        (status (view AtomicInt))) -> (Outcome () Problem)
+      (status (view AtomicInt))) -> (Outcome () Problem)
     (let st (atomic-load status))
     (if (== st 3)
-        (Err (problem "cancelled"))
-        (if (== st 4)
-            (Err (problem "timeout"))
-            (match (await task)
-              ((Ok _) (Ok ()))
-              ((Err e) (Err e))))))
+      (Err (problem "cancelled"))
+      (if (== st 4)
+        (Err (problem "timeout"))
+        (match (await task)
+          ((Ok _) (Ok ()))
+          ((Err e) (Err e))))))
 
   (cane dns-job-text-outcome ((task (Task (Outcome Text Problem)))
-                             (status (view AtomicInt))) -> (Outcome Text Problem)
+      (status (view AtomicInt))) -> (Outcome Text Problem)
     (let st (atomic-load status))
     (if (== st 3)
-        (Err (problem "cancelled"))
-        (if (== st 4)
-            (Err (problem "timeout"))
-            (if (== st 0)
-                (Err (problem "async job is still pending"))
-                (match (await task)
-                  ((Ok txt) (Ok txt))
-                  ((Err e) (Err e)))))))
+      (Err (problem "cancelled"))
+      (if (== st 4)
+        (Err (problem "timeout"))
+        (if (== st 0)
+          (Err (problem "async job is still pending"))
+          (match (await task)
+            ((Ok txt) (Ok txt))
+            ((Err e) (Err e)))))))
 
   (cane dns-job-failure ((task (Task (Outcome Text Problem)))
-                         (status (view AtomicInt))) -> Text
+      (status (view AtomicInt))) -> Text
     (let st (atomic-load status))
     (if (== st 3)
-        "cancelled"
-        (if (== st 4)
-            "timeout"
-            (if (== st 2)
-                (match (await task)
-                  ((Ok _) "")
-                  ((Err e) (get e message)))
-                ""))))
+      "cancelled"
+      (if (== st 4)
+        "timeout"
+        (if (== st 2)
+          (match (await task)
+            ((Ok _) "")
+            ((Err e) (get e message)))
+          ""))))
 
   (cane dns-wait-status ((status (view AtomicInt)) (timeout-ms Int)) -> Int
     (let deadline (+ (monotonic-ms) (max 0 timeout-ms)))
@@ -169,8 +169,8 @@
     (while (and (== st 0) (< (monotonic-ms) deadline))
       (let rem (- deadline (monotonic-ms)))
       (if (> rem 0)
-          (sleep-ms (if (> rem 2) 2 rem))
-          ())
+        (sleep-ms (if (> rem 2) 2 rem))
+        ())
       (put! st (atomic-load status)))
     (if (== st 0) 2 0))
 
@@ -182,14 +182,14 @@
         (do
           (let st (atomic-load status))
           (if (== st 0)
-              0
-              (if (== st 1)
-                  1
-                  (if (== st 2)
-                      2
-                      (if (== st 3)
-                          2
-                          (if (== st 4) 2 -1)))))))))
+            0
+            (if (== st 1)
+              1
+              (if (== st 2)
+                2
+                (if (== st 3)
+                  2
+                  (if (== st 4) 2 -1)))))))))
 
   (cane job-done? ((j (view AsyncJob))) -> Bool
     (match j
@@ -210,10 +210,10 @@
         (do
           (let rc (unsafe (crips_async_await h)))
           (if (== rc 0)
-              (Ok ())
-              (if (== rc -1)
-                  (Err (problem "invalid async job handle"))
-                  (Err (problem (unsafe (crips_async_error h))))))))
+            (Ok ())
+            (if (== rc -1)
+              (Err (problem "invalid async job handle"))
+              (Err (problem (unsafe (crips_async_error h))))))))
       ((ReadyJob result error state)
         (if (== state 1) (Ok ()) (Err (problem error))))
       ((DnsJob task status cancel) (dns-job-outcome task status))))
@@ -224,20 +224,20 @@
         (do
           (let rc (unsafe (crips_async_await_timeout h timeout-ms)))
           (if (== rc 0)
-              (Ok ())
-              (if (== rc -1)
-                  (Err (problem "invalid async job handle"))
-                  (Err (problem (unsafe (crips_async_error h))))))))
+            (Ok ())
+            (if (== rc -1)
+              (Err (problem "invalid async job handle"))
+              (Err (problem (unsafe (crips_async_error h))))))))
       ((ReadyJob result error state)
         (if (== state 1) (Ok ()) (Err (problem error))))
       ((DnsJob task status cancel)
         (do
           (let code (dns-wait-status status timeout-ms))
           (if (and (== code 2) (atomic-cas! status 0 4))
-              (do
-                (cancel-request! cancel)
-                (Err (problem "timeout")))
-              (dns-job-outcome task status))))))
+            (do
+              (cancel-request! cancel)
+              (Err (problem "timeout")))
+            (dns-job-outcome task status))))))
 
   (cane job-cancel! ((j (view AsyncJob))) -> Bool
     (match j
@@ -245,10 +245,10 @@
       ((ReadyJob result error state) false)
       ((DnsJob task status cancel)
         (if (atomic-cas! status 0 3)
-            (do
-              (cancel-request! cancel)
-              true)
-            false))))
+          (do
+            (cancel-request! cancel)
+            true)
+          false))))
 
   (cane job-cancel ((j (view AsyncJob))) -> Bool
     (job-cancel! j))
@@ -274,30 +274,30 @@
         (do
           (let rc (unsafe (crips_async_try_await h)))
           (if (== rc 0)
-              (Ok false)
-              (if (== rc 1)
-                  (Ok true)
-                  (if (== rc -1)
-                      (Err (problem "invalid async job handle"))
-                      (Err (problem (unsafe (crips_async_error h)))))))))
+            (Ok false)
+            (if (== rc 1)
+              (Ok true)
+              (if (== rc -1)
+                (Err (problem "invalid async job handle"))
+                (Err (problem (unsafe (crips_async_error h)))))))))
       ((ReadyJob result error state)
         (if (== state 1) (Ok true) (Err (problem error))))
       ((DnsJob task status cancel)
         (do
           (let st (atomic-load status))
           (if (== st 0)
-              (Ok false)
-              (if (== st 1)
-                  (Ok true)
-                  (if (== st 2)
-                      (match (await task)
-                        ((Ok _) (Ok true))
-                        ((Err e) (Err e)))
-                      (if (== st 3)
-                          (Err (problem "cancelled"))
-                          (if (== st 4)
-                              (Err (problem "timeout"))
-                              (Err (problem "invalid async job status")))))))))))
+            (Ok false)
+            (if (== st 1)
+              (Ok true)
+              (if (== st 2)
+                (match (await task)
+                  ((Ok _) (Ok true))
+                  ((Err e) (Err e)))
+                (if (== st 3)
+                  (Err (problem "cancelled"))
+                  (if (== st 4)
+                    (Err (problem "timeout"))
+                    (Err (problem "invalid async job status")))))))))))
 
   (cane job-result-text ((j (view AsyncJob))) -> (Outcome Text Problem)
     (match j
@@ -305,12 +305,12 @@
         (do
           (let st (unsafe (crips_async_status h)))
           (if (== st 1)
-              (Ok (unsafe (crips_async_result_text h)))
-              (if (== st 0)
-                  (Err (problem "async job is still pending"))
-                  (if (== st -1)
-                      (Err (problem "invalid async job handle"))
-                      (Err (problem (unsafe (crips_async_error h)))))))))
+            (Ok (unsafe (crips_async_result_text h)))
+            (if (== st 0)
+              (Err (problem "async job is still pending"))
+              (if (== st -1)
+                (Err (problem "invalid async job handle"))
+                (Err (problem (unsafe (crips_async_error h)))))))))
       ((ReadyJob result error state)
         (if (== state 1) (Ok result) (Err (problem error))))
       ((DnsJob task status cancel) (dns-job-text-outcome task status))))
@@ -321,40 +321,40 @@
         (do
           (let st (unsafe (crips_async_status h)))
           (if (== st 1)
-              (do
-                (let fd (unsafe (crips_async_take_fd h)))
-                (if (>= fd 0)
-                    (Ok (TcpStream fd))
-                    (Err (problem "async job did not produce a TCP stream"))))
-              (if (== st 0)
-                  (Err (problem "async job is still pending"))
-                  (if (== st -1)
-                      (Err (problem "invalid async job handle"))
-                      (Err (problem (unsafe (crips_async_error h)))))))))
+            (do
+              (let fd (unsafe (crips_async_take_fd h)))
+              (if (>= fd 0)
+                (Ok (TcpStream fd))
+                (Err (problem "async job did not produce a TCP stream"))))
+            (if (== st 0)
+              (Err (problem "async job is still pending"))
+              (if (== st -1)
+                (Err (problem "invalid async job handle"))
+                (Err (problem (unsafe (crips_async_error h)))))))))
       ((ReadyJob result error state)
         (if (== state 1)
-            (Err (problem "async job did not produce a TCP stream"))
-            (Err (problem error))))
+          (Err (problem "async job did not produce a TCP stream"))
+          (Err (problem error))))
       ((DnsJob task status cancel)
         (do
           (let st (atomic-load status))
           (if (== st 0)
-              (Err (problem "async job is still pending"))
-              (if (== st 3)
-                  (Err (problem "cancelled"))
-                  (if (== st 4)
-                      (Err (problem "timeout"))
-                      (if (== st 2)
-                          (match (await task)
-                            ((Ok _) (Err (problem "async job did not produce a TCP stream")))
-                            ((Err e) (Err e)))
-                          (Err (problem "async job did not produce a TCP stream"))))))))))
+            (Err (problem "async job is still pending"))
+            (if (== st 3)
+              (Err (problem "cancelled"))
+              (if (== st 4)
+                (Err (problem "timeout"))
+                (if (== st 2)
+                  (match (await task)
+                    ((Ok _) (Err (problem "async job did not produce a TCP stream")))
+                    ((Err e) (Err e)))
+                  (Err (problem "async job did not produce a TCP stream"))))))))))
 
   (cane read-text-async ((path (view Text))) -> (Outcome Text Problem)
     (let j (read-text-start path))
     (let out (match (job-await j)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
@@ -367,16 +367,16 @@
   (cane tcp-connect-async ((host (view Text)) (port Int)) -> (Outcome TcpStream Problem)
     (let j (tcp-connect-start host port))
     (let out (match (job-await j)
-      ((Ok _) (job-result-stream j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-stream j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
   (cane tcp-accept-async ((l (view TcpListener))) -> (Outcome TcpStream Problem)
     (let j (tcp-accept-start l))
     (let out (match (job-await j)
-      ((Ok _) (job-result-stream j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-stream j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
@@ -389,16 +389,16 @@
   (cane tcp-recv-async ((s (view TcpStream)) (max-bytes Int)) -> (Outcome Text Problem)
     (let j (tcp-recv-start s max-bytes))
     (let out (match (job-await j)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
   (cane read-text-async-timeout ((path (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (read-text-start-timeout path timeout-ms))
     (let out (match (job-await-timeout j timeout-ms)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
@@ -411,16 +411,16 @@
   (cane tcp-connect-async-timeout ((host (view Text)) (port Int) (timeout-ms Int)) -> (Outcome TcpStream Problem)
     (let j (tcp-connect-start-timeout host port timeout-ms))
     (let out (match (job-await-timeout j timeout-ms)
-      ((Ok _) (job-result-stream j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-stream j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
   (cane tcp-accept-async-timeout ((l (view TcpListener)) (timeout-ms Int)) -> (Outcome TcpStream Problem)
     (let j (tcp-accept-start-timeout l timeout-ms))
     (let out (match (job-await-timeout j timeout-ms)
-      ((Ok _) (job-result-stream j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-stream j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
@@ -433,16 +433,16 @@
   (cane tcp-recv-async-timeout ((s (view TcpStream)) (max-bytes Int) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (tcp-recv-start-timeout s max-bytes timeout-ms))
     (let out (match (job-await-timeout j timeout-ms)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
   (cane udp-bind ((port Int)) -> (Outcome UdpSocket Problem)
     (let fd (unsafe (crips_async_udp_bind port)))
     (if (>= fd 0)
-        (Ok (UdpSocket fd))
-        (Err (problem "cannot bind UDP socket"))))
+      (Ok (UdpSocket fd))
+      (Err (problem "cannot bind UDP socket"))))
 
   (cane udp-local-port ((s (view UdpSocket))) -> Int
     (unsafe (crips_async_udp_local_port (get s handle))))
@@ -480,16 +480,16 @@
   (cane udp-recv-async ((s (view UdpSocket)) (max-bytes Int)) -> (Outcome Text Problem)
     (let j (udp-recv-start s max-bytes))
     (let out (match (job-await j)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
   (cane udp-recv-async-timeout ((s (view UdpSocket)) (max-bytes Int) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (udp-recv-start-timeout s max-bytes timeout-ms))
     (let out (match (job-await-timeout j timeout-ms)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
@@ -508,15 +508,15 @@
   (cane dns-resolve ((host (view Text))) -> (Outcome Text Problem)
     (let j (dns-resolve-start host))
     (let out (match (job-await j)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out)
 
   (cane dns-resolve-timeout ((host (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (dns-resolve-start-timeout host timeout-ms))
     (let out (match (job-await-timeout j timeout-ms)
-      ((Ok _) (job-result-text j))
-      ((Err e) (Err e))))
+        ((Ok _) (job-result-text j))
+        ((Err e) (Err e))))
     (job-release! j)
     out))

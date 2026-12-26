@@ -1,8 +1,8 @@
 (set BigInt
   (export ModCtx mod-ctx-new mod-add mod-sub mod-mul mod-sqr mod-pow mod-inv
-          to-mont from-mont
-          bi-from-bytes bi-to-bytes bi-from-int bi-cmp bi-add bi-sub bi-mul
-          bi-normalize bi-bit-len bi-get-bit bi-zero? bi-byte-len)
+    to-mont from-mont
+    bi-from-bytes bi-to-bytes bi-from-int bi-cmp bi-add bi-sub bi-mul
+    bi-normalize bi-bit-len bi-get-bit bi-zero? bi-byte-len)
 
   (blueprint ModCtx
     (mod (List Int))
@@ -43,23 +43,23 @@
     (let na (len a))
     (let nb (len b))
     (if (< na nb)
-        -1
-        (if (> na nb)
-            1
-            (do
-              (var i (- na 1))
-              (var res 0)
-              (var done false)
-              (while (and (>= i 0) (not done))
-                (let av (at a i))
-                (let bv (at b i))
-                (if (< av bv)
-                    (do (put! res -1) (put! done true))
-                    (if (> av bv)
-                        (do (put! res 1) (put! done true))
-                        ()))
-                (put! i (- i 1)))
-              res))))
+      -1
+      (if (> na nb)
+        1
+        (do
+          (var i (- na 1))
+          (var res 0)
+          (var done false)
+          (while (and (>= i 0) (not done))
+            (let av (at a i))
+            (let bv (at b i))
+            (if (< av bv)
+              (do (put! res -1) (put! done true))
+              (if (> av bv)
+                (do (put! res 1) (put! done true))
+                ()))
+            (put! i (- i 1)))
+          res))))
 
   (cane bi-add ((a (view (List Int))) (b (view (List Int)))) -> (List Int)
     (var out (List Int) (list))
@@ -89,10 +89,10 @@
       (let bv (if (< i nb) (at b i) 0))
       (var diff (- (- av bv) borrow))
       (if (< diff 0)
-          (do
-            (put! diff (+ diff BASE))
-            (put! borrow 1))
-          (put! borrow 0))
+        (do
+          (put! diff (+ diff BASE))
+          (put! borrow 1))
+        (put! borrow 0))
       (push! out diff)
       (put! i (+ i 1)))
     (bi-normalize out))
@@ -101,49 +101,49 @@
     (let na (len a))
     (let nb (len b))
     (if (or (== na 0) (== nb 0))
-        (list)
-        (do
-          (var res (List Int) (list))
-          (var z 0)
-          (while (< z (+ na nb))
-            (push! res 0)
-            (put! z (+ z 1)))
-          (var i 0)
-          (while (< i na)
-            (let ai (at a i))
-            (var carry 0)
-            (var j 0)
-            (while (< j nb)
-              (let idx (+ i j))
-              (let sum (+ (+ (at res idx) (* ai (at b j))) carry))
-              (set-at! res idx (& sum MASK))
-              (put! carry (>> sum 30))
-              (put! j (+ j 1)))
-            (var k (+ i nb))
-            (while (> carry 0)
-              (if (< k (len res))
-                  (do
-                    (let sum (+ (at res k) carry))
-                    (set-at! res k (& sum MASK))
-                    (put! carry (>> sum 30)))
-                  (do
-                    (push! res (& carry MASK))
-                    (put! carry (>> carry 30))))
-              (put! k (+ k 1)))
-            (put! i (+ i 1)))
-          (bi-normalize res))))
+      (list)
+      (do
+        (var res (List Int) (list))
+        (var z 0)
+        (while (< z (+ na nb))
+          (push! res 0)
+          (put! z (+ z 1)))
+        (var i 0)
+        (while (< i na)
+          (let ai (at a i))
+          (var carry 0)
+          (var j 0)
+          (while (< j nb)
+            (let idx (+ i j))
+            (let sum (+ (+ (at res idx) (* ai (at b j))) carry))
+            (set-at! res idx (& sum MASK))
+            (put! carry (>> sum 30))
+            (put! j (+ j 1)))
+          (var k (+ i nb))
+          (while (> carry 0)
+            (if (< k (len res))
+              (do
+                (let sum (+ (at res k) carry))
+                (set-at! res k (& sum MASK))
+                (put! carry (>> sum 30)))
+              (do
+                (push! res (& carry MASK))
+                (put! carry (>> carry 30))))
+            (put! k (+ k 1)))
+          (put! i (+ i 1)))
+        (bi-normalize res))))
 
   (cane bi-bit-len ((a (view (List Int)))) -> Int
     (let n (len a))
     (if (== n 0)
-        0
-        (do
-          (var top (at a (- n 1)))
-          (var bits (* (- n 1) 30))
-          (while (> top 0)
-            (put! bits (+ bits 1))
-            (put! top (>> top 1)))
-          bits)))
+      0
+      (do
+        (var top (at a (- n 1)))
+        (var bits (* (- n 1) 30))
+        (while (> top 0)
+          (put! bits (+ bits 1))
+          (put! top (>> top 1)))
+        bits)))
 
   (cane bi-byte-len ((a (view (List Int)))) -> Int
     (let bits (bi-bit-len a))
@@ -152,8 +152,8 @@
   (cane bi-get-bit ((a (view (List Int))) (idx Int)) -> Int
     (let limb (/ idx 30))
     (if (>= limb (len a))
-        0
-        (& (>> (at a limb) (% idx 30)) 1)))
+      0
+      (& (>> (at a limb) (% idx 30)) 1)))
 
   (cane bi-from-bytes ((bs (view (List Int)))) -> (List Int)
     (var out (List Int) (list))
@@ -185,23 +185,23 @@
       (let shift (% bitpos 30))
       (var val 0)
       (if (< limbidx (len a))
-          (do
-            (put! val (>> (at a limbidx) shift))
-            (if (and (> shift 0) (< (+ limbidx 1) (len a)))
-                (put! val (| val (<< (at a (+ limbidx 1)) (- 30 shift))))
-                ())
-            (put! val (& val 255)))
-          ())
+        (do
+          (put! val (>> (at a limbidx) shift))
+          (if (and (> shift 0) (< (+ limbidx 1) (len a)))
+            (put! val (| val (<< (at a (+ limbidx 1)) (- 30 shift))))
+            ())
+          (put! val (& val 255)))
+        ())
       (set-at! out (- (- nbytes 1) bi) val)
       (put! bi (+ bi 1)))
     out)
 
   (cane mod-add-raw ((a (view (List Int))) (b (view (List Int)))
-                     (m (view (List Int)))) -> (List Int)
+      (m (view (List Int)))) -> (List Int)
     (let s (bi-add a b))
     (if (>= (bi-cmp s m) 0)
-        (bi-sub s m)
-        s))
+      (bi-sub s m)
+      s))
 
   (cane mod-ctx-new ((m0 (view (List Int)))) -> ModCtx
     (let m (bi-normalize m0))
@@ -254,13 +254,13 @@
       (var k (+ ii n))
       (while (> carry 0)
         (if (< k (len t))
-            (do
-              (let sum (+ (at t k) carry))
-              (set-at! t k (& sum MASK))
-              (put! carry (>> sum 30)))
-            (do
-              (push! t (& carry MASK))
-              (put! carry (>> carry 30))))
+          (do
+            (let sum (+ (at t k) carry))
+            (set-at! t k (& sum MASK))
+            (put! carry (>> sum 30)))
+          (do
+            (push! t (& carry MASK))
+            (put! carry (>> carry 30))))
         (put! k (+ k 1)))
       (put! ii (+ ii 1)))
     (var res (List Int) (list))
@@ -270,26 +270,26 @@
       (put! r (+ r 1)))
     (let norm (bi-normalize res))
     (if (>= (bi-cmp norm m) 0)
-        (bi-sub norm m)
-        norm))
+      (bi-sub norm m)
+      norm))
 
   (cane mod-mul ((ctx (view ModCtx)) (a (view (List Int)))
-                 (b (view (List Int)))) -> (List Int)
+      (b (view (List Int)))) -> (List Int)
     (mont-reduce ctx (bi-mul a b)))
 
   (cane mod-sqr ((ctx (view ModCtx)) (a (view (List Int)))) -> (List Int)
     (mod-mul ctx a a))
 
   (cane mod-add ((ctx (view ModCtx)) (a (view (List Int)))
-                 (b (view (List Int)))) -> (List Int)
+      (b (view (List Int)))) -> (List Int)
     (mod-add-raw a b (get ctx mod)))
 
   (cane mod-sub ((ctx (view ModCtx)) (a (view (List Int)))
-                 (b (view (List Int)))) -> (List Int)
+      (b (view (List Int)))) -> (List Int)
     (let m (get ctx mod))
     (if (>= (bi-cmp a b) 0)
-        (bi-sub a b)
-        (bi-sub (bi-add a m) b)))
+      (bi-sub a b)
+      (bi-sub (bi-add a m) b)))
 
   (cane to-mont ((ctx (view ModCtx)) (a (view (List Int)))) -> (List Int)
     (mont-reduce ctx (bi-mul a (get ctx r2))))
@@ -298,14 +298,14 @@
     (mont-reduce ctx a))
 
   (cane mod-pow ((ctx (view ModCtx)) (base (view (List Int)))
-                 (exp (view (List Int)))) -> (List Int)
+      (exp (view (List Int)))) -> (List Int)
     (var result (get ctx r1))
     (var bits (- (bi-bit-len exp) 1))
     (while (>= bits 0)
       (put! result (mod-sqr ctx result))
       (if (== (bi-get-bit exp bits) 1)
-          (put! result (mod-mul ctx result base))
-          ())
+        (put! result (mod-mul ctx result base))
+        ())
       (put! bits (- bits 1)))
     result)
 

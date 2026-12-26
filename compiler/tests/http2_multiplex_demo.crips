@@ -1,0 +1,122 @@
+(set Http2MultiplexDemo
+  (export main)
+  (use Concurrency (TcpListener TcpStream tcp-listen tcp-local-port tcp-accept tcp-connect tcp-close!))
+  (use Tls (Tls13Connection tls13-client tls13-server tls13-close tls13-alpn))
+  (use X509 (x509-parse-ec-private-key))
+  (use Http (Header Response header))
+  (use Https
+    (Http2Connection Http2Request
+     http2-client-new http2-server-new
+     http2-server-next-request-13 http2-server-respond-13
+     http2-client-open-on-13 http2-client-flush-on-13 http2-client-await-on-13))
+  (use Time (sleep))
+
+  (cane load-bytes ((path (view Text))) -> (List Int)
+    (match (read-file path)
+      ((Ok t) (text-to-bytes t))
+      ((Err e) (list))))
+
+  (cane path-of ((r (view Http2Request))) -> Text
+    (get r path))
+
+  (cane body-of ((r (view Http2Request))) -> Text
+    (get r body))
+
+  (cane respond-req ((tls (edit Tls13Connection)) (h2 (edit Http2Connection))
+                     (req (view Http2Request))) -> Int
+    (let path (get req path))
+    (let sid (get req stream-id))
+    (if (== path "/one")
+        (do
+          (match (http2-server-respond-13 tls h2 sid 200 (list (Header "x-path" "one")) "one")
+            ((Ok _) 1)
+            ((Err e) 0)))
+        (if (== path "/two")
+            (do
+              (match (http2-server-respond-13 tls h2 sid 201 (list) "two:body-two")
+                ((Ok _) 1)
+                ((Err e) 0)))
+            (if (== path "/three")
+                (do
+                  (match (http2-server-respond-13 tls h2 sid 202 (list) "three")
+                    ((Ok _) 1)
+                    ((Err e) 0)))
+                0))))
+
+  (cane main () -> ()
+    (let setup (system "mkdir -p .work/http2/certs && if [ ! -f .work/http2/certs/ec.der ]; then openssl ecparam -name prime256v1 -genkey -noout -out .work/http2/certs/ec.key >/dev/null 2>&1 && openssl req -new -x509 -key .work/http2/certs/ec.key -out .work/http2/certs/ec.pem -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost >/dev/null 2>&1 && openssl x509 -in .work/http2/certs/ec.pem -outform DER -out .work/http2/certs/ec.der >/dev/null 2>&1 && openssl ec -in .work/http2/certs/ec.key -outform DER -out .work/http2/certs/ec.key.der >/dev/null 2>&1; fi"))
+    (let cert (load-bytes ".work/http2/certs/ec.der"))
+    (let keyder (load-bytes ".work/http2/certs/ec.key.der"))
+    (let priv (match (x509-parse-ec-private-key keyder) ((Ok k) k) ((Err e) (list))))
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Int
+      (do
+        (let s (tcp-accept listener))
+        (match (tls13-server s cert 2 priv (list "h2"))
+          ((Ok sc)
+            (do
+              (var tls sc)
+              (var h2 (http2-server-new))
+              (let r1 (match (http2-server-next-request-13 tls h2)
+                        ((Ok r) r)
+                        ((Err e) (Http2Request 0 "ERR" "" "" "" (list) ""))))
+              (let r2 (match (http2-server-next-request-13 tls h2)
+                        ((Ok r) r)
+                        ((Err e) (Http2Request 0 "ERR" "" "" "" (list) ""))))
+              (let r3 (match (http2-server-next-request-13 tls h2)
+                        ((Ok r) r)
+                        ((Err e) (Http2Request 0 "ERR" "" "" "" (list) ""))))
+              (let paths (list (path-of r1) (path-of r2) (path-of r3)))
+              (let has-one (or (== (at paths 0) "/one")
+                               (or (== (at paths 1) "/one") (== (at paths 2) "/one"))))
+              (let has-two (or (and (== (at paths 0) "/two") (== (body-of r1) "body-two"))
+                               (or (and (== (at paths 1) "/two") (== (body-of r2) "body-two"))
+                                   (and (== (at paths 2) "/two") (== (body-of r3) "body-two")))))
+              (let has-three (or (== (at paths 0) "/three")
+                                 (or (== (at paths 1) "/three") (== (at paths 2) "/three"))))
+              ;; Respond in reverse arrival order to exercise out-of-order multiplexing.
+              (let s3 (respond-req tls h2 r3))
+              (let s2 (respond-req tls h2 r2))
+              (let s1 (respond-req tls h2 r1))
+              (var draining true)
+              (while draining
+                (match (http2-server-next-request-13 tls h2)
+                  ((Ok r) ())
+                  ((Err e) (put! draining false))))
+              (tls13-close tls)
+              (if (and has-one has-two has-three (== s1 1) (== s2 1) (== s3 1)) 1 0)))
+          ((Err e) (tcp-close! s) 0))))))
+    (sleep 30)
+    (let stream (tcp-connect "localhost" port))
+    (match (tls13-client stream "localhost" (list "h2"))
+      ((Ok cc)
+        (do
+          (var tls cc)
+          (var h2 (http2-client-new))
+          (let alpn (tls13-alpn tls))
+          (let o1 (http2-client-open-on-13 tls h2 "localhost" "GET" "/one" (list) ""))
+          (let o2 (http2-client-open-on-13 tls h2 "localhost" "POST" "/two" (list) "body-two"))
+          (let o3 (http2-client-open-on-13 tls h2 "localhost" "GET" "/three" (list) ""))
+          (let fl (http2-client-flush-on-13 tls h2))
+          (let sid1 (match o1 ((Ok i) i) ((Err e) -1)))
+          (let sid2 (match o2 ((Ok i) i) ((Err e) -1)))
+          (let sid3 (match o3 ((Ok i) i) ((Err e) -1)))
+          (let r1 (match (http2-client-await-on-13 tls h2 sid1)
+                    ((Ok r) (format "~a,~a" (get r status) (get r body)))
+                    ((Err e) (format "err:~a" (get e message)))))
+          (let r2 (match (http2-client-await-on-13 tls h2 sid2)
+                    ((Ok r) (format "~a,~a" (get r status) (get r body)))
+                    ((Err e) (format "err:~a" (get e message)))))
+          (let r3 (match (http2-client-await-on-13 tls h2 sid3)
+                    ((Ok r) (format "~a,~a" (get r status) (get r body)))
+                    ((Err e) (format "err:~a" (get e message)))))
+          (tls13-close tls)
+          (let sres (await server))
+          (println (format "alpn=~a,ids=~a:~a:~a,r1=~a,r2=~a,r3=~a,server=~a"
+                           alpn sid1 sid2 sid3 r1 r2 r3 sres))))
+      ((Err e)
+        (do
+          (tcp-close! stream)
+          (await server)
+          (println (format "client-err=~a" (get e message))))))))

@@ -1,0 +1,6 @@
+(set ModeFold
+  (export main)
+  (cane main () -> ()
+    (let a (+ (* 6 7) (- 100 58)))
+    (let b (if (< 3 9) 11 22))
+    (println (format "fold=~a,~a" a b))))

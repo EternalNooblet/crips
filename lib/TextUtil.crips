@@ -15,8 +15,8 @@
     (var i 0)
     (while (< i (len parts))
       (if first
-          (put! first false)
-          (put! out (text-concat out sep)))
+        (put! first false)
+        (put! out (text-concat out sep)))
       (put! out (text-concat out (at parts i)))
       (put! i (+ i 1)))
     out))

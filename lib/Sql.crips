@@ -1,6 +1,6 @@
 (set Sql
   (export quote-ident quote-literal is-safe-ident
-          select-query insert-query where-eq and-where build-select)
+    select-query insert-query where-eq and-where build-select)
 
   (cane quote-ident ((name (view Text))) -> Text
     (var out "\"")
@@ -9,8 +9,8 @@
     (while (< i n)
       (let code (char-code (at name i)))
       (if (== code 34)
-          (put! out (text-concat out "\"\""))
-          (put! out (text-concat out (text-slice name i (+ i 1)))))
+        (put! out (text-concat out "\"\""))
+        (put! out (text-concat out (text-slice name i (+ i 1)))))
       (put! i (+ i 1)))
     (text-concat out "\""))
 
@@ -21,33 +21,33 @@
     (while (< i n)
       (let code (char-code (at value i)))
       (if (== code 39)
-          (put! out (text-concat out "''"))
-          (put! out (text-concat out (text-slice value i (+ i 1)))))
+        (put! out (text-concat out "''"))
+        (put! out (text-concat out (text-slice value i (+ i 1)))))
       (put! i (+ i 1)))
     (text-concat out "'"))
 
   (cane is-alpha-num-code ((code Int)) -> Bool
     (or (and (>= code 48) (<= code 57))
-        (or (and (>= code 65) (<= code 90))
-            (and (>= code 97) (<= code 122)))))
+      (or (and (>= code 65) (<= code 90))
+        (and (>= code 97) (<= code 122)))))
 
   (cane is-safe-ident ((name (view Text))) -> Bool
     (if (empty? name)
-        false
-        (do
-          (let first (char-code (at name 0)))
-          (var ok (or (== first 95)
-                      (or (and (>= first 65) (<= first 90))
-                          (and (>= first 97) (<= first 122)))))
-          (var i 1)
-          (let n (text-len name))
-          (while (and (< i n) ok)
-            (let code (char-code (at name i)))
-            (if (not (or (== code 95) (is-alpha-num-code code)))
-                (put! ok false)
-                ())
-            (put! i (+ i 1)))
-          ok)))
+      false
+      (do
+        (let first (char-code (at name 0)))
+        (var ok (or (== first 95)
+            (or (and (>= first 65) (<= first 90))
+              (and (>= first 97) (<= first 122)))))
+        (var i 1)
+        (let n (text-len name))
+        (while (and (< i n) ok)
+          (let code (char-code (at name i)))
+          (if (not (or (== code 95) (is-alpha-num-code code)))
+            (put! ok false)
+            ())
+          (put! i (+ i 1)))
+        ok)))
 
   (cane join-raw ((parts (view (List Text))) (sep (view Text))) -> Text
     (var out "")
@@ -68,25 +68,25 @@
 
   (cane select-query ((columns (view (List Text))) (table (view Text))) -> Text
     (let cols (if (empty? columns)
-                  "*"
-                  (quoted-list columns)))
+        "*"
+        (quoted-list columns)))
     (format "SELECT ~a FROM ~a" cols (quote-ident table)))
 
   (cane insert-query ((table (view Text)) (columns (view (List Text))) (values (view (List Text)))) -> (Outcome Text Problem)
     (if (empty? columns)
-        (Err (problem "insert requires at least one column"))
-        (if (not (== (len columns) (len values)))
-            (Err (problem "insert columns and values length mismatch"))
-            (do
-              (var vals (list))
-              (var i 0)
-              (while (< i (len values))
-                (push! vals (quote-literal (at values i)))
-                (put! i (+ i 1)))
-              (Ok (format "INSERT INTO ~a (~a) VALUES (~a)"
-                          (quote-ident table)
-                          (quoted-list columns)
-                          (join-raw vals ", ")))))))
+      (Err (problem "insert requires at least one column"))
+      (if (not (== (len columns) (len values)))
+        (Err (problem "insert columns and values length mismatch"))
+        (do
+          (var vals (list))
+          (var i 0)
+          (while (< i (len values))
+            (push! vals (quote-literal (at values i)))
+            (put! i (+ i 1)))
+          (Ok (format "INSERT INTO ~a (~a) VALUES (~a)"
+              (quote-ident table)
+              (quoted-list columns)
+              (join-raw vals ", ")))))))
 
   (cane where-eq ((column (view Text)) (value (view Text))) -> Text
     (format "~a = ~a" (quote-ident column) (quote-literal value)))
@@ -97,5 +97,5 @@
   (cane build-select ((columns (view (List Text))) (table (view Text)) (conditions (view (List Text)))) -> Text
     (let base (select-query columns table))
     (if (empty? conditions)
-        base
-        (format "~a WHERE ~a" base (and-where conditions)))))
+      base
+      (format "~a WHERE ~a" base (and-where conditions)))))

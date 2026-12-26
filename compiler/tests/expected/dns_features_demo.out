@@ -1,0 +1,15 @@
+rd=false,ar=0
+edns-q=1,1400,0,true,0
+edns-r=1400,1,0,true,16,16
+server6=::1,25355,2001:db8::1
+hints6=13
+glue=2,127.0.0.2,2001:db8::2
+txt=1,2,world
+srv=10,20,5060,sip.crips
+truncated-fallback=40
+v6-fallback=192.0.2.10
+ipv6-loopback=checked
+ipv6-tcp=checked
+cache-online=ok
+cache-offline=ok
+cleanup=ok

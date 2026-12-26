@@ -351,7 +351,7 @@
     (let child-cmd
       (text-concat
         "CRIPS_DNS_ROOTS=127.0.0.1:25353 CRIPS_DNS_PORT=25353 "
-        "CRIPS_DNS_TIMEOUT_MS=2000 timeout 3 "
+        "CRIPS_DNS_CACHE_FILE=off CRIPS_DNS_TIMEOUT_MS=2000 timeout 3 "
         self " child > .work/dns/demo/child.out 2>&1"))
     (let child-rc (system child-cmd))
     (assert (== child-rc 0))

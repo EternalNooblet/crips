@@ -1,7 +1,7 @@
 (set Hash
   (export HashEntry hash-text hash-int
-          hash-map-new hash-map-get hash-map-put hash-map-remove
-          hash-map-has? hash-map-size)
+    hash-map-new hash-map-get hash-map-put hash-map-remove
+    hash-map-has? hash-map-size)
 
   (blueprint HashEntry
     (key Text)
@@ -14,21 +14,21 @@
     (while (< i n)
       (let code (char-code (at s i)))
       (if (< code 128)
-          (push! out code)
-          (if (< code 2048)
-              (do
-                (push! out (| 192 (>> code 6)))
-                (push! out (| 128 (& code 63))))
-              (if (< code 65536)
-                  (do
-                    (push! out (| 224 (>> code 12)))
-                    (push! out (| 128 (& (>> code 6) 63)))
-                    (push! out (| 128 (& code 63))))
-                  (do
-                    (push! out (| 240 (>> code 18)))
-                    (push! out (| 128 (& (>> code 12) 63)))
-                    (push! out (| 128 (& (>> code 6) 63)))
-                    (push! out (| 128 (& code 63)))))))
+        (push! out code)
+        (if (< code 2048)
+          (do
+            (push! out (| 192 (>> code 6)))
+            (push! out (| 128 (& code 63))))
+          (if (< code 65536)
+            (do
+              (push! out (| 224 (>> code 12)))
+              (push! out (| 128 (& (>> code 6) 63)))
+              (push! out (| 128 (& code 63))))
+            (do
+              (push! out (| 240 (>> code 18)))
+              (push! out (| 128 (& (>> code 12) 63)))
+              (push! out (| 128 (& (>> code 6) 63)))
+              (push! out (| 128 (& code 63)))))))
       (put! i (+ i 1)))
     out)
 
@@ -58,10 +58,10 @@
     (while (and (< i (len entries)) (not found))
       (let entry (at entries i))
       (if (== (get entry key) key)
-          (do
-            (put! found true)
-            (put! result (get entry value)))
-          ())
+        (do
+          (put! found true)
+          (put! result (get entry value)))
+        ())
       (put! i (+ i 1)))
     (if found result (text-slice fallback 0 (text-len fallback))))
 
@@ -72,16 +72,16 @@
     (while (< i (len entries))
       (let entry (at entries i))
       (if (== (get entry key) key)
-          (do
-            (put! updated true)
-            (push! out (HashEntry (text-slice key 0 (text-len key))
-                                  (text-slice value 0 (text-len value)))))
-          (push! out entry))
+        (do
+          (put! updated true)
+          (push! out (HashEntry (text-slice key 0 (text-len key))
+              (text-slice value 0 (text-len value)))))
+        (push! out entry))
       (put! i (+ i 1)))
     (if (not updated)
-        (push! out (HashEntry (text-slice key 0 (text-len key))
-                              (text-slice value 0 (text-len value))))
-        ())
+      (push! out (HashEntry (text-slice key 0 (text-len key))
+          (text-slice value 0 (text-len value))))
+      ())
     (put! entries out))
 
   (cane hash-map-remove ((entries (edit (List HashEntry))) (key (view Text))) -> Bool
@@ -91,8 +91,8 @@
     (while (< i (len entries))
       (let entry (at entries i))
       (if (== (get entry key) key)
-          (put! removed true)
-          (push! out entry))
+        (put! removed true)
+        (push! out entry))
       (put! i (+ i 1)))
     (put! entries out)
     removed)

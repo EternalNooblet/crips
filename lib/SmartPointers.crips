@@ -1,14 +1,14 @@
 (set SmartPointers
   (export CellInt RefCellInt RcInt ArcInt WeakInt ArenaInt
-          cell-new cell-get cell-set!
-          refcell-new refcell-get refcell-set!
-          refcell-borrow-read! refcell-borrow-write!
-          refcell-release-read! refcell-release-write!
-          rc-new rc-clone rc-get rc-strong-count rc-drop!
-          arc-new arc-clone arc-get arc-strong-count arc-drop!
-          weak-downgrade-rc weak-downgrade-arc weak-upgrade-rc weak-upgrade-arc
-          weak-upgrade-int weak-count weak-live? weak-drop!
-          arena-new arena-push! arena-get arena-set! arena-len arena-clear!)
+    cell-new cell-get cell-set!
+    refcell-new refcell-get refcell-set!
+    refcell-borrow-read! refcell-borrow-write!
+    refcell-release-read! refcell-release-write!
+    rc-new rc-clone rc-get rc-strong-count rc-drop!
+    arc-new arc-clone arc-get arc-strong-count arc-drop!
+    weak-downgrade-rc weak-downgrade-arc weak-upgrade-rc weak-upgrade-arc
+    weak-upgrade-int weak-count weak-live? weak-drop!
+    arena-new arena-push! arena-get arena-set! arena-len arena-clear!)
 
   (blueprint CellInt (handle Int))
   (blueprint RefCellInt (handle Int))
@@ -108,7 +108,7 @@
     (unsafe (crips_shared_i64_weak_count (get w handle))))
   (cane weak-live? ((w (view WeakInt))) -> Bool
     (and (> (unsafe (crips_shared_i64_strong (get w handle))) 0)
-         (> (weak-count w) 0)))
+      (> (weak-count w) 0)))
   (cane weak-drop! ((w (view WeakInt))) -> Bool
     (unsafe (crips_shared_i64_weak_drop (get w handle))))
 

@@ -1,6 +1,6 @@
 (set Time
   (export Stopwatch stopwatch-new stopwatch-elapsed
-          milliseconds microseconds sleep elapsed-ms sleep-until)
+    milliseconds microseconds sleep elapsed-ms sleep-until)
 
   (blueprint Stopwatch
     (started Int))
@@ -28,5 +28,5 @@
   (cane sleep-until ((deadline Int)) -> ()
     (let now (monotonic-ms))
     (if (< now deadline)
-        (sleep-ms (- deadline now))
-        ())))
+      (sleep-ms (- deadline now))
+      ())))

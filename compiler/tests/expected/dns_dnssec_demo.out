@@ -1,0 +1,16 @@
+dns-www=secure,192.0.2.10
+dns-alias=secure,192.0.2.10
+dns-nxdomain=secure,3,nxdomain
+dns-nodata=secure,nodata
+dns-txt=secure,hello
+dns-srv=secure,5060
+dns-nsec3=secure,192.0.2.60
+dns-nsec3-nx=secure,3
+dns-bogus=bogus,err
+dns-bogus-api=dnssec bogus
+dns-rsa=secure,192.0.2.88
+dns-unsigned=insecure,192.0.2.77
+dns-cache=secure,192.0.2.10
+dns-cache-nx=secure,3
+dns-cache-insecure=insecure,192.0.2.77
+cleanup=ok

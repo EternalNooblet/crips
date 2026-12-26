@@ -1,0 +1,5 @@
+(set ModeBoundsOob
+  (export main)
+  (cane main () -> ()
+    (let xs (list 10 20 30))
+    (println (format "~a" (at xs 99)))))

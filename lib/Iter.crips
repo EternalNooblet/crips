@@ -1,7 +1,7 @@
 (set Iter
   (export IntPair map-ints map-texts filter-ints filter-texts
-          fold-ints sum zip-ints find-int any-int all-int
-          take-ints drop-ints take-texts drop-texts flat-map-ints)
+    fold-ints sum zip-ints find-int any-int all-int
+    take-ints drop-ints take-texts drop-texts flat-map-ints)
 
   (blueprint IntPair
     (a Int)
@@ -68,14 +68,14 @@
     (while (and (< i (len xs)) (not found))
       (let x (at xs i))
       (if (pred x)
-          (do
-            (put! found true)
-            (put! result x))
-          ())
+        (do
+          (put! found true)
+          (put! result x))
+        ())
       (put! i (+ i 1)))
     (if found
-        (Ok result)
-        (Err (problem "no matching element"))))
+      (Ok result)
+      (Err (problem "no matching element"))))
 
   (cane any-int ((xs (view (List Int))) (pred (view (Cane (Int) -> Bool)))) -> Bool
     (var found false)
