@@ -1,5 +1,5 @@
 (set Ecc
-  (export Curve p256 p384 curve-len Point Affine
+  (export Curve p256 p384 p521 curve-len Point Affine
     point-infinity point-is-inf? point-double point-add point-affine
     scalar-mult base-point point-from-affine point-on-curve?
     ecdsa-verify ecdsa-sign ecdh-shared random-scalar public-key-bytes
@@ -71,6 +71,14 @@
     (let b (bi-from-bytes (hex-bytes "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef")))
     (let gx (bi-from-bytes (hex-bytes "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7")))
     (let gy (bi-from-bytes (hex-bytes "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")))
+    (Curve (mod-ctx-new p) (mod-ctx-new n) p n b gx gy))
+
+  (cane p521 () -> Curve
+    (let p (bi-from-bytes (hex-bytes "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")))
+    (let n (bi-from-bytes (hex-bytes "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409")))
+    (let b (bi-from-bytes (hex-bytes "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00")))
+    (let gx (bi-from-bytes (hex-bytes "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66")))
+    (let gy (bi-from-bytes (hex-bytes "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650")))
     (Curve (mod-ctx-new p) (mod-ctx-new n) p n b gx gy))
 
   (cane curve-len ((c (view Curve))) -> Int

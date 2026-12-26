@@ -49,9 +49,7 @@ docs: build/crips-doc
 	./build/crips-doc -o docs/stdlib.md lib/*.crips
 
 fmt-check: build/crips-fmt
-	@for f in lib/*.crips tools/*.crips apps/*.crips examples/*.crips; do \
-		./build/crips-fmt --check "$$f" >/dev/null || { echo "would reformat $$f"; exit 1; }; \
-	done
+	@./build/crips-fmt --check lib/*.crips tools/*.crips apps/*.crips examples/*.crips > build/crips-fmt-check.log || { cat build/crips-fmt-check.log; exit 1; }
 	@echo "formatting check passed"
 
 test: build/test-harness

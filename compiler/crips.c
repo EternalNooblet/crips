@@ -2339,6 +2339,8 @@ enum Reg {
 #define CC_AE 3
 #define CC_A 7
 #define CC_BE 6
+#define CC_O 0
+#define CC_NO 1
 #define CC_L 12
 #define CC_GE 13
 #define CC_LE 14
@@ -2564,6 +2566,12 @@ static void emit_div_r(int reg, int is_signed) {
   e8(0xF7);
   e8((uint8_t)(0xF8 | (reg & 7)));
 }
+static void emit_mul_r(int reg) {
+  /* Unsigned multiply: RDX:RAX = RAX * reg. */
+  e_rex(1, 0, 0, reg >= 8);
+  e8(0xF7);
+  e8((uint8_t)(0xE0 | (reg & 7)));
+}
 static void emit_shl_imm(int reg, uint8_t imm) {
   e_rex(1, 0, 0, reg >= 8);
   e8(0xC1);
@@ -2763,6 +2771,7 @@ typedef struct Runtime {
   int lbl_true, lbl_false, lbl_unit, lbl_problem_code, lbl_error_code;
   int lbl_invalid_int, lbl_panic_prefix, lbl_assert_msg, lbl_newline, lbl_empty;
   int lbl_bin_sh, lbl_dash_c, lbl_path, lbl_read_err, lbl_write_err, lbl_bounds_err;
+  int lbl_overflow_err, lbl_divzero_err, lbl_shift_err;
   int alloc, int_to_text, float_to_text, text_concat_n, text_from_char, text_slice,
       text_eq, text_starts, text_ends, text_contains, text_split, text_trim, parse_float,
       win_thread_start, win_written, win_size,
@@ -2867,6 +2876,9 @@ static void emit_runtime(void) {
   RT.lbl_read_err = intern_text_label("read failed", 11);
   RT.lbl_write_err = intern_text_label("write failed", 12);
   RT.lbl_bounds_err = intern_text_label("bounds check failed", 19);
+  RT.lbl_overflow_err = intern_text_label("arithmetic overflow/underflow", 29);
+  RT.lbl_divzero_err = intern_text_label("division by zero", 16);
+  RT.lbl_shift_err = intern_text_label("shift count out of range", 24);
 
   RT.alloc = asm_new_label();
   RT.int_to_text = asm_new_label();
@@ -10338,9 +10350,11 @@ static E *elab_builtin(FuncInst *fn, const char *name, Node *n, Type *expected, 
     E *e = NULL;
     Type *t0 = NULL;
     BuiltinId bid = B_ADD;
-    if (!strcmp(name, "+") || !strcmp(name, "unchecked-add")) bid = B_ADD;
+    if (!strcmp(name, "+")) bid = B_ADD;
+    else if (!strcmp(name, "unchecked-add")) bid = B_UNCHECKED_ADD;
     else if (!strcmp(name, "-")) bid = B_SUB;
-    else if (!strcmp(name, "*") || !strcmp(name, "unchecked-mul")) bid = B_MUL;
+    else if (!strcmp(name, "*")) bid = B_MUL;
+    else if (!strcmp(name, "unchecked-mul")) bid = B_UNCHECKED_MUL;
     else if (!strcmp(name, "/")) bid = B_DIV;
     else if (!strcmp(name, "%")) bid = B_MOD;
     e = e_builtin(bid, loc, NULL, 0);
@@ -12537,6 +12551,100 @@ static void emit_mov_imm_reg(int dst, uint64_t v) {
   else emit_mov_r_imm64(dst, v);
 }
 
+static void emit_hardened_panic(int text_label) {
+  emit_mov_r_label(R_DI, text_label, 0);
+  emit_call_label(RT.panic);
+  emit_hlt();
+}
+
+/* Branch over a panic when the flags from the just-emitted operation show no
+   overflow (CC_NO for signed OF, CC_AE for unsigned CF carry/borrow). */
+static void emit_hardened_flag_check(int no_overflow_cc) {
+  if (!g_hardened) return;
+  int ok = asm_new_label();
+  emit_jcc_label(no_overflow_cc, ok);
+  emit_hardened_panic(RT.lbl_overflow_err);
+  asm_bind_code(ok);
+}
+
+static void emit_checked_add_rr(int dst, int src, int is_u64) {
+  emit_add_rr(dst, src);
+  emit_hardened_flag_check(is_u64 ? CC_AE : CC_NO);
+}
+static void emit_checked_sub_rr(int dst, int src, int is_u64) {
+  emit_sub_rr(dst, src);
+  emit_hardened_flag_check(is_u64 ? CC_AE : CC_NO);
+}
+static void emit_checked_add_imm(int dst, int32_t imm, int is_u64) {
+  emit_add_imm(dst, imm);
+  emit_hardened_flag_check(is_u64 ? CC_AE : CC_NO);
+}
+static void emit_checked_sub_imm(int dst, int32_t imm, int is_u64) {
+  emit_sub_imm(dst, imm);
+  emit_hardened_flag_check(is_u64 ? CC_AE : CC_NO);
+}
+static void emit_checked_mul_rr(int dst, int src, int is_u64) {
+  if (!g_hardened || !is_u64) {
+    emit_imul_rr(dst, src);
+    emit_hardened_flag_check(CC_NO);
+    return;
+  }
+  /* Unsigned multiply needs the high half: RDX:RAX = RAX * src. */
+  emit_push(dst);
+  emit_push(src);
+  emit_pop(R_11);
+  emit_pop(R_10);
+  emit_mov_rr(R_AX, R_10);
+  emit_mul_r(R_11);
+  int ok = asm_new_label();
+  emit_test_rr(R_DX, R_DX);
+  emit_jcc_label(CC_E, ok);
+  emit_hardened_panic(RT.lbl_overflow_err);
+  asm_bind_code(ok);
+  emit_mov_rr(dst, R_AX);
+}
+
+static void emit_add_op_rr(int dst, int src, int is_u64, int unchecked) {
+  if (unchecked) emit_add_rr(dst, src);
+  else emit_checked_add_rr(dst, src, is_u64);
+}
+static void emit_mul_op_rr(int dst, int src, int is_u64, int unchecked) {
+  if (unchecked) emit_imul_rr(dst, src);
+  else emit_checked_mul_rr(dst, src, is_u64);
+}
+
+/* Dividend is R_AX and divisor is R_CX at every hardened division site. */
+static void emit_hardened_div_checks(int is_signed) {
+  if (!g_hardened) return;
+  int nonzero = asm_new_label();
+  emit_test_rr(R_CX, R_CX);
+  emit_jcc_label(CC_NE, nonzero);
+  emit_hardened_panic(RT.lbl_divzero_err);
+  asm_bind_code(nonzero);
+  if (is_signed) {
+    int ok = asm_new_label();
+    emit_cmp_imm(R_CX, -1);
+    emit_jcc_label(CC_NE, ok);
+    emit_mov_r_imm64(R_11, (uint64_t)INT64_MIN);
+    emit_cmp_rr(R_AX, R_11);
+    emit_jcc_label(CC_NE, ok);
+    emit_hardened_panic(RT.lbl_overflow_err);
+    asm_bind_code(ok);
+  }
+}
+
+static void emit_hardened_shift_check(int reg) {
+  if (!g_hardened) return;
+  int ok = asm_new_label(), bad = asm_new_label();
+  emit_test_rr(reg, reg);
+  emit_jcc_label(CC_L, bad);
+  emit_cmp_imm(reg, 64);
+  emit_jcc_label(CC_L, ok);
+  asm_bind_code(bad);
+  emit_hardened_panic(RT.lbl_shift_err);
+  asm_bind_code(ok);
+}
+
 static int int_const_i32(E *e, int32_t *out);
 
 static int expr_is_simple(E *e) {
@@ -12621,24 +12729,31 @@ static int emit_simple_to_reg(FuncInst *fn, E *e, int dst) {
         if ((!ty || ty->kind == TY_FLOAT) ||
             !int_const_i32(e->args[1], &iv) || !expr_is_simple(e->args[0]))
           return 0;
+        int is_u64 = ty && ty->kind == TY_U64;
         E *left = e->args[0];
         if (e->builtin == B_ADD) {
           if (left->kind == E_VAR && left->var->owner == fn && left->var->reg >= 0) {
-            emit_lea(dst, left->var->reg, iv);
-          } else {
-            emit_simple_to_reg(fn, left, dst);
-            emit_add_imm(dst, iv);
-          }
-        } else {
-          if (left->kind == E_VAR && left->var->owner == fn && left->var->reg >= 0) {
-            if (iv != INT32_MIN) emit_lea(dst, left->var->reg, -iv);
-            else {
+            if (g_hardened) {
               emit_mov_rr(dst, left->var->reg);
-              emit_sub_imm(dst, iv);
+              emit_checked_add_imm(dst, iv, is_u64);
+            } else {
+              emit_lea(dst, left->var->reg, iv);
             }
           } else {
             emit_simple_to_reg(fn, left, dst);
-            emit_sub_imm(dst, iv);
+            emit_checked_add_imm(dst, iv, is_u64);
+          }
+        } else {
+          if (left->kind == E_VAR && left->var->owner == fn && left->var->reg >= 0) {
+            if (!g_hardened && iv != INT32_MIN) {
+              emit_lea(dst, left->var->reg, -iv);
+            } else {
+              emit_mov_rr(dst, left->var->reg);
+              emit_checked_sub_imm(dst, iv, is_u64);
+            }
+          } else {
+            emit_simple_to_reg(fn, left, dst);
+            emit_checked_sub_imm(dst, iv, is_u64);
           }
         }
         return 1;
@@ -12822,46 +12937,47 @@ static void emit_expr_stmt(FuncInst *fn, E *e) {
          rhs->builtin == B_MUL || rhs->builtin == B_DIV ||
          rhs->builtin == B_MOD)) {
       E *right = rhs->args[1];
+      Type *rty = type_resolve(rhs->ty);
+      int is_u64 = rty && rty->kind == TY_U64;
       if (expr_is_simple(right)) {
         int32_t iv = 0;
         if ((rhs->builtin == B_ADD || rhs->builtin == B_SUB) &&
             int_const_i32(right, &iv)) {
-          if (rhs->builtin == B_ADD) emit_add_imm(v->reg, iv);
-          else emit_sub_imm(v->reg, iv);
+          if (rhs->builtin == B_ADD) emit_checked_add_imm(v->reg, iv, is_u64);
+          else emit_checked_sub_imm(v->reg, iv, is_u64);
           return;
         }
         if (rhs->builtin == B_ADD) {
           if (right->kind == E_VAR && right->var->owner == fn && right->var->reg >= 0)
-            emit_add_rr(v->reg, right->var->reg);
+            emit_checked_add_rr(v->reg, right->var->reg, is_u64);
           else {
             emit_simple_to_reg(fn, right, R_9);
-            emit_add_rr(v->reg, R_9);
+            emit_checked_add_rr(v->reg, R_9, is_u64);
           }
           return;
         }
         if (rhs->builtin == B_SUB) {
           if (right->kind == E_VAR && right->var->owner == fn && right->var->reg >= 0)
-            emit_sub_rr(v->reg, right->var->reg);
+            emit_checked_sub_rr(v->reg, right->var->reg, is_u64);
           else {
             emit_simple_to_reg(fn, right, R_9);
-            emit_sub_rr(v->reg, R_9);
+            emit_checked_sub_rr(v->reg, R_9, is_u64);
           }
           return;
         }
         if (rhs->builtin == B_MUL) {
           if (right->kind == E_VAR && right->var->owner == fn && right->var->reg >= 0)
-            emit_imul_rr(v->reg, right->var->reg);
+            emit_checked_mul_rr(v->reg, right->var->reg, is_u64);
           else {
             emit_simple_to_reg(fn, right, R_9);
-            emit_imul_rr(v->reg, R_9);
+            emit_checked_mul_rr(v->reg, R_9, is_u64);
           }
           return;
         }
         if (rhs->builtin == B_DIV || rhs->builtin == B_MOD) {
-          Type *ty = type_resolve(rhs->ty);
-          int is_u64 = ty && ty->kind == TY_U64;
           emit_mov_rr(R_AX, v->reg);
           emit_simple_to_reg(fn, right, R_CX);
+          emit_hardened_div_checks(!is_u64);
           emit_div_r(R_CX, !is_u64);
           emit_mov_rr(v->reg, rhs->builtin == B_MOD ? R_DX : R_AX);
           return;
@@ -12869,27 +12985,26 @@ static void emit_expr_stmt(FuncInst *fn, E *e) {
       } else if (!expr_writes_var(right, v)) {
         emit_expr(fn, right);
         if (rhs->builtin == B_ADD) {
-          emit_add_rr(R_AX, v->reg);
+          emit_checked_add_rr(R_AX, v->reg, is_u64);
           emit_mov_rr(v->reg, R_AX);
           return;
         }
         if (rhs->builtin == B_MUL) {
-          emit_imul_rr(R_AX, v->reg);
+          emit_checked_mul_rr(R_AX, v->reg, is_u64);
           emit_mov_rr(v->reg, R_AX);
           return;
         }
         if (rhs->builtin == B_SUB) {
           emit_mov_rr(R_9, R_AX);
           emit_mov_rr(R_AX, v->reg);
-          emit_sub_rr(R_AX, R_9);
+          emit_checked_sub_rr(R_AX, R_9, is_u64);
           emit_mov_rr(v->reg, R_AX);
           return;
         }
         if (rhs->builtin == B_DIV || rhs->builtin == B_MOD) {
-          Type *ty = type_resolve(rhs->ty);
-          int is_u64 = ty && ty->kind == TY_U64;
           emit_mov_rr(R_CX, R_AX);
           emit_mov_rr(R_AX, v->reg);
+          emit_hardened_div_checks(!is_u64);
           emit_div_r(R_CX, !is_u64);
           emit_mov_rr(v->reg, rhs->builtin == B_MOD ? R_DX : R_AX);
           return;
@@ -13641,12 +13756,17 @@ static void emit_expr(FuncInst *fn, E *e) {
   E *args = NULL;
   (void)args;
   switch (e->builtin) {
-    case B_ADD: case B_SUB: case B_MUL: case B_DIV: case B_MOD: {
+    case B_ADD: case B_SUB: case B_MUL: case B_DIV: case B_MOD:
+    case B_UNCHECKED_ADD: case B_UNCHECKED_MUL: {
       Type *ty = type_resolve(e->ty);
       int is_float = ty && ty->kind == TY_FLOAT;
       int is_u64 = ty && ty->kind == TY_U64;
+      int unchecked = (e->builtin == B_UNCHECKED_ADD ||
+                       e->builtin == B_UNCHECKED_MUL);
+      int is_add = (e->builtin == B_ADD || e->builtin == B_UNCHECKED_ADD);
+      int is_mul = (e->builtin == B_MUL || e->builtin == B_UNCHECKED_MUL);
       if (is_float) {
-        int op = (e->builtin == B_ADD) ? 0 : (e->builtin == B_SUB) ? 1 : (e->builtin == B_MUL) ? 2 : 3;
+        int op = is_add ? 0 : (e->builtin == B_SUB) ? 1 : is_mul ? 2 : 3;
         emit_float_bin(fn, e, op);
         return;
       }
@@ -13654,22 +13774,31 @@ static void emit_expr(FuncInst *fn, E *e) {
         E *left = e->args[0];
         E *right = e->args[1];
         int32_t iv = 0;
-        if ((e->builtin == B_ADD || e->builtin == B_SUB) && int_const_i32(right, &iv)) {
+        if ((is_add || e->builtin == B_SUB) && int_const_i32(right, &iv)) {
           if (left->kind == E_VAR && left->var->owner == fn && left->var->reg >= 0) {
-            if (e->builtin == B_ADD)
-              emit_lea(R_AX, left->var->reg, iv);
-            else if (iv != INT32_MIN)
+            if (is_add) {
+              if (g_hardened && !unchecked) {
+                emit_mov_rr(R_AX, left->var->reg);
+                emit_checked_add_imm(R_AX, iv, is_u64);
+              } else {
+                emit_lea(R_AX, left->var->reg, iv);
+              }
+            } else if (!g_hardened && iv != INT32_MIN) {
               emit_lea(R_AX, left->var->reg, -iv);
-            else {
+            } else {
               emit_mov_rr(R_AX, left->var->reg);
-              emit_sub_imm(R_AX, iv);
+              emit_checked_sub_imm(R_AX, iv, is_u64);
             }
             return;
           }
           if (expr_is_simple(left)) emit_simple_to_reg(fn, left, R_AX);
           else emit_expr(fn, left);
-          if (e->builtin == B_ADD) emit_add_imm(R_AX, iv);
-          else emit_sub_imm(R_AX, iv);
+          if (is_add) {
+            if (unchecked) emit_add_imm(R_AX, iv);
+            else emit_checked_add_imm(R_AX, iv, is_u64);
+          } else {
+            emit_checked_sub_imm(R_AX, iv, is_u64);
+          }
           return;
         }
         if (expr_is_simple(right)) {
@@ -13677,32 +13806,34 @@ static void emit_expr(FuncInst *fn, E *e) {
           else emit_expr(fn, left);
           if (e->builtin == B_DIV || e->builtin == B_MOD) {
             emit_simple_to_reg(fn, right, R_CX);
+            emit_hardened_div_checks(!is_u64);
             emit_div_r(R_CX, !is_u64);
             if (e->builtin == B_MOD) emit_mov_rr(R_AX, R_DX);
             return;
           }
           emit_simple_to_reg(fn, right, R_9);
-          if (e->builtin == B_ADD) emit_add_rr(R_AX, R_9);
-          else if (e->builtin == B_SUB) emit_sub_rr(R_AX, R_9);
-          else emit_imul_rr(R_AX, R_9);
+          if (is_add) emit_add_op_rr(R_AX, R_9, is_u64, unchecked);
+          else if (e->builtin == B_SUB) emit_checked_sub_rr(R_AX, R_9, is_u64);
+          else emit_mul_op_rr(R_AX, R_9, is_u64, unchecked);
           return;
         }
         if (expr_is_simple(left)) emit_simple_to_reg(fn, left, R_AX);
         else emit_expr(fn, left);
         emit_push(R_AX);
         emit_expr(fn, right);
-        if (e->builtin == B_ADD || e->builtin == B_MUL) {
+        if (is_add || is_mul) {
           emit_pop(R_8);
-          if (e->builtin == B_ADD) emit_add_rr(R_AX, R_8);
-          else emit_imul_rr(R_AX, R_8);
+          if (is_add) emit_add_op_rr(R_AX, R_8, is_u64, unchecked);
+          else emit_mul_op_rr(R_AX, R_8, is_u64, unchecked);
           return;
         }
         emit_mov_rr(R_9, R_AX);
         emit_pop(R_8);
         emit_mov_rr(R_AX, R_8);
-        if (e->builtin == B_SUB) emit_sub_rr(R_AX, R_9);
+        if (e->builtin == B_SUB) emit_checked_sub_rr(R_AX, R_9, is_u64);
         else {
           emit_mov_rr(R_CX, R_9);
+          emit_hardened_div_checks(!is_u64);
           emit_div_r(R_CX, !is_u64);
           if (e->builtin == B_MOD) emit_mov_rr(R_AX, R_DX);
         }
@@ -13715,11 +13846,12 @@ static void emit_expr(FuncInst *fn, E *e) {
         emit_mov_rr(R_9, R_AX);
         emit_pop(R_8);
         emit_mov_rr(R_AX, R_8);
-        if (e->builtin == B_ADD) emit_add_rr(R_AX, R_9);
-        else if (e->builtin == B_SUB) emit_sub_rr(R_AX, R_9);
-        else if (e->builtin == B_MUL) emit_imul_rr(R_AX, R_9);
+        if (is_add) emit_add_op_rr(R_AX, R_9, is_u64, unchecked);
+        else if (e->builtin == B_SUB) emit_checked_sub_rr(R_AX, R_9, is_u64);
+        else if (is_mul) emit_mul_op_rr(R_AX, R_9, is_u64, unchecked);
         else {
           emit_mov_rr(R_CX, R_9);
+          emit_hardened_div_checks(!is_u64);
           emit_div_r(R_CX, !is_u64);
           if (e->builtin == B_MOD) emit_mov_rr(R_AX, R_DX);
         }
@@ -13806,6 +13938,7 @@ static void emit_expr(FuncInst *fn, E *e) {
       else if (e->builtin == B_BITOR) emit_or_rr(R_AX, r);
       else if (e->builtin == B_BITXOR) emit_xor_rr(R_AX, r);
       else {
+        emit_hardened_shift_check(r);
         emit_mov_rr(R_CX, r);
         if (e->builtin == B_SHL) emit_shl_cl(R_AX);
         else emit_shr_cl(R_AX);
@@ -13825,11 +13958,14 @@ static void emit_expr(FuncInst *fn, E *e) {
       return;
     }
     case B_ABS: {
+      Type *at = type_resolve(e->ty);
       emit_expr(fn, e->args[0]);
       emit_test_rr(R_AX, R_AX);
       int done = asm_new_label();
       emit_jcc_label(CC_GE, done);
       emit_neg_r(R_AX);
+      if (g_hardened && at && at->kind == TY_INT)
+        emit_hardened_flag_check(CC_NO);
       asm_bind_code(done);
       return;
     }
@@ -17556,7 +17692,7 @@ static void usage(FILE *f) {
     "                   dev: debug symbols, frame pointers, optimizer off\n"
     "                   fast: optimizer level 2 with constant folding\n"
     "                   small: constant folding, compact immediates, no fast-entry clones\n"
-    "                   hardened: runtime bounds checks on indexing and slicing\n"
+    "                   hardened: runtime bounds and arithmetic checks\n"
     "  --debug          emit function symbol table debug information (ELF)\n"
     "  link <objs...>   link Crips ELF64 relocatable objects/static archives into an executable\n"
     "  ar <objs...>     create a native static archive (.a) from ELF objects\n"

@@ -26,11 +26,16 @@
 
   (cane make-indent ((level Int)) -> Text
     (var out "")
-    (var i 0)
-    (let count (* level 2))
-    (while (< i count)
-      (put! out (text-concat out " "))
-      (put! i (+ i 1)))
+    (var block " ")
+    (var remaining (* level 2))
+    (while (> remaining 0)
+      (if (== (% remaining 2) 1)
+        (put! out (text-concat out block))
+        ())
+      (put! remaining (/ remaining 2))
+      (if (> remaining 0)
+        (put! block (text-concat block block))
+        ()))
     out)
 
   (cane depth-delta ((line (view Text))) -> Int
@@ -68,28 +73,43 @@
       (put! i (+ i 1)))
     delta)
 
+  (cane concat-range ((parts (view (List Text))) (lo Int) (hi Int)) -> Text
+    (let n (- hi lo))
+    (if (<= n 0)
+      ""
+      (if (== n 1)
+        (at parts lo)
+        (do
+          (let mid (+ lo (/ n 2)))
+          (text-concat
+            (concat-range parts lo mid)
+            (concat-range parts mid hi))))))
+
   (cane format-source ((src (view Text))) -> Text
     (let lines (text-split src "\n"))
-    (var out "")
+    (var pieces (list))
     (var depth 0)
     (var idx 0)
     (let line-count (len lines))
     (while (< idx line-count)
       (let raw (at lines idx))
       (let trimmed (trim-right (trim-left raw)))
+      (let last-line (== idx (- line-count 1)))
       (if (empty? trimmed)
-        ()
+        (if last-line
+          ()
+          (push! pieces "\n"))
         (do
           (let closes (leading-closes trimmed))
           (var level (- depth closes))
           (if (< level 0) (put! level 0) ())
-          (put! out (text-concat out (make-indent level) trimmed))
+          (let indented (text-concat (make-indent level) trimmed))
+          (if last-line
+            (push! pieces indented)
+            (push! pieces (text-concat indented "\n")))
           (put! depth (+ depth (depth-delta trimmed)))))
-      (if (< idx (- line-count 1))
-        (put! out (text-concat out "\n"))
-        ())
       (put! idx (+ idx 1)))
-    out)
+    (concat-range pieces 0 (len pieces)))
 
   (cane process-file ((path (view Text)) (check-only Bool)) -> Bool
     (match (read-file path)

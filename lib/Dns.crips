@@ -1,9 +1,11 @@
 (set Dns
   (use Prelude (CancellationToken cancel-new cancel-request! cancel-requested?))
-  (use Crypto (sha-256-bytes))
-  (use Rsa (rsa-verify-pkcs1-sha256))
-  (use Ecc (Curve p256 ecdsa-verify))
-  (use BigInt (bi-from-bytes))
+  (use Crypto (sha-256-bytes sha-384-bytes))
+  (use Ecc (Curve p256 p384 ecdsa-verify hex-bytes))
+  (use BigInt
+    (ModCtx mod-ctx-new mod-add mod-sub mod-mul mod-sqr mod-pow mod-inv
+      to-mont from-mont bi-from-bytes bi-to-bytes bi-from-int bi-cmp
+      bi-add bi-sub bi-normalize bi-bit-len bi-get-bit bi-byte-len bi-zero?))
 
   (export TYPE-A TYPE-NS TYPE-CNAME TYPE-SOA TYPE-PTR TYPE-MX TYPE-TXT TYPE-AAAA
     TYPE-SRV TYPE-OPT TYPE-DS TYPE-RRSIG TYPE-NSEC TYPE-DNSKEY
@@ -55,6 +57,7 @@
   (const TYPE-DNSKEY 48)
   (const TYPE-NSEC3 50)
   (const TYPE-CAA 257)
+  (const TYPE-DNAME 39)
   (const CLASS-IN 1)
   (const RCODE-NOERROR 0)
   (const RCODE-FORMERR 1)
@@ -63,6 +66,9 @@
   (const RCODE-NOTIMP 4)
   (const RCODE-REFUSED 5)
   (const RCODE-BADVERS 16)
+  (const VALID-BOGUS 0)
+  (const VALID-SECURE 1)
+  (const VALID-INSECURE 2)
 
   (blueprint DnsHeader
     (id Int)
@@ -214,6 +220,33 @@
   (blueprint DnsRsaKey
     (n (List Int))
     (e (List Int)))
+
+  (blueprint DnsEdPoint
+    (x (List Int))
+    (y (List Int))
+    (z (List Int))
+    (t (List Int)))
+
+  (blueprint DnsEd25519Ctx
+    (pctx ModCtx)
+    (p (List Int))
+    (pminus2 (List Int))
+    (sqrt-exp (List Int))
+    (l (List Int))
+    (d (List Int))
+    (d2 (List Int))
+    (sqrt-m1 (List Int))
+    (zero (List Int))
+    (one (List Int))
+    (base DnsEdPoint))
+
+  (blueprint DnsNsec3Proof
+    (ce Text)
+    (cover DnsNsec3))
+
+  (blueprint DnsIpv6Addr
+    (bytes (List Int))
+    (zone Text))
 
   (cane ascii-lower-byte ((b Int)) -> Int
     (if (and (>= b 65) (<= b 90))
@@ -500,6 +533,63 @@
       (put! shift (- shift 8)))
     out)
 
+  (cane sha1-compress-block ((state (edit (List Int)))
+      (padded (view (List Int))) (offset Int)
+      (w (edit (List Int)))) -> ()
+    (var j 0)
+    (while (< j 16)
+      (let base (+ offset (* j 4)))
+      (let word (| (<< (at padded base) 24)
+          (| (<< (at padded (+ base 1)) 16)
+            (| (<< (at padded (+ base 2)) 8)
+              (at padded (+ base 3))))))
+      (set-at! w j (& word 4294967295))
+      (put! j (+ j 1)))
+    (while (< j 80)
+      (let x (^ (at w (- j 3))
+          (^ (at w (- j 8))
+            (^ (at w (- j 14)) (at w (- j 16))))))
+      (set-at! w j (sha1-rotl x 1))
+      (put! j (+ j 1)))
+    (var a (at state 0))
+    (var b (at state 1))
+    (var c (at state 2))
+    (var d (at state 3))
+    (var e (at state 4))
+    (put! j 0)
+    (while (< j 80)
+      (var f 0)
+      (var k 0)
+      (if (< j 20)
+        (do
+          (put! f (| (& b c) (& (^ b 4294967295) d)))
+          (put! k 0x5a827999))
+        (if (< j 40)
+          (do
+            (put! f (^ b (^ c d)))
+            (put! k 0x6ed9eba1))
+          (if (< j 60)
+            (do
+              (put! f (| (| (& b c) (& b d)) (& c d)))
+              (put! k 0x8f1bbcdc))
+            (do
+              (put! f (^ b (^ c d)))
+              (put! k 0xca62c1d6)))))
+      (let temp (& (+ (+ (+ (+ (sha1-rotl a 5) f) e) k)
+            (at w j)) 4294967295))
+      (put! e d)
+      (put! d c)
+      (put! c (sha1-rotl b 30))
+      (put! b a)
+      (put! a temp)
+      (put! j (+ j 1)))
+    (set-at! state 0 (& (+ (at state 0) a) 4294967295))
+    (set-at! state 1 (& (+ (at state 1) b) 4294967295))
+    (set-at! state 2 (& (+ (at state 2) c) 4294967295))
+    (set-at! state 3 (& (+ (at state 3) d) 4294967295))
+    (set-at! state 4 (& (+ (at state 4) e) 4294967295))
+    ())
+
   (cane sha1-bytes ((data (view (List Int)))) -> (List Int)
     (let padded (sha1-padded data))
     (var h0 0x67452301)
@@ -572,6 +662,128 @@
       (push! out (& (>> word 8) 255))
       (push! out (& word 255))
       (put! idx (+ idx 1)))
+    out)
+
+  (cane dns-ushr64 ((x Int) (n Int)) -> Int
+    (if (or (< n 0) (> n 63))
+      0
+      (>> x n)))
+
+  (cane dns-rotr64 ((x Int) (n Int)) -> Int
+    (if (== n 0)
+      x
+      (| (dns-ushr64 x n) (<< x (- 64 n)))))
+
+  (cane dns-sha512-k-table () -> (List Int)
+    (list
+      0x428a2f98d728ae22 0x7137449123ef65cd 0xb5c0fbcfec4d3b2f 0xe9b5dba58189dbbc
+      0x3956c25bf348b538 0x59f111f1b605d019 0x923f82a4af194f9b 0xab1c5ed5da6d8118
+      0xd807aa98a3030242 0x12835b0145706fbe 0x243185be4ee4b28c 0x550c7dc3d5ffb4e2
+      0x72be5d74f27b896f 0x80deb1fe3b1696b1 0x9bdc06a725c71235 0xc19bf174cf692694
+      0xe49b69c19ef14ad2 0xefbe4786384f25e3 0x0fc19dc68b8cd5b5 0x240ca1cc77ac9c65
+      0x2de92c6f592b0275 0x4a7484aa6ea6e483 0x5cb0a9dcbd41fbd4 0x76f988da831153b5
+      0x983e5152ee66dfab 0xa831c66d2db43210 0xb00327c898fb213f 0xbf597fc7beef0ee4
+      0xc6e00bf33da88fc2 0xd5a79147930aa725 0x06ca6351e003826f 0x142929670a0e6e70
+      0x27b70a8546d22ffc 0x2e1b21385c26c926 0x4d2c6dfc5ac42aed 0x53380d139d95b3df
+      0x650a73548baf63de 0x766a0abb3c77b2a8 0x81c2c92e47edaee6 0x92722c851482353b
+      0xa2bfe8a14cf10364 0xa81a664bbc423001 0xc24b8b70d0f89791 0xc76c51a30654be30
+      0xd192e819d6ef5218 0xd69906245565a910 0xf40e35855771202a 0x106aa07032bbd1b8
+      0x19a4c116b8d2d0c8 0x1e376c085141ab53 0x2748774cdf8eeb99 0x34b0bcb5e19b48a8
+      0x391c0cb3c5c95a63 0x4ed8aa4ae3418acb 0x5b9cca4f7763e373 0x682e6ff3d6b2b8a3
+      0x748f82ee5defb2fc 0x78a5636f43172f60 0x84c87814a1f0ab72 0x8cc702081a6439ec
+      0x90befffa23631e28 0xa4506cebde82bde9 0xbef9a3f7b2c67915 0xc67178f2e372532b
+      0xca273eceea26619c 0xd186b8c721c0c207 0xeada7dd6cde0eb1e 0xf57d4f7fee6ed178
+      0x06f067aa72176fba 0x0a637dc5a2c898a6 0x113f9804bef90dae 0x1b710b35131c471b
+      0x28db77f523047d84 0x32caab7b40c72493 0x3c9ebe0a15c9bebc 0x431d67c49c100d4c
+      0x4cc5d4becb3e42b6 0x597f299cfc657e2a 0x5fcb6fab3ad6faec 0x6c44198c4a475817))
+
+  (cane dns-read-u64-be ((bs (view (List Int))) (pos Int)) -> Int
+    (| (<< (at bs pos) 56)
+      (| (<< (at bs (+ pos 1)) 48)
+        (| (<< (at bs (+ pos 2)) 40)
+          (| (<< (at bs (+ pos 3)) 32)
+            (| (<< (at bs (+ pos 4)) 24)
+              (| (<< (at bs (+ pos 5)) 16)
+                (| (<< (at bs (+ pos 6)) 8)
+                  (at bs (+ pos 7))))))))))
+
+  (cane dns-sha512-bytes ((data (view (List Int)))) -> (List Int)
+    (var padded (List Int) (list))
+    (append-bytes padded data)
+    (push! padded 128)
+    (while (not (== (% (len padded) 128) 112))
+      (push! padded 0))
+    (let bits (* (len data) 8))
+    (var zi 0)
+    (while (< zi 8)
+      (push! padded 0)
+      (put! zi (+ zi 1)))
+    (var sh 56)
+    (while (>= sh 0)
+      (push! padded (& (dns-ushr64 bits sh) 255))
+      (put! sh (- sh 8)))
+    (var h (list
+        0x6a09e667f3bcc908 0xbb67ae8584caa73b 0x3c6ef372fe94f82b 0xa54ff53a5f1d36f1
+        0x510e527fade682d1 0x9b05688c2b3e6c1f 0x1f83d9abfb41bd6b 0x5be0cd19137e2179))
+    (let kt (dns-sha512-k-table))
+    (var offset 0)
+    (while (< offset (len padded))
+      (var w (List Int) (list))
+      (var j 0)
+      (while (< j 16)
+        (push! w (dns-read-u64-be padded (+ offset (* j 8))))
+        (put! j (+ j 1)))
+      (while (< j 80)
+        (let s0 (^ (^ (dns-rotr64 (at w (- j 15)) 1)
+              (dns-rotr64 (at w (- j 15)) 8))
+            (dns-ushr64 (at w (- j 15)) 7)))
+        (let s1 (^ (^ (dns-rotr64 (at w (- j 2)) 19)
+              (dns-rotr64 (at w (- j 2)) 61))
+            (dns-ushr64 (at w (- j 2)) 6)))
+        (push! w (+ (+ (at w (- j 16)) s0) (+ (at w (- j 7)) s1)))
+        (put! j (+ j 1)))
+      (var a (at h 0))
+      (var b (at h 1))
+      (var c (at h 2))
+      (var d (at h 3))
+      (var e (at h 4))
+      (var f (at h 5))
+      (var g (at h 6))
+      (var hh (at h 7))
+      (put! j 0)
+      (while (< j 80)
+        (let s1 (^ (^ (dns-rotr64 e 14) (dns-rotr64 e 18)) (dns-rotr64 e 41)))
+        (let ch (^ (& e f) (& (^ e -1) g)))
+        (let t1 (+ (+ (+ (+ hh s1) ch) (at kt j)) (at w j)))
+        (let s0 (^ (^ (dns-rotr64 a 28) (dns-rotr64 a 34)) (dns-rotr64 a 39)))
+        (let maj (^ (^ (& a b) (& a c)) (& b c)))
+        (put! hh g)
+        (put! g f)
+        (put! f e)
+        (put! e (+ d t1))
+        (put! d c)
+        (put! c b)
+        (put! b a)
+        (put! a (+ t1 (+ s0 maj)))
+        (put! j (+ j 1)))
+      (set-at! h 0 (+ (at h 0) a))
+      (set-at! h 1 (+ (at h 1) b))
+      (set-at! h 2 (+ (at h 2) c))
+      (set-at! h 3 (+ (at h 3) d))
+      (set-at! h 4 (+ (at h 4) e))
+      (set-at! h 5 (+ (at h 5) f))
+      (set-at! h 6 (+ (at h 6) g))
+      (set-at! h 7 (+ (at h 7) hh))
+      (put! offset (+ offset 128)))
+    (var out (List Int) (list))
+    (var wi 0)
+    (while (< wi 8)
+      (let hv (at h wi))
+      (var s 56)
+      (while (>= s 0)
+        (push! out (& (dns-ushr64 hv s) 255))
+        (put! s (- s 8)))
+      (put! wi (+ wi 1)))
     out)
 
   (cane base64-val ((b Int)) -> Int
@@ -1295,21 +1507,23 @@
         (let slen (at bs 4))
         (let spos 5)
         (let nlenpos (+ spos slen))
-        (if (>= nlenpos (len bs))
-          (Err (problem "malformed NSEC3 record"))
-          (do
-            (let hlen (at bs nlenpos))
-            (let hpos (+ nlenpos 1))
-            (if (> (+ hpos hlen) (len bs))
-              (Err (problem "malformed NSEC3 record"))
-              (match (parse-type-bitmap bs (+ hpos hlen) (len bs))
-                ((Err e) (Err e))
-                ((Ok types)
-                  (Ok (DnsNsec3 (normalize-name (get r name))
-                      halg flags iters
-                      (slice-bytes bs spos nlenpos)
-                      (slice-bytes bs hpos (+ hpos hlen))
-                      types))))))))))
+        (if (not (== halg 1))
+          (Err (problem "unsupported NSEC3 hash algorithm"))
+          (if (>= nlenpos (len bs))
+            (Err (problem "malformed NSEC3 record"))
+            (do
+              (let hlen (at bs nlenpos))
+              (let hpos (+ nlenpos 1))
+              (if (or (not (== hlen 20)) (> (+ hpos hlen) (len bs)))
+                (Err (problem "malformed NSEC3 record"))
+                (match (parse-type-bitmap bs (+ hpos hlen) (len bs))
+                  ((Err e) (Err e))
+                  ((Ok types)
+                    (Ok (DnsNsec3 (normalize-name (get r name))
+                        halg flags iters
+                        (slice-bytes bs spos nlenpos)
+                        (slice-bytes bs hpos (+ hpos hlen))
+                        types)))))))))))
 
   (cane env-int ((name (view Text)) (fallback Int)) -> Int
     (let raw (env-get name))
@@ -1737,42 +1951,136 @@
       (int->text (get r weight)) "|"
       (int->text (get r port))))
 
+  (cane shell-single-quote ((s (view Text))) -> Text
+    (var out "'")
+    (var i 0)
+    (let n (text-len s))
+    (while (< i n)
+      (let ch (text-slice s i (+ i 1)))
+      (if (== ch "'")
+        (put! out (text-concat out "'\\''"))
+        (put! out (text-concat out ch)))
+      (put! i (+ i 1)))
+    (put! out (text-concat out "'"))
+    out)
+
+  (cane cache-lock-path ((p (view Text))) -> Text
+    (text-concat p ".lock"))
+
+  (cane cache-lock-try-create-code ((lock (view Text))) -> Int
+    (let q (shell-single-quote lock))
+    (let cmd
+      (text-concat
+        "(set -C; printf '%s %s\\n' \"$PPID\" \"$(date +%s)\" > " q
+        ") 2>/dev/null"))
+    (system cmd))
+
+  (cane cache-lock-age-stale? ((lock (view Text)) (stale-sec Int)) -> Bool
+    (let q (shell-single-quote lock))
+    (let age-cmd
+      (text-concat
+        "[ -e " q " ] && [ $(( $(date +%s) - $(stat -c %Y " q
+        ") )) -ge " (int->text (max 1 stale-sec)) " ] 2>/dev/null"))
+    (== (system age-cmd) 0))
+
+  (cane cache-lock-stale? ((lock (view Text)) (stale-sec Int)
+      (attempts Int)) -> Bool
+    (match (read-file lock)
+      ((Err _)
+        (let q (shell-single-quote lock))
+        (if (== (system (text-concat "[ -e " q " ]")) 0)
+          (cache-lock-age-stale? lock stale-sec)
+          false))
+      ((Ok raw)
+        (do
+          (let owner (text-trim raw))
+          (if (empty? owner)
+            (cache-lock-age-stale? lock stale-sec)
+            (do
+              (let parts (split-fields owner))
+              (if (< (len parts) 2)
+                (cache-lock-age-stale? lock stale-sec)
+                (do
+                  (let pid (field-int parts 0 0))
+                  (let ts (field-int parts 1 0))
+                  (let nowsec (/ (unix-ms) 1000))
+                  (if (or (<= ts 0) (> (- nowsec ts) stale-sec))
+                    true
+                    (if (> pid 0)
+                      (not (== (system
+                            (text-concat "[ -d /proc/"
+                              (int->text pid) " ]")) 0))
+                      (>= attempts 10)))))))))))
+
+  (cane cache-lock-acquire ((p (view Text))) -> Bool
+    (let lock (cache-lock-path p))
+    (let timeout (max 1 (env-int "CRIPS_DNS_CACHE_LOCK_TIMEOUT_MS" 5000)))
+    (let stale-sec (max 1 (env-int "CRIPS_DNS_CACHE_LOCK_STALE_SEC" 30)))
+    (var deadline (+ (monotonic-ms) timeout))
+    (var acquired false)
+    (var attempts 0)
+    (while (and (not acquired) (< (monotonic-ms) deadline))
+      (let rc (cache-lock-try-create-code lock))
+      (if (== rc 0)
+        (put! acquired true)
+        (if (== rc -1)
+          (put! acquired true)
+          (if (cache-lock-stale? lock stale-sec attempts)
+            (do
+              (system (text-concat "rm -rf -- "
+                  (shell-single-quote lock)))
+              (put! attempts (+ attempts 1))
+              (sleep-ms 1))
+            (do
+              (put! attempts (+ attempts 1))
+              (sleep-ms 5))))))
+    acquired)
+
+  (cane cache-lock-release ((p (view Text))) -> ()
+    (let lock (cache-lock-path p))
+    (system (text-concat "rm -f -- " (shell-single-quote lock)))
+    ())
+
   (cane cache-save-file! ((cache (view DnsCache)) (path (view Text))) -> ()
     (let p (text-trim path))
     (if (empty? p)
       ()
-      (do
-        (let now (monotonic-ms))
-        (let unow (unix-ms))
-        (var out "")
-        (let entries (get cache entries))
-        (var i 0)
-        (while (< i (len entries))
-          (let e (at entries i))
-          (let rem (- (get e expires-at) now))
-          (if (> rem 0)
-            (do
-              (let unexp (+ unow rem))
-              (let recs (if (get e negative) (list) (get e records)))
-              (let line
-                (text-concat "E|"
-                  (encode-cache-token (get e name)) "|"
-                  (int->text (get e rtype)) "|"
-                  (if (get e negative) "1" "0") "|"
-                  (int->text (get e rcode)) "|"
-                  (int->text unexp) "|"
-                  (encode-cache-token (get e validation)) "|"
-                  (int->text (len recs))))
-              (put! out (text-concat out line "\n"))
-              (var j 0)
-              (while (< j (len recs))
-                (put! out (text-concat out (cache-record-line (at recs j)) "\n"))
-                (put! j (+ j 1))))
-            ())
-          (put! i (+ i 1)))
-        (match (write-file p out)
-          ((Ok _) ())
-          ((Err _) ())))))
+      (if (not (cache-lock-acquire p))
+        ()
+        (do
+          (let now (monotonic-ms))
+          (let unow (unix-ms))
+          (var out "")
+          (let entries (get cache entries))
+          (var i 0)
+          (while (< i (len entries))
+            (let e (at entries i))
+            (let rem (- (get e expires-at) now))
+            (if (> rem 0)
+              (do
+                (let unexp (+ unow rem))
+                (let recs (if (get e negative) (list) (get e records)))
+                (let line
+                  (text-concat "E|"
+                    (encode-cache-token (get e name)) "|"
+                    (int->text (get e rtype)) "|"
+                    (if (get e negative) "1" "0") "|"
+                    (int->text (get e rcode)) "|"
+                    (int->text unexp) "|"
+                    (encode-cache-token (get e validation)) "|"
+                    (int->text (len recs))))
+                (put! out (text-concat out line "\n"))
+                (var j 0)
+                (while (< j (len recs))
+                  (put! out (text-concat out
+                      (cache-record-line (at recs j)) "\n"))
+                  (put! j (+ j 1))))
+              ())
+            (put! i (+ i 1)))
+          (match (write-file p out)
+            ((Ok _) ())
+            ((Err _) ()))
+          (cache-lock-release p)))))
 
   (cane loaded-cache-entry ((valid Bool) (name Text) (rtype Int) (neg Int)
       (rcode Int) (unexp Int) (validation Text)
@@ -1818,57 +2126,61 @@
     (let p (text-trim path))
     (if (empty? p)
       cache
-      (match (read-file p)
-        ((Err _) cache)
-        ((Ok raw)
-          (do
-            (let now (monotonic-ms))
-            (let unow (unix-ms))
-            (var lines (text-split raw "\n"))
-            (var entries (list))
-            (var cur-valid false)
-            (var cur-name "")
-            (var cur-rtype 0)
-            (var cur-neg 0)
-            (var cur-rcode 0)
-            (var cur-unexp 0)
-            (var cur-validation "insecure")
-            (var cur-recs (List DnsRecord) (list))
-            (var i 0)
-            (while (< i (len lines))
-              (let line (text-trim (at lines i)))
-              (if (text-starts-with line "E|")
-                (do
-                  (match (loaded-cache-entry cur-valid cur-name cur-rtype
-                      cur-neg cur-rcode cur-unexp
-                      cur-validation cur-recs now unow)
-                    ((Some ce) (push! entries ce))
-                    ((None) ()))
-                  (let parts (text-split line "|"))
-                  (if (>= (len parts) 8)
+      (if (not (cache-lock-acquire p))
+        cache
+        (do
+          (match (read-file p)
+            ((Err _) ())
+            ((Ok raw)
+              (do
+                (let now (monotonic-ms))
+                (let unow (unix-ms))
+                (var lines (text-split raw "\n"))
+                (var entries (list))
+                (var cur-valid false)
+                (var cur-name "")
+                (var cur-rtype 0)
+                (var cur-neg 0)
+                (var cur-rcode 0)
+                (var cur-unexp 0)
+                (var cur-validation "insecure")
+                (var cur-recs (List DnsRecord) (list))
+                (var i 0)
+                (while (< i (len lines))
+                  (let line (text-trim (at lines i)))
+                  (if (text-starts-with line "E|")
                     (do
-                      (put! cur-valid true)
-                      (put! cur-name (decode-cache-token (field-text parts 1 "")))
-                      (put! cur-rtype (field-int parts 2 0))
-                      (put! cur-neg (field-int parts 3 0))
-                      (put! cur-rcode (field-int parts 4 0))
-                      (put! cur-unexp (field-int parts 5 0))
-                      (put! cur-validation (decode-cache-token (field-text parts 6 "insecure")))
-                      (put! cur-recs (list)))
-                    (put! cur-valid false)))
-                (if (and cur-valid (text-starts-with line "R|"))
-                  (match (parse-cache-record-line line)
-                    ((Some r) (push! cur-recs r))
-                    ((None) ()))
-                  ()))
-              (put! i (+ i 1)))
-            (match (loaded-cache-entry cur-valid cur-name cur-rtype
-                cur-neg cur-rcode cur-unexp
-                cur-validation cur-recs now unow)
-              ((Some ce) (push! entries ce))
-              ((None) ()))
-            (put! cache entries entries)
-            cache)))))
+                      (match (loaded-cache-entry cur-valid cur-name cur-rtype
+                          cur-neg cur-rcode cur-unexp
+                          cur-validation cur-recs now unow)
+                        ((Some ce) (push! entries ce))
+                        ((None) ()))
+                      (let parts (text-split line "|"))
+                      (if (>= (len parts) 8)
+                        (do
+                          (put! cur-valid true)
+                          (put! cur-name (decode-cache-token (field-text parts 1 "")))
+                          (put! cur-rtype (field-int parts 2 0))
+                          (put! cur-neg (field-int parts 3 0))
+                          (put! cur-rcode (field-int parts 4 0))
+                          (put! cur-unexp (field-int parts 5 0))
+                          (put! cur-validation (decode-cache-token (field-text parts 6 "insecure")))
+                          (put! cur-recs (list)))
+                        (put! cur-valid false)))
+                    (if (and cur-valid (text-starts-with line "R|"))
+                      (match (parse-cache-record-line line)
+                        ((Some r) (push! cur-recs r))
+                        ((None) ()))
+                      ()))
+                  (put! i (+ i 1)))
+                (match (loaded-cache-entry cur-valid cur-name cur-rtype
+                    cur-neg cur-rcode cur-unexp
+                    cur-validation cur-recs now unow)
+                  ((Some ce) (push! entries ce))
+                  ((None) ()))
+                (put! cache entries entries))))
+          (cache-lock-release p)
+          cache))))
 
   (cane config-fingerprint ((cfg (view DnsConfig))) -> Int
     (var h 2166136261)
@@ -2107,7 +2419,8 @@
       (return (Err (problem "udp bind failed")))
       (do
         (let attempt-end (attempt-deadline cfg deadline))
-        (let sj (unsafe (crips_async_udp_send_to fd (get srv host) (get srv port) query-text)))
+        (let sj (unsafe (crips_async_udp_send_to fd
+              (strip-host-scope (get srv host)) (get srv port) query-text)))
         (match (wait-job-ok sj attempt-end cancel)
           ((Err e)
             (do
@@ -2209,7 +2522,8 @@
       (qtype Int) (qid Int) (deadline Int)
       (cancel (view CancellationToken))) -> (Outcome DnsMessage Problem)
     (let attempt-end (attempt-deadline cfg deadline))
-    (let cj (unsafe (crips_async_tcp_connect (get srv host) (get srv port))))
+    (let cj (unsafe (crips_async_tcp_connect
+          (strip-host-scope (get srv host)) (get srv port))))
     (match (wait-job-fd cj attempt-end cancel)
       ((Err e) (Err e))
       ((Ok fd)
@@ -2643,6 +2957,238 @@
               (Err (problem "malformed RSA public key"))
               (Ok (DnsRsaKey (bi-from-bytes nb) (bi-from-bytes eb)))))))))
 
+  (cane rsa-pkcs1-prefix ((alg Int)) -> (List Int)
+    (if (or (== alg 5) (== alg 7))
+      (hex-bytes "3021300906052b0e03021a05000414")
+      (if (== alg 8)
+        (hex-bytes "3031300d060960864801650304020105000420")
+        (if (== alg 10)
+          (hex-bytes "3051300d060960864801650304020305000440")
+          (list)))))
+
+  (cane rsa-pkcs1-verify-digest ((n (view (List Int)))
+      (e (view (List Int))) (sig (view (List Int)))
+      (hash (view (List Int))) (prefix (view (List Int)))) -> Bool
+    (let keylen (bi-byte-len n))
+    (let padlen (- keylen (+ 3 (+ (len prefix) (len hash)))))
+    (if (or (not (== (len sig) keylen)) (< padlen 8) (< keylen 11))
+      false
+      (do
+        (let s (bi-from-bytes sig))
+        (if (>= (bi-cmp s n) 0)
+          false
+          (do
+            (let ctx (mod-ctx-new n))
+            (let m (from-mont ctx (mod-pow ctx (to-mont ctx s) e)))
+            (let mb (bi-to-bytes m keylen))
+            (var expected (List Int) (list))
+            (push! expected 0)
+            (push! expected 1)
+            (var i 0)
+            (while (< i padlen)
+              (push! expected 255)
+              (put! i (+ i 1)))
+            (push! expected 0)
+            (append-bytes-list expected prefix)
+            (append-bytes-list expected hash)
+            (bytes-equal? mb expected))))))
+
+  (cane ed-ctx-new () -> DnsEd25519Ctx
+    (let p (bi-from-bytes (hex-bytes
+          "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed")))
+    (let pctx (mod-ctx-new p))
+    (let oneM (to-mont pctx (bi-from-int 1)))
+    (let dM (to-mont pctx (bi-from-bytes (hex-bytes
+            "52036cee2b6ffe738cc740797779e89800700a4d4141d8ab75eb4dca135978a3"))))
+    (let d2 (mod-add pctx dM dM))
+    (let sqrtM1 (to-mont pctx (bi-from-bytes (hex-bytes
+            "2b8324804fc1df0b2b4d00993dfbd7a72f431806ad2fe478c4ee1b274a0ea0b0"))))
+    (let bx (to-mont pctx (bi-from-bytes (hex-bytes
+            "216936d3cd6e53fec0a4e231fdd6dc5c692cc7609525a7b2c9562d608f25d51a"))))
+    (let by (to-mont pctx (bi-from-bytes (hex-bytes
+            "6666666666666666666666666666666666666666666666666666666666666658"))))
+    (let l (bi-from-bytes (hex-bytes
+          "1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed")))
+    (let pminus2 (bi-from-bytes (hex-bytes
+          "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeb")))
+    (let sqrtExp (bi-from-bytes (hex-bytes
+          "0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe")))
+    (let zeroM (bi-from-int 0))
+    (let base (DnsEdPoint (copy-int-list bx) (copy-int-list by)
+        (copy-int-list oneM) (mod-mul pctx bx by)))
+    (DnsEd25519Ctx pctx p pminus2 sqrtExp l dM d2 sqrtM1 zeroM oneM base))
+
+  (cane ed-point-add ((c (view DnsEd25519Ctx))
+      (pt (view DnsEdPoint)) (qt (view DnsEdPoint))) -> DnsEdPoint
+    (let pctx (get c pctx))
+    (let x1 (get pt x))
+    (let y1 (get pt y))
+    (let z1 (get pt z))
+    (let t1 (get pt t))
+    (let x2 (get qt x))
+    (let y2 (get qt y))
+    (let z2 (get qt z))
+    (let t2 (get qt t))
+    (let a (mod-mul pctx (mod-sub pctx y1 x1) (mod-sub pctx y2 x2)))
+    (let b (mod-mul pctx (mod-add pctx y1 x1) (mod-add pctx y2 x2)))
+    (let cc (mod-mul pctx (get c d2) (mod-mul pctx t1 t2)))
+    (let d0 (mod-add pctx (mod-mul pctx z1 z2) (mod-mul pctx z1 z2)))
+    (let e (mod-sub pctx b a))
+    (let f (mod-sub pctx d0 cc))
+    (let g (mod-add pctx d0 cc))
+    (let h (mod-add pctx b a))
+    (DnsEdPoint (mod-mul pctx e f) (mod-mul pctx g h)
+      (mod-mul pctx f g) (mod-mul pctx e h)))
+
+  (cane ed-point-double ((c (view DnsEd25519Ctx))
+      (pt (view DnsEdPoint))) -> DnsEdPoint
+    (let pctx (get c pctx))
+    (let x1 (get pt x))
+    (let y1 (get pt y))
+    (let z1 (get pt z))
+    (let a (mod-sqr pctx x1))
+    (let b (mod-sqr pctx y1))
+    (let c0 (mod-add pctx (mod-sqr pctx z1) (mod-sqr pctx z1)))
+    (let h (mod-add pctx a b))
+    (let xy (mod-add pctx x1 y1))
+    (let e (mod-sub pctx h (mod-sqr pctx xy)))
+    (let g (mod-sub pctx a b))
+    (let f (mod-add pctx c0 g))
+    (DnsEdPoint (mod-mul pctx e f) (mod-mul pctx g h)
+      (mod-mul pctx f g) (mod-mul pctx e h)))
+
+  (cane ed-scalar-mult ((c (view DnsEd25519Ctx))
+      (scalar (view (List Int))) (pt (view DnsEdPoint))) -> DnsEdPoint
+    (var result
+      (DnsEdPoint (copy-int-list (get c zero))
+        (copy-int-list (get c one)) (copy-int-list (get c one))
+        (copy-int-list (get c zero))))
+    (var bits (- (bi-bit-len scalar) 1))
+    (while (>= bits 0)
+      (put! result (ed-point-double c result))
+      (if (== (bi-get-bit scalar bits) 1)
+        (put! result (ed-point-add c result pt))
+        ())
+      (put! bits (- bits 1)))
+    result)
+
+  (cane ed-decode-point ((c (view DnsEd25519Ctx))
+      (bytes (view (List Int)))) -> (Outcome DnsEdPoint Problem)
+    (if (not (== (len bytes) 32))
+      (Err (problem "invalid ed25519 point length"))
+      (do
+        (let sign (& (>> (at bytes 31) 7) 1))
+        (var ybytes (List Int) (list))
+        (var i 0)
+        (while (< i 32)
+          (var b (at bytes (- 31 i)))
+          (if (== i 0) (put! b (& b 127)) ())
+          (push! ybytes b)
+          (put! i (+ i 1)))
+        (let y (bi-from-bytes ybytes))
+        (let p (get c p))
+        (if (>= (bi-cmp y p) 0)
+          (Err (problem "non-canonical ed25519 encoding"))
+          (do
+            (let pctx (get c pctx))
+            (let oneM (copy-int-list (get c one)))
+            (let yM (to-mont pctx y))
+            (let y2 (mod-sqr pctx yM))
+            (let u (mod-sub pctx y2 oneM))
+            (let v (mod-add pctx (mod-mul pctx (get c d) y2) oneM))
+            (if (bi-zero? v)
+              (Err (problem "invalid ed25519 point"))
+              (do
+                (let inv (mod-pow pctx v (get c pminus2)))
+                (let x2 (mod-mul pctx u inv))
+                (let x0 (mod-pow pctx x2 (get c sqrt-exp)))
+                (var xM (copy-int-list x0))
+                (if (not (== (bi-cmp (mod-sqr pctx x0) x2) 0))
+                  (put! xM (mod-mul pctx x0 (get c sqrt-m1)))
+                  ())
+                (if (not (== (bi-cmp (mod-sqr pctx xM) x2) 0))
+                  (Err (problem "invalid ed25519 point"))
+                  (do
+                    (let xAff (from-mont pctx xM))
+                    (let parity (bi-get-bit xAff 0))
+                    (if (and (bi-zero? xAff) (== sign 1))
+                      (Err (problem "invalid ed25519 zero sign"))
+                      (do
+                        (var xFinal (copy-int-list xM))
+                        (if (not (== parity sign))
+                          (put! xFinal (mod-sub pctx (get c zero) xM))
+                          ())
+                        (Ok (DnsEdPoint (copy-int-list xFinal)
+                            (copy-int-list yM) (copy-int-list oneM)
+                            (copy-int-list (mod-mul pctx xFinal yM)))))))))))))))
+
+  (cane ed-point-equal ((c (view DnsEd25519Ctx))
+      (a (view DnsEdPoint)) (b (view DnsEdPoint))) -> Bool
+    (let pctx (get c pctx))
+    (and (== (bi-cmp (mod-mul pctx (get a x) (get b z))
+          (mod-mul pctx (get b x) (get a z))) 0)
+      (== (bi-cmp (mod-mul pctx (get a y) (get b z))
+          (mod-mul pctx (get b y) (get a z))) 0)))
+
+  (cane ed-reduce-mod-l ((c (view DnsEd25519Ctx))
+      (hash (view (List Int)))) -> (List Int)
+    (let l (get c l))
+    (let one (bi-from-int 1))
+    (var rem (List Int) (list))
+    (var bi (- (len hash) 1))
+    (while (>= bi 0)
+      (let b (at hash bi))
+      (var bit 7)
+      (while (>= bit 0)
+        (let sum (bi-add rem rem))
+        (var next sum)
+        (if (not (== (& (>> b bit) 1) 0))
+          (put! next (bi-add next one))
+          ())
+        (if (>= (bi-cmp next l) 0)
+          (put! next (bi-sub next l))
+          ())
+        (put! rem next)
+        (put! bit (- bit 1)))
+      (put! bi (- bi 1)))
+    rem)
+
+  (cane ed-le-scalar ((bytes (view (List Int)))) -> (List Int)
+    (var out (List Int) (list))
+    (var i 0)
+    (while (< i (len bytes))
+      (push! out (at bytes (- (len bytes) 1 i)))
+      (put! i (+ i 1)))
+    (bi-from-bytes out))
+
+  (cane ed25519-verify ((pub (view (List Int))) (sig (view (List Int)))
+      (msg (view (List Int)))) -> Bool
+    (if (or (not (== (len pub) 32)) (not (== (len sig) 64)))
+      false
+      (do
+        (let c (ed-ctx-new))
+        (let rbytes (slice-bytes sig 0 32))
+        (let sbytes (slice-bytes sig 32 64))
+        (let s (ed-le-scalar sbytes))
+        (if (>= (bi-cmp s (get c l)) 0)
+          false
+          (match (ed-decode-point c rbytes)
+            ((Err _) false)
+            ((Ok rp)
+              (match (ed-decode-point c pub)
+                ((Err _) false)
+                ((Ok ap)
+                  (do
+                    (var hi (List Int) (list))
+                    (append-bytes-list hi rbytes)
+                    (append-bytes-list hi pub)
+                    (append-bytes-list hi msg)
+                    (let h (ed-reduce-mod-l c (dns-sha512-bytes hi)))
+                    (let sb (ed-scalar-mult c s (get c base)))
+                    (let ha (ed-scalar-mult c h ap))
+                    (let rhs (ed-point-add c rp ha))
+                    (ed-point-equal c sb rhs))))))))))
+
   (cane verify-rrsig-with-key ((records (view (List DnsRecord)))
       (sig (view DnsRrsig))
       (key (view DnsDnskey))) -> Bool
@@ -2657,28 +3203,48 @@
         false
         (do
           (let data (build-rrsig-signed-data records sig))
-          (let hash (sha-256-bytes data))
           (let alg (get sig algorithm))
           (let signature (get sig signature))
-          (if (== alg 8)
-            (match (parse-rsa-public-key (get key public-key))
+          (let pub (get key public-key))
+          (if (or (== alg 5) (or (== alg 7) (or (== alg 8) (== alg 10))))
+            (match (parse-rsa-public-key pub)
               ((Err _) false)
               ((Ok rk)
-                (rsa-verify-pkcs1-sha256 (get rk n) (get rk e)
-                  signature hash)))
+                (let hash
+                  (if (or (== alg 5) (== alg 7))
+                    (sha1-bytes data)
+                    (if (== alg 8)
+                      (sha-256-bytes data)
+                      (dns-sha512-bytes data))))
+                (rsa-pkcs1-verify-digest (get rk n) (get rk e)
+                  signature hash (rsa-pkcs1-prefix alg))))
             (if (== alg 13)
-              (if (or (not (== (len (get key public-key)) 64))
+              (if (or (not (== (len pub) 64))
                   (not (== (len signature) 64)))
                 false
                 (do
                   (let curve (p256))
-                  (let pub (get key public-key))
+                  (let hash (sha-256-bytes data))
                   (let pubx (bi-from-bytes (slice-bytes pub 0 32)))
                   (let puby (bi-from-bytes (slice-bytes pub 32 64)))
                   (let rb (slice-bytes signature 0 32))
                   (let sb (slice-bytes signature 32 64))
                   (ecdsa-verify curve pubx puby hash rb sb)))
-              false))))))
+              (if (== alg 14)
+                (if (or (not (== (len pub) 96))
+                    (not (== (len signature) 96)))
+                  false
+                  (do
+                    (let curve (p384))
+                    (let hash (sha-384-bytes data))
+                    (let pubx (bi-from-bytes (slice-bytes pub 0 48)))
+                    (let puby (bi-from-bytes (slice-bytes pub 48 96)))
+                    (let rb (slice-bytes signature 0 48))
+                    (let sb (slice-bytes signature 48 96))
+                    (ecdsa-verify curve pubx puby hash rb sb)))
+                (if (== alg 15)
+                  (ed25519-verify pub signature data)
+                  false))))))))
 
   (cane verify-rrset-with-keys ((records (view (List DnsRecord)))
       (rrsigs (view (List DnsRecord)))
@@ -2758,7 +3324,9 @@
           (bytes-equal? (sha-256-bytes input) (get ds digest))
           (if (== dt 1)
             (bytes-equal? (sha1-bytes input) (get ds digest))
-            false)))))
+            (if (== dt 4)
+              (bytes-equal? (sha-384-bytes input) (get ds digest))
+              false))))))
 
   (cane parse-trust-anchors-lines ((lines (view (List Text)))) -> (List DnsDs)
     (var out (list))
@@ -3093,6 +3661,10 @@
             (put! bits (- bits 8))
             (push! out (& (>> acc bits) 255)))))
       (put! i (+ i 1)))
+    (if (and (not bad) (> bits 0)
+        (not (== (& acc (- (<< 1 bits) 1)) 0)))
+      (put! bad true)
+      ())
     (if bad (list) out))
 
   (cane nsec3-owner-hash ((owner (view Text))) -> (List Int)
@@ -3109,20 +3681,65 @@
         (let first (if (< dot 0) n (text-slice n 0 dot)))
         (nsec3-decode-base32hex first))))
 
+  (cane nsec3-owner-in-zone ((owner (view Text)) (zone (view Text))) -> Bool
+    (let n (normalize-name owner))
+    (let z (normalize-name zone))
+    (if (not (name-in-zone n z))
+      false
+      (do
+        (let op (labels-of-name n))
+        (let zp (labels-of-name z))
+        (if (not (== (len op) (+ (len zp) 1)))
+          false
+          (== (len (nsec3-owner-hash n)) 20)))))
+
   (cane nsec3-hash-name ((name (view Text)) (salt (view (List Int)))
       (iterations Int)) -> (List Int)
     (var input (list))
     (append-bytes-list input (wire-name-bytes name))
     (append-bytes-list input salt)
     (var hash (sha1-bytes input))
-    (var i 0)
-    (while (< i iterations)
-      (var inp (list))
-      (append-bytes-list inp hash)
-      (append-bytes-list inp salt)
-      (put! hash (sha1-bytes inp))
-      (put! i (+ i 1)))
-    hash)
+    (if (<= iterations 0)
+      hash
+      (do
+        (var data (list))
+        (var z 0)
+        (while (< z 20)
+          (push! data 0)
+          (put! z (+ z 1)))
+        (append-bytes-list data salt)
+        (var padded (sha1-padded data))
+        (var w (list))
+        (var wi 0)
+        (while (< wi 80)
+          (push! w 0)
+          (put! wi (+ wi 1)))
+        (var state (list 0 0 0 0 0))
+        (var iter 0)
+        (while (< iter iterations)
+          (var hi 0)
+          (while (< hi 20)
+            (set-at! padded hi (at hash hi))
+            (put! hi (+ hi 1)))
+          (set-at! state 0 0x67452301)
+          (set-at! state 1 0xefcdab89)
+          (set-at! state 2 0x98badcfe)
+          (set-at! state 3 0x10325476)
+          (set-at! state 4 0xc3d2e1f0)
+          (var off 0)
+          (while (< off (len padded))
+            (sha1-compress-block state padded off w)
+            (put! off (+ off 64)))
+          (var si 0)
+          (while (< si 5)
+            (let word (at state si))
+            (set-at! hash (* si 4) (& (>> word 24) 255))
+            (set-at! hash (+ (* si 4) 1) (& (>> word 16) 255))
+            (set-at! hash (+ (* si 4) 2) (& (>> word 8) 255))
+            (set-at! hash (+ (* si 4) 3) (& word 255))
+            (put! si (+ si 1)))
+          (put! iter (+ iter 1)))
+        hash)))
 
   (cane nsec3-hash-between ((owner-hash (view (List Int)))
       (next-hash (view (List Int)))
@@ -3135,6 +3752,14 @@
         (not (== (bytes-cmp target next-hash) 0))
         (or (< (bytes-cmp owner-hash target) 0)
           (< (bytes-cmp target next-hash) 0)))))
+
+  (cane nsec3-opt-out? ((ns (view DnsNsec3))) -> Bool
+    (not (== (& (get ns flags) 1) 0)))
+
+  (cane copy-nsec3 ((ns (view DnsNsec3))) -> DnsNsec3
+    (DnsNsec3 (get ns owner) (get ns hash-algorithm) (get ns flags)
+      (get ns iterations) (copy-int-list (get ns salt))
+      (copy-int-list (get ns next-hash)) (copy-int-list (get ns types))))
 
   (cane parse-nsec3-records ((records (view (List DnsRecord)))) -> (List DnsNsec3)
     (var out (list))
@@ -3154,9 +3779,14 @@
     (var i 0)
     (while (< i (len records))
       (let r (at records i))
-      (if (and (== (get r rtype) TYPE-NSEC3)
-          (not (text-in-list out (normalize-name (get r name)))))
-        (push! out (normalize-name (get r name)))
+      (if (== (get r rtype) TYPE-NSEC3)
+        (match (parse-nsec3-record r)
+          ((Ok ns)
+            (if (and (<= (get ns flags) 1)
+                (not (text-in-list out (normalize-name (get r name)))))
+              (push! out (normalize-name (get r name)))
+              ()))
+          ((Err _) ()))
         ())
       (put! i (+ i 1)))
     out)
@@ -3173,6 +3803,40 @@
         (while (and (< i (len owners)) ok)
           (if (not (validate-section-rrset auths (at owners i)
                 TYPE-NSEC3 zone keys))
+            (put! ok false)
+            ())
+          (put! i (+ i 1)))
+        ok)))
+
+  (cane nsec3-select ((records (view (List DnsNsec3)))
+      (zone (view Text))) -> (List DnsNsec3)
+    (var out (list))
+    (var i 0)
+    (while (< i (len records))
+      (let ns (at records i))
+      (if (and (== (get ns hash-algorithm) 1)
+          (<= (get ns flags) 1)
+          (nsec3-owner-in-zone (get ns owner) zone))
+        (push! out ns)
+        ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane nsec3-params-consistent ((nsecs (view (List DnsNsec3)))) -> Bool
+    (if (<= (len nsecs) 1)
+      true
+      (do
+        (var ok true)
+        (let first (at nsecs 0))
+        (let salt (get first salt))
+        (let iters (get first iterations))
+        (var i 1)
+        (while (and (< i (len nsecs)) ok)
+          (let ns (at nsecs i))
+          (if (or (not (== (get ns hash-algorithm)
+                  (get first hash-algorithm)))
+              (not (== (get ns iterations) iters))
+              (not (bytes-equal? (get ns salt) salt)))
             (put! ok false)
             ())
           (put! i (+ i 1)))
@@ -3204,6 +3868,56 @@
       (put! i (+ i 1)))
     (if found (Some result) (None)))
 
+  (cane nsec3-ce-proof ((nsecs (view (List DnsNsec3)))
+      (qname (view Text)) (zone (view Text)) (salt (view (List Int)))
+      (iters Int)) -> (Maybe DnsNsec3Proof)
+    (let z (normalize-name zone))
+    (var cur (normalize-name qname))
+    (var flag false)
+    (var have-cover false)
+    (var last-cover (DnsNsec3 "" 1 0 0 (list) (list) (list)))
+    (var result (Maybe DnsNsec3Proof) (None))
+    (var done false)
+    (var failed false)
+    (while (and (not done) (not failed))
+      (if (not (name-in-zone cur z))
+        (put! failed true)
+        (do
+          (let h (nsec3-hash-name cur salt iters))
+          (match (nsec3-find-match nsecs h)
+            ((Some matched)
+              (do
+                (if (not flag)
+                  (put! failed true)
+                  (do
+                    (let types (get matched types))
+                    (if (or (int-in-list types TYPE-DNAME)
+                        (and (int-in-list types TYPE-NS)
+                          (not (int-in-list types TYPE-SOA))))
+                      (put! failed true)
+                      (if have-cover
+                        (do
+                          (put! result
+                            (Some (DnsNsec3Proof cur
+                                (copy-nsec3 last-cover))))
+                          (put! done true))
+                        (put! failed true)))))
+                (put! done true)))
+            ((None)
+              (do
+                (match (nsec3-find-cover nsecs h)
+                  ((Some cv)
+                    (put! flag true)
+                    (put! have-cover true)
+                    (put! last-cover cv))
+                  ((None)
+                    (put! flag false)
+                    (put! have-cover false)))
+                (if (names-equal? cur z)
+                  (put! done true)
+                  (put! cur (strip-left-label cur)))))))))
+    (if failed (None) result))
+
   (cane suffix-labels ((name (view Text)) (count Int)) -> Text
     (let parts (labels-of-name name))
     (let n (len parts))
@@ -3218,27 +3932,75 @@
           (put! i (+ i 1)))
         (join-text-list out "."))))
 
-  (cane nsec3-close-encloser ((nsecs (view (List DnsNsec3)))
-      (qname (view Text)) (zone (view Text))) -> Text
-    (var cur (strip-left-label qname))
-    (var result "")
-    (var done false)
-    (let z (normalize-name zone))
-    (while (and (not done) (name-in-zone cur z))
-      (let salt (if (empty? nsecs) (list) (get (at nsecs 0) salt)))
-      (let iters (if (empty? nsecs) 0 (get (at nsecs 0) iterations)))
-      (let h (nsec3-hash-name cur salt iters))
-      (match (nsec3-find-match nsecs h)
-        ((Some _) (put! result cur) (put! done true))
-        ((None)
-          (if (== cur z)
-            (do (put! result z) (put! done true))
-            (put! cur (strip-left-label cur))))))
-    (if (empty? result) z result))
+  (cane nsec3-nxdomain-status ((nsecs (view (List DnsNsec3)))
+      (qname (view Text)) (zone (view Text)) (salt (view (List Int)))
+      (iters Int)) -> Int
+    (match (nsec3-ce-proof nsecs qname zone salt iters)
+      ((None) VALID-BOGUS)
+      ((Some proof)
+        (do
+          (let ce (get proof ce))
+          (let wild (if (== ce ".") "*" (text-concat "*." ce)))
+          (let hwild (nsec3-hash-name wild salt iters))
+          (match (nsec3-find-cover nsecs hwild)
+            ((Some _)
+              (if (nsec3-opt-out? (get proof cover))
+                VALID-INSECURE
+                VALID-SECURE))
+            ((None) VALID-BOGUS))))))
 
-  (cane validate-nsec3-negative ((msg (view DnsMessage)) (qname (view Text))
-      (qtype Int) (zone (view Text)) (rcode Int)
-      (keys (view (List DnsDnskey)))) -> Bool
+  (cane nsec3-nodata-no-match ((nsecs (view (List DnsNsec3)))
+      (qname (view Text)) (qtype Int) (zone (view Text))
+      (salt (view (List Int))) (iters Int)) -> Int
+    (match (nsec3-ce-proof nsecs qname zone salt iters)
+      ((None) VALID-BOGUS)
+      ((Some proof)
+        (do
+          (var status VALID-BOGUS)
+          (let cover (get proof cover))
+          (if (== qtype TYPE-DS)
+            (if (nsec3-opt-out? cover)
+              (put! status VALID-INSECURE)
+              ())
+            (do
+              (let ce (get proof ce))
+              (let wild (if (== ce ".") "*" (text-concat "*." ce)))
+              (let hwild (nsec3-hash-name wild salt iters))
+              (match (nsec3-find-match nsecs hwild)
+                ((Some wns)
+                  (do
+                    (let types (get wns types))
+                    (if (and (not (int-in-list types qtype))
+                        (not (int-in-list types TYPE-CNAME)))
+                      (put! status
+                        (if (nsec3-opt-out? cover)
+                          VALID-INSECURE
+                          VALID-SECURE))
+                      ())
+                    ()))
+                ((None)
+                  (if (nsec3-opt-out? cover)
+                    (put! status VALID-INSECURE)
+                    ())))))
+          status))))
+
+  (cane nsec3-nodata-status ((nsecs (view (List DnsNsec3)))
+      (qname (view Text)) (qtype Int) (zone (view Text))
+      (salt (view (List Int))) (iters Int)) -> Int
+    (let hq (nsec3-hash-name qname salt iters))
+    (match (nsec3-find-match nsecs hq)
+      ((Some ns)
+        (let types (get ns types))
+        (if (and (not (int-in-list types qtype))
+            (not (int-in-list types TYPE-CNAME)))
+          VALID-SECURE
+          VALID-BOGUS))
+      ((None)
+        (nsec3-nodata-no-match nsecs qname qtype zone salt iters))))
+
+  (cane validate-nsec3-negative-status ((msg (view DnsMessage))
+      (qname (view Text)) (qtype Int) (zone (view Text)) (rcode Int)
+      (keys (view (List DnsDnskey)))) -> Int
     (let auths (get msg authorities))
     (var soa-owner "")
     (var si 0)
@@ -3249,61 +4011,31 @@
         ())
       (put! si (+ si 1)))
     (if (empty? soa-owner)
-      false
+      VALID-BOGUS
       (if (or (not (validate-section-rrset auths soa-owner TYPE-SOA zone keys))
           (not (validate-nsec3-groups auths zone keys)))
-        false
+        VALID-BOGUS
         (do
-          (let nsecs (parse-nsec3-records auths))
-          (if (empty? nsecs)
-            false
-            (if (not (== (get (at nsecs 0) hash-algorithm) 1))
-              false
-              (if (> (get (at nsecs 0) iterations) 2500)
-                false
-                (do
-                  (let salt (get (at nsecs 0) salt))
-                  (let iters (get (at nsecs 0) iterations))
-                  (if (== rcode RCODE-NXDOMAIN)
-                    (do
-                      (let ce (nsec3-close-encloser nsecs qname zone))
-                      (let ce-parts (len (labels-of-name ce)))
-                      (let nc (suffix-labels qname (+ ce-parts 1)))
-                      (let h-ce (nsec3-hash-name ce salt iters))
-                      (let h-nc (nsec3-hash-name nc salt iters))
-                      (let wild (if (== ce ".") "*" (text-concat "*." ce)))
-                      (let h-wild (nsec3-hash-name wild salt iters))
-                      (match (nsec3-find-match nsecs h-ce)
-                        ((Some _)
-                          (and (match (nsec3-find-cover nsecs h-nc)
-                              ((Some _) true)
-                              ((None) false))
-                            (match (nsec3-find-cover nsecs h-wild)
-                              ((Some _) true)
-                              ((None) false))))
-                        ((None) false)))
-                    (do
-                      (let hq (nsec3-hash-name qname salt iters))
-                      (match (nsec3-find-match nsecs hq)
-                        ((Some ns)
-                          (and (not (int-in-list (get ns types) qtype))
-                            (not (int-in-list (get ns types) TYPE-CNAME))))
-                        ((None)
-                          (let ce (nsec3-close-encloser nsecs qname zone))
-                          (let ce-parts (len (labels-of-name ce)))
-                          (let nc (suffix-labels qname (+ ce-parts 1)))
-                          (let h-ce (nsec3-hash-name ce salt iters))
-                          (let h-nc (nsec3-hash-name nc salt iters))
-                          (and (match (nsec3-find-match nsecs h-ce)
-                              ((Some _) true)
-                              ((None) false))
-                            (match (nsec3-find-cover nsecs h-nc)
-                              ((Some _) true)
-                              ((None) false)))))))))))))))
+          (let all-nsecs (parse-nsec3-records auths))
+          (let nsecs (nsec3-select all-nsecs zone))
+          (if (or (empty? nsecs) (not (nsec3-params-consistent nsecs)))
+            VALID-BOGUS
+            (do
+              (let salt (get (at nsecs 0) salt))
+              (let iters (get (at nsecs 0) iterations))
+              (if (== rcode RCODE-NXDOMAIN)
+                (nsec3-nxdomain-status nsecs qname zone salt iters)
+                (nsec3-nodata-status nsecs qname qtype zone salt iters))))))))
 
-  (cane validate-negative-message ((msg (view DnsMessage)) (qname (view Text))
+  (cane validate-nsec3-negative ((msg (view DnsMessage)) (qname (view Text))
       (qtype Int) (zone (view Text)) (rcode Int)
       (keys (view (List DnsDnskey)))) -> Bool
+    (not (== (validate-nsec3-negative-status msg qname qtype zone
+          rcode keys) VALID-BOGUS)))
+
+  (cane validate-negative-message-status ((msg (view DnsMessage))
+      (qname (view Text)) (qtype Int) (zone (view Text)) (rcode Int)
+      (keys (view (List DnsDnskey)))) -> Int
     (let auths (get msg authorities))
     (var has-nsec false)
     (var has-nsec3 false)
@@ -3314,10 +4046,18 @@
       (if (== t TYPE-NSEC3) (put! has-nsec3 true) ())
       (put! i (+ i 1)))
     (if has-nsec
-      (validate-nsec-negative msg qname qtype zone rcode keys)
+      (if (validate-nsec-negative msg qname qtype zone rcode keys)
+        VALID-SECURE
+        VALID-BOGUS)
       (if has-nsec3
-        (validate-nsec3-negative msg qname qtype zone rcode keys)
-        false)))
+        (validate-nsec3-negative-status msg qname qtype zone rcode keys)
+        VALID-BOGUS)))
+
+  (cane validate-negative-message ((msg (view DnsMessage)) (qname (view Text))
+      (qtype Int) (zone (view Text)) (rcode Int)
+      (keys (view (List DnsDnskey)))) -> Bool
+    (not (== (validate-negative-message-status msg qname qtype zone
+          rcode keys) VALID-BOGUS)))
 
   (cane validate-nsec-no-ds ((msg (view DnsMessage)) (child (view Text))
       (zone (view Text))
@@ -3349,24 +4089,26 @@
     (let auths (get msg authorities))
     (if (validate-nsec3-groups auths zone keys)
       (do
-        (let nsecs (parse-nsec3-records auths))
-        (if (or (empty? nsecs) (not (== (get (at nsecs 0) hash-algorithm) 1)))
+        (let all-nsecs (parse-nsec3-records auths))
+        (let nsecs (nsec3-select all-nsecs zone))
+        (if (or (empty? nsecs) (not (nsec3-params-consistent nsecs)))
           false
-          (if (> (get (at nsecs 0) iterations) 2500)
-            false
-            (do
-              (let salt (get (at nsecs 0) salt))
-              (let iters (get (at nsecs 0) iterations))
-              (let hc (nsec3-hash-name child salt iters))
-              (match (nsec3-find-match nsecs hc)
-                ((Some ns)
-                  (and (not (int-in-list (get ns types) TYPE-DS))
-                    (not (int-in-list (get ns types) TYPE-SOA))))
-                ((None)
-                  (match (nsec3-find-cover nsecs hc)
-                    ((Some ns)
-                      (not (== (& (get ns flags) 1) 0)))
-                    ((None) false))))))))
+          (do
+            (let salt (get (at nsecs 0) salt))
+            (let iters (get (at nsecs 0) iterations))
+            (let hc (nsec3-hash-name child salt iters))
+            (match (nsec3-find-match nsecs hc)
+              ((Some ns)
+                (let types (get ns types))
+                (and (int-in-list types TYPE-NS)
+                  (not (int-in-list types TYPE-DS))
+                  (not (int-in-list types TYPE-SOA))
+                  (not (int-in-list types TYPE-CNAME))))
+              ((None)
+                (match (nsec3-ce-proof nsecs child zone salt iters)
+                  ((Some proof)
+                    (nsec3-opt-out? (get proof cover)))
+                  ((None) false)))))))
       false))
 
   (cane validate-no-ds ((msg (view DnsMessage)) (child (view Text))
@@ -3385,6 +4127,76 @@
       (if has-nsec3
         (validate-nsec3-no-ds msg child zone keys)
         false)))
+
+  (cane authority-has-type ((auths (view (List DnsRecord))) (rtype Int)) -> Bool
+    (var found false)
+    (var i 0)
+    (while (and (< i (len auths)) (not found))
+      (if (== (get (at auths i) rtype) rtype)
+        (put! found true)
+        ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane rrset-wildcard-labels ((records (view (List DnsRecord)))
+      (owner (view Text)) (rtype Int) (zone (view Text))) -> Int
+    (let owner-labels (len (labels-of-name owner)))
+    (var result -1)
+    (let sigs (collect-rrsigs records))
+    (var i 0)
+    (while (< i (len sigs))
+      (let sr (at sigs i))
+      (match (parse-rrsig-record sr)
+        ((Ok sig)
+          (if (and (== (get sig type-covered) rtype)
+              (names-equal? (get sig signer) zone)
+              (< (get sig labels) owner-labels))
+            (if (< result 0)
+              (put! result (get sig labels))
+              ())
+            ()))
+        ((Err _) ()))
+      (put! i (+ i 1)))
+    result)
+
+  (cane validate-nsec3-wildcard-answer-status ((msg (view DnsMessage))
+      (owner (view Text)) (zone (view Text)) (labels Int)
+      (keys (view (List DnsDnskey)))) -> Int
+    (let auths (get msg authorities))
+    (if (not (validate-nsec3-groups auths zone keys))
+      VALID-BOGUS
+      (do
+        (let all-nsecs (parse-nsec3-records auths))
+        (let nsecs (nsec3-select all-nsecs zone))
+        (if (or (empty? nsecs) (not (nsec3-params-consistent nsecs)))
+          VALID-BOGUS
+          (do
+            (let salt (get (at nsecs 0) salt))
+            (let iters (get (at nsecs 0) iterations))
+            (let nc (suffix-labels owner (+ labels 1)))
+            (let h-nc (nsec3-hash-name nc salt iters))
+            (match (nsec3-find-cover nsecs h-nc)
+              ((Some cover)
+                (if (nsec3-opt-out? cover)
+                  VALID-INSECURE
+                  VALID-SECURE))
+              ((None) VALID-BOGUS)))))))
+
+  (cane validate-rrset-status ((msg (view DnsMessage))
+      (owner (view Text)) (rtype Int) (zone (view Text))
+      (keys (view (List DnsDnskey)))) -> Int
+    (if (not (validate-section-rrset (get msg answers) owner rtype
+          zone keys))
+      VALID-BOGUS
+      (do
+        (let wl (rrset-wildcard-labels (get msg answers) owner rtype
+            zone))
+        (if (< wl 0)
+          VALID-SECURE
+          (if (authority-has-type (get msg authorities) TYPE-NSEC3)
+            (validate-nsec3-wildcard-answer-status msg owner zone wl
+              keys)
+            VALID-SECURE)))))
 
   (cane resolve-state-new ((cfg (view DnsConfig))) -> DnsResolveState
     (DnsResolveState (if (get cfg dnssec) "unchecked" "insecure") ""))
@@ -3536,16 +4348,24 @@
           (let rc (message-rcode msg))
           (if (== rc RCODE-NXDOMAIN)
             (do
+              (var nx-status VALID-SECURE)
               (if cur-secure
-                (if (not (validate-negative-message msg qname qtype zone rc cur-keys))
-                  (return (bogus-result state "NXDOMAIN denial failed"))
-                  (put! state validation "secure"))
-                (put! state validation "insecure"))
+                (do
+                  (put! nx-status
+                    (validate-negative-message-status msg qname qtype
+                      zone rc cur-keys))
+                  (if (== nx-status VALID-BOGUS)
+                    (return (bogus-result state "NXDOMAIN denial failed"))
+                    (put! state validation
+                      (if (== nx-status VALID-INSECURE) "insecure" "secure"))))
+                (do
+                  (put! nx-status VALID-INSECURE)
+                  (put! state validation "insecure")))
               (let now (monotonic-ms))
               (let nttl (soa-negative-ttl msg qname zone))
               (if (> nttl 0)
                 (cache-put-negative-status! cache qname qtype rc nttl now
-                  (if cur-secure "secure" "insecure"))
+                  (if (== nx-status VALID-INSECURE) "insecure" "secure"))
                 ())
               (return (Err (problem "nxdomain"))))
             ())
@@ -3559,6 +4379,7 @@
           (var need-recursive false)
           (var recursive-target "")
           (var chain-err "")
+          (var chain-validation VALID-SECURE)
           (var cname-steps 0)
           (var chain-done false)
           (while (and (not chain-done) (empty? chain-err))
@@ -3566,10 +4387,12 @@
             (if (> (len matches) 0)
               (do
                 (if cur-secure
-                  (if (not (validate-section-rrset (get msg answers) target
-                        qtype zone cur-keys))
-                    (put! chain-err "__bogus")
-                    ())
+                  (do
+                    (let st (validate-rrset-status msg target qtype zone
+                        cur-keys))
+                    (if (== st VALID-BOGUS)
+                      (put! chain-err "__bogus")
+                      (put! chain-validation st)))
                   ())
                 (if (not (== chain-err "__bogus"))
                   (do
@@ -3582,10 +4405,12 @@
                 (if (> (len cnames) 0)
                   (do
                     (if cur-secure
-                      (if (not (validate-section-rrset (get msg answers) target
-                            TYPE-CNAME zone cur-keys))
-                        (put! chain-err "__bogus")
-                        ())
+                      (do
+                        (let st (validate-rrset-status msg target TYPE-CNAME
+                            zone cur-keys))
+                        (if (== st VALID-BOGUS)
+                          (put! chain-err "__bogus")
+                          (put! chain-validation st)))
                       ())
                     (if (not (== chain-err "__bogus"))
                       (do
@@ -3601,7 +4426,9 @@
                               (put! chain-err "cname loop")
                               (do
                                 (cache-put-record-status! cache cr (monotonic-ms)
-                                  (if cur-secure "secure" "insecure"))
+                                  (if (== chain-validation VALID-INSECURE)
+                                    "insecure"
+                                    (if cur-secure "secure" "insecure")))
                                 (put! cname-steps (+ cname-steps 1))
                                 (if (> cname-steps (get cfg max-cname))
                                   (put! chain-err "cname loop")
@@ -3624,10 +4451,14 @@
           (if found
             (do
               (if cur-secure
-                (put! state validation "secure")
+                (if (== chain-validation VALID-INSECURE)
+                  (put! state validation "insecure")
+                  (put! state validation "secure"))
                 (put! state validation "insecure"))
               (cache-save-records! cache found-records now2
-                (if cur-secure "secure" "insecure"))
+                (if (== chain-validation VALID-INSECURE)
+                  "insecure"
+                  (if cur-secure "secure" "insecure")))
               (return (Ok found-records)))
             ())
           (if need-recursive
@@ -3726,16 +4557,23 @@
                     child-keys child-secure state))))
             ((None)
               (do
+                (var nd-status VALID-SECURE)
                 (if cur-secure
-                  (if (not (validate-negative-message msg qname qtype zone
-                        RCODE-NOERROR cur-keys))
-                    (return (bogus-result state "NODATA denial failed"))
-                    (put! state validation "secure"))
-                  (put! state validation "insecure"))
+                  (do
+                    (put! nd-status
+                      (validate-negative-message-status msg qname qtype
+                        zone RCODE-NOERROR cur-keys))
+                    (if (== nd-status VALID-BOGUS)
+                      (return (bogus-result state "NODATA denial failed"))
+                      (put! state validation
+                        (if (== nd-status VALID-INSECURE) "insecure" "secure"))))
+                  (do
+                    (put! nd-status VALID-INSECURE)
+                    (put! state validation "insecure")))
                 (let nttl (soa-negative-ttl msg qname zone))
                 (if (> nttl 0)
                   (cache-put-negative-status! cache qname qtype RCODE-NOERROR nttl now2
-                    (if cur-secure "secure" "insecure"))
+                    (if (== nd-status VALID-INSECURE) "insecure" "secure"))
                   ())
                 (return (Err (problem "nodata"))))))))))
 
@@ -3830,13 +4668,211 @@
           (put! i (+ i 1)))
         ok)))
 
+  (cane hex-digit-val ((b Int)) -> Int
+    (if (and (>= b 48) (<= b 57))
+      (- b 48)
+      (if (and (>= b 65) (<= b 70))
+        (+ 10 (- b 65))
+        (if (and (>= b 97) (<= b 102))
+          (+ 10 (- b 97))
+          -1))))
+
+  (cane parse-ipv4-bytes ((s (view Text))) -> (Maybe (List Int))
+    (let parts (text-split s "."))
+    (if (not (== (len parts) 4))
+      (None)
+      (do
+        (var out (list))
+        (var ok true)
+        (var i 0)
+        (while (and (< i 4) ok)
+          (let p (at parts i))
+          (if (empty? p)
+            (put! ok false)
+            (do
+              (let bs (text-to-bytes p))
+              (if (or (> (len bs) 3) (== (len bs) 0))
+                (put! ok false)
+                (do
+                  (var val 0)
+                  (var j 0)
+                  (var good true)
+                  (while (< j (len bs))
+                    (let b (at bs j))
+                    (if (not (is-digit-byte b))
+                      (put! good false)
+                      (put! val (+ (* val 10) (- b 48))))
+                    (put! j (+ j 1)))
+                  (if (or (not good) (> val 255))
+                    (put! ok false)
+                    (push! out val))))))
+          (put! i (+ i 1)))
+        (if ok (Some out) (None)))))
+
+  (cane parse-ipv6-groups ((side (view Text)) (allow-ipv4 Bool))
+    -> (Outcome (List Int) Problem)
+    (if (empty? side)
+      (Ok (list))
+      (do
+        (let toks (text-split side ":"))
+        (var out (list))
+        (var err "")
+        (var i 0)
+        (while (and (< i (len toks)) (empty? err))
+          (let tok (at toks i))
+          (if (empty? tok)
+            (put! err "malformed ipv6 literal")
+            (do
+              (var has-dot false)
+              (var k 0)
+              (while (< k (text-len tok))
+                (if (== (char-code (at tok k)) 46) (put! has-dot true) ())
+                (put! k (+ k 1)))
+              (if has-dot
+                (if (or (not allow-ipv4) (not (== i (- (len toks) 1))))
+                  (put! err "malformed ipv6 literal")
+                  (match (parse-ipv4-bytes tok)
+                    ((Some bs)
+                      (push! out (+ (<< (at bs 0) 8) (at bs 1)))
+                      (push! out (+ (<< (at bs 2) 8) (at bs 3))))
+                    ((None) (put! err "malformed ipv6 literal"))))
+                (if (or (< (text-len tok) 1) (> (text-len tok) 4))
+                  (put! err "malformed ipv6 literal")
+                  (do
+                    (var val 0)
+                    (var good true)
+                    (var j 0)
+                    (while (< j (text-len tok))
+                      (let hv (hex-digit-val
+                          (char-code (at tok j))))
+                      (if (< hv 0)
+                        (put! good false)
+                        (put! val (+ (<< val 4) hv)))
+                      (put! j (+ j 1)))
+                    (if good
+                      (push! out val)
+                      (put! err "malformed ipv6 literal")))))))
+          (put! i (+ i 1)))
+        (if (empty? err) (Ok out) (Err (problem err))))))
+
+  (cane groups-to-ipv6-bytes ((groups (view (List Int)))) -> (List Int)
+    (var out (list))
+    (var i 0)
+    (while (< i (len groups))
+      (let g (at groups i))
+      (push! out (& (>> g 8) 255))
+      (push! out (& g 255))
+      (put! i (+ i 1)))
+    out)
+
+  (cane parse-ipv6-bytes ((base (view Text))) -> (Maybe (List Int))
+    (var found-colon false)
+    (var ci 0)
+    (while (< ci (text-len base))
+      (if (== (char-code (at base ci)) 58) (put! found-colon true) ())
+      (put! ci (+ ci 1)))
+    (if (not found-colon)
+      (None)
+      (do
+        (let halves (text-split base "::"))
+        (var result (Maybe (List Int)) (None))
+        (if (== (len halves) 1)
+          (match (parse-ipv6-groups (at halves 0) true)
+            ((Err _) ())
+            ((Ok groups)
+              (if (== (len groups) 8)
+                (put! result (Some (groups-to-ipv6-bytes groups)))
+                ())))
+          (if (== (len halves) 2)
+            (match (parse-ipv6-groups (at halves 0) false)
+              ((Err _) ())
+              ((Ok left)
+                (match (parse-ipv6-groups (at halves 1) true)
+                  ((Err _) ())
+                  ((Ok right)
+                    (let total (+ (len left) (len right)))
+                    (if (< total 8)
+                      (do
+                        (var groups (list))
+                        (var li 0)
+                        (while (< li (len left))
+                          (push! groups (at left li))
+                          (put! li (+ li 1)))
+                        (let missing (- 8 total))
+                        (var zi 0)
+                        (while (< zi missing)
+                          (push! groups 0)
+                          (put! zi (+ zi 1)))
+                        (var ri 0)
+                        (while (< ri (len right))
+                          (push! groups (at right ri))
+                          (put! ri (+ ri 1)))
+                        (put! result
+                          (Some (groups-to-ipv6-bytes groups))))
+                      ())))))
+            ()))
+        result)))
+
+  (cane parse-ipv6-address ((s (view Text))) -> (Maybe DnsIpv6Addr)
+    (let raw (text-trim s))
+    (var inner raw)
+    (let n (text-len inner))
+    (if (and (>= n 2) (== (char-code (at inner 0)) 91)
+        (== (char-code (at inner (- n 1))) 93))
+      (put! inner (text-slice inner 1 (- n 1)))
+      ())
+    (var pct -1)
+    (var i 0)
+    (while (and (< i (text-len inner)) (< pct 0))
+      (if (== (char-code (at inner i)) 37) (put! pct i) ())
+      (put! i (+ i 1)))
+    (var zone "")
+    (var base inner)
+    (var zone-ok true)
+    (if (>= pct 0)
+      (do
+        (put! zone (text-slice inner (+ pct 1) (text-len inner)))
+        (put! base (text-slice inner 0 pct))
+        (if (empty? zone) (put! zone-ok false) ())
+        (if (text-contains zone "%") (put! zone-ok false) ()))
+      ())
+    (if (not zone-ok)
+      (None)
+      (match (parse-ipv6-bytes base)
+        ((None) (None))
+        ((Some bytes)
+          (Some (DnsIpv6Addr bytes zone))))))
+
+  (cane strip-host-scope ((host (view Text))) -> Text
+    (let h (text-trim host))
+    (var pct -1)
+    (var i 0)
+    (while (and (< i (text-len h)) (< pct 0))
+      (if (== (char-code (at h i)) 37) (put! pct i) ())
+      (put! i (+ i 1)))
+    (if (< pct 0)
+      h
+      (do
+        (let n (text-len h))
+        (if (and (> n 0) (== (char-code (at h 0)) 91)
+            (== (char-code (at h (- n 1))) 93))
+          (text-concat (text-slice h 0 pct)
+            (text-slice h (- n 1) n))
+          (text-slice h 0 pct)))))
+
   (cane fast-address ((host (view Text))) -> (Maybe Text)
     (let trimmed (text-trim host))
     (if (names-equal? trimmed "localhost")
       (Some "127.0.0.1")
       (if (ipv4-literal-valid trimmed)
         (Some trimmed)
-        (None))))
+        (match (parse-ipv6-address trimmed)
+          ((Some v6)
+            (let formatted (format-ipv6 (get v6 bytes)))
+            (if (empty? (get v6 zone))
+              (Some formatted)
+              (Some (text-concat formatted "%" (get v6 zone)))))
+          ((None) (None))))))
 
   (cane resolve-address-with ((cfg (view DnsConfig)) (cache (edit DnsCache))
       (host (view Text))

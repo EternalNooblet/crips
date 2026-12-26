@@ -1,18 +1,33 @@
 (set Tls
   (export TlsConnection TlsRecord Tls12Connection Tls13Connection
     TlsCertPolicy Tls13Session Tls13ClientConfig Tls13ServerConfig
+    Tls12ClientConfig Tls12ServerConfig Tls13TicketKeyRing Tls13ReplayCache
     tls-psk-client tls-psk-server
     tls-write tls-read tls-close
     tls12-client tls12-server tls12-write tls12-read tls12-close tls12-alpn
+    tls12-client-config tls12-server-config tls12-client-with tls12-server-with
+    tls12-server-config-set-ocsp-staple! tls12-server-fetch-ocsp-staple!
     tls13-client tls13-server tls13-write tls13-read tls13-close tls13-alpn
     tls-cert-policy-default tls-cert-policy-with-roots
     tls13-client-config tls13-server-config
     tls13-client-with tls13-server-with
     tls13-client-resume tls13-client-early
     tls13-key-update tls13-session tls13-early-data-accepted tls13-peer-cert
-    tls13-resumed)
+    tls13-resumed tls13-stapled-ocsp
+    tls13-ticket-key-generate tls13-ticket-key-derive
+    tls13-ticket-key-ring-new tls13-ticket-key-ring-rotate!
+    tls13-ticket-key-ring-keys
+    tls13-server-config-set-ticket-key!
+    tls13-server-config-rotate-ticket-key!
+    tls13-replay-cache-new tls13-replay-cache-new-sized
+    tls13-replay-cache-accept? tls13-replay-cache-clear!
+    tls13-replay-cache-count
+    tls13-server-config-set-ocsp-staple!
+    tls13-server-fetch-ocsp-staple!
+    tls-cert-policy-refresh-crls!)
 
-  (use Concurrency (TcpStream tcp-send! tcp-recv! tcp-close!))
+  (use Concurrency (TcpStream tcp-send! tcp-recv! tcp-close!
+      MutexHandle mutex-new mutex-lock! mutex-unlock!))
   (use Crypto (sha-256-bytes sha-384-bytes hmac-sha256 hmac-sha384
       hkdf-extract hkdf-expand hkdf-extract-sha384 hkdf-expand-sha384
       hkdf-expand-label hkdf-expand-label-sha384
@@ -22,17 +37,27 @@
       aes256-gcm-encrypt aes256-gcm-decrypt
       chacha20-poly1305-encrypt chacha20-poly1305-decrypt))
   (use BigInt (bi-from-bytes bi-to-bytes bi-from-int bi-cmp bi-byte-len bi-bit-len))
-  (use Ecc (Curve p256 p384 curve-len ecdsa-sign ecdsa-verify ecdh-shared random-scalar
+  (use Ecc (Curve p256 p384 p521 curve-len ecdsa-sign ecdsa-verify ecdh-shared random-scalar
       public-key-bytes x25519 x25519-public x25519-shared hex-bytes
       Affine point-on-curve?))
   (use Rsa (rsa-verify-pkcs1-sha256 rsa-sign-pkcs1-sha256
       rsa-verify-pss-sha256 rsa-sign-pss-sha256
       rsa-verify-pss-sha384 rsa-sign-pss-sha384))
-  (use X509 (X509Cert RsaPrivateKey x509-parse x509-verify-chain
+  (use X509 (X509Cert RsaPrivateKey Crl OcspResponse
+      x509-parse
       x509-verify-with-key x509-valid-time? x509-hostname? x509-cert-serial
-      parse-ecdsa-sig x509-parse-crl x509-crl-verify x509-crl-valid-time?
+      parse-ecdsa-sig parse-ecdsa-sig-n x509-cert-ec-curve x509-hash-bytes
+      x509-parse-crl x509-crl-verify x509-crl-valid-time?
       x509-crl-revoked? x509-parse-ocsp-response x509-ocsp-verify
-      x509-ocsp-valid-time? x509-ocsp-status-for))
+      x509-ocsp-valid-time? x509-ocsp-status-for x509-ocsp-nonce-matches?
+      x509-ocsp-build-request x509-ocsp-staple-encode x509-ocsp-staple-decode
+      x509-ocsp-verify-with-roots-at x509-ocsp-fetch-with!
+      X509RevocationCache X509ValidateConfig
+      x509-validate-config-default x509-validate-config-with-roots
+      x509-validate-config-at x509-revocation-cache-new
+      x509-revocation-cache-count x509-http-get-bytes x509-http-ocsp-post
+      x509-cert-crl-urls x509-cert-ocsp-urls x509-crl-refresh-with!
+      x509-revocation-cache-put-crl! x509-revocation-cache-put-ocsp!))
   (use Random (secure-random-bytes secure-random-u64 secure-random-range))
 
   (blueprint TlsRecord
@@ -510,7 +535,8 @@
   (blueprint ClientHelloInfo
     (random (List Int))
     (ciphers (List Int))
-    (alpn (List Text)))
+    (alpn (List Text))
+    (has-status-request Bool))
 
   (blueprint SkeInfo
     (pub (List Int))
@@ -742,11 +768,12 @@
                   (put! ci (+ ci 2)))
                 (put! pos (+ pos cslen))
                 (if (>= pos (len body))
-                  (Ok (ClientHelloInfo random ciphers (list)))
+                  (Ok (ClientHelloInfo random ciphers (list) false))
                   (do
                     (let complen (at body pos))
                     (put! pos (+ pos 1 complen))
                     (var alpn (List Text) (list))
+                    (var has-status false)
                     (if (<= (+ pos 2) (len body))
                       (do
                         (let extlen (read-u16 body pos))
@@ -766,11 +793,13 @@
                                   (while (< k (len names))
                                     (push! alpn (at names k))
                                     (put! k (+ k 1))))
-                                ())
+                                (if (== etype 5)
+                                  (put! has-status true)
+                                  ()))
                               (put! pos dend))
                             (put! pos end))))
                       ())
-                    (Ok (ClientHelloInfo random ciphers alpn)))))))))))
+                    (Ok (ClientHelloInfo random ciphers alpn has-status)))))))))))
 
   (cane parse-cert-chain ((msg (view (List Int)))) -> (Outcome (List (List Int)) Problem)
     (let body (slice-bytes msg 4 (len msg)))
@@ -819,6 +848,82 @@
                   (Err (problem "malformed server key exchange signature"))
                   (Ok (SkeInfo pub sig-alg (slice-bytes body sstart (+ sstart siglen)) params))))))))))
 
+  (cane tls12-scheme-hash-alg ((scheme Int)) -> Int
+    (if (or (== scheme 1025) (== scheme 1027)) 2
+      (if (== scheme 1283) 3
+        (if (== scheme 1539) 4 0))))
+
+  (cane tls12-scheme-curve-id ((scheme Int)) -> Int
+    (if (== scheme 1027) 1 (if (== scheme 1283) 2 (if (== scheme 1539) 3 0))))
+
+  (cane tls12-curve-by-id ((cid Int)) -> Curve
+    (if (== cid 2) (p384) (if (== cid 3) (p521) (p256))))
+
+  (cane tls12-verify-content ((cert (view X509Cert)) (scheme Int)
+      (sig (view (List Int))) (content (view (List Int)))) -> Bool
+    (let halg (tls12-scheme-hash-alg scheme))
+    (if (== halg 0)
+      (return false)
+      ())
+    (let hash (x509-hash-bytes halg content))
+    (if (== (len hash) 0)
+      (return false)
+      ())
+    (let kt (get cert key-type))
+    (if (and (== scheme 1025) (== kt 1))
+      (rsa-verify-pkcs1-sha256 (get cert rsa-n) (get cert rsa-e) sig hash)
+      (if (and (== kt 2)
+          (or (== scheme 1027) (or (== scheme 1283) (== scheme 1539))))
+        (if (not (== (x509-cert-ec-curve cert)
+              (tls12-scheme-curve-id scheme)))
+          false
+          (do
+            (let cid (tls12-scheme-curve-id scheme))
+            (let clen (if (== cid 1) 32 (if (== cid 2) 48 66)))
+            (match (parse-ecdsa-sig-n sig clen)
+              ((Ok rs)
+                (ecdsa-verify (tls12-curve-by-id cid)
+                  (get cert ec-x) (get cert ec-y) hash
+                  (slice-bytes rs 0 clen) (slice-bytes rs clen (* clen 2))))
+              ((Err e) false))))
+        false)))
+
+  (cane tls12-sign-content ((cert (view X509Cert)) (key-kind Int)
+      (priv (view (List Int))) (content (view (List Int)))
+      (scheme Int)) -> (List Int)
+    (let halg (tls12-scheme-hash-alg scheme))
+    (let hash (x509-hash-bytes halg content))
+    (if (== key-kind 1)
+      (do
+        (let n (get cert rsa-n))
+        (let keylen (bi-byte-len n))
+        (rsa-sign-pkcs1-sha256 n priv keylen hash))
+      (do
+        (let cid (tls12-scheme-curve-id scheme))
+        (let clen (if (== cid 1) 32 (if (== cid 2) 48 66)))
+        (let curve (tls12-curve-by-id cid))
+        (let rs (ecdsa-sign curve priv hash (secure-random-bytes clen)))
+        (t13-der-ecdsa-sig-n rs clen))))
+
+  (cane tls12-choose-cert-scheme ((cert (view X509Cert)) (key-kind Int)
+      (offered (view (List Int)))) -> Int
+    (if (== key-kind 1)
+      (if (list-has-int offered 1025) 1025 0)
+      (if (== key-kind 2)
+        (do
+          (let cid (x509-cert-ec-curve cert))
+          (let want (if (== cid 1) 1027 (if (== cid 2) 1283 1539)))
+          (if (list-has-int offered want) want 0))
+        0)))
+
+  (cane tls12-choose-server-scheme ((cert (view X509Cert))
+      (key-kind Int)) -> Int
+    (if (== key-kind 1)
+      1025
+      (do
+        (let cid (x509-cert-ec-curve cert))
+        (if (== cid 1) 1027 (if (== cid 2) 1283 1539)))))
+
   (cane verify-ske ((cert (view X509Cert)) (client-random (view (List Int)))
       (server-random (view (List Int))) (ske (view SkeInfo))) -> Bool
     (let params (get ske params))
@@ -826,27 +931,7 @@
     (append-bytes signed client-random)
     (append-bytes signed server-random)
     (append-bytes signed params)
-    (let hash (sha-256-bytes signed))
-    (let sig-alg (get ske sig-alg))
-    (let sig (get ske sig))
-    (let kt (get cert key-type))
-    (if (and (== sig-alg 1025) (== kt 1))
-      (do
-        (let n (get cert rsa-n))
-        (let e (get cert rsa-e))
-        (rsa-verify-pkcs1-sha256 n e sig hash))
-      (if (and (== sig-alg 1027) (== kt 2))
-        (match (parse-ecdsa-sig sig)
-          ((Ok rs)
-            (do
-              (let rb (slice-bytes rs 0 32))
-              (let sb (slice-bytes rs 32 64))
-              (let px (get cert ec-x))
-              (let py (get cert ec-y))
-              (let curve (p256))
-              (ecdsa-verify curve px py hash rb sb)))
-          ((Err e) false))
-        false)))
+    (tls12-verify-content cert (get ske sig-alg) (get ske sig) signed))
 
   (cane der-int-encode ((raw (view (List Int)))) -> (List Int)
     (var i 0)
@@ -886,16 +971,8 @@
     (append-bytes signed client-random)
     (append-bytes signed server-random)
     (append-bytes signed params)
-    (let hash (sha-256-bytes signed))
-    (if (== key-kind 2)
-      (do
-        (let curve (p256))
-        (let rs (ecdsa-sign curve priv hash (secure-random-bytes 32)))
-        (der-ecdsa-sig rs))
-      (do
-        (let n (get cert rsa-n))
-        (let keylen (len (bi-to-bytes n 256)))
-        (rsa-sign-pkcs1-sha256 n priv keylen hash))))
+    (let scheme (tls12-choose-server-scheme cert key-kind))
+    (tls12-sign-content cert key-kind priv signed scheme))
 
   (cane build-client-hello ((client-random (view (List Int)))
       (alpn (view (List Text)))) -> (List Int)
@@ -919,10 +996,18 @@
     (push! ext 1)
     (push! ext 0)
     (append-u16 ext 13)
-    (append-u16 ext 6)
-    (append-u16 ext 4)
+    (append-u16 ext 10)
+    (append-u16 ext 8)
     (append-u16 ext 1025)
     (append-u16 ext 1027)
+    (append-u16 ext 1283)
+    (append-u16 ext 1539)
+    ; status_request (OCSP stapling)
+    (append-u16 ext 5)
+    (append-u16 ext 5)
+    (push! ext 1)
+    (append-u16 ext 0)
+    (append-u16 ext 0)
     (if (> (len alpn) 0)
       (do
         (var plist (List Int) (list))
@@ -942,8 +1027,111 @@
     (append-bytes body ext)
     body)
 
+  (cane tls12-build-certificate-msg ((chain (view (List (List Int)))))
+    -> (List Int)
+    (var entries (List Int) (list))
+    (var total 0)
+    (var i 0)
+    (while (< i (len chain))
+      (let der (at chain i))
+      (append-u24 entries (len der))
+      (append-bytes entries der)
+      (put! total (+ total (+ 3 (len der))))
+      (put! i (+ i 1)))
+    (var body (List Int) (list))
+    (append-u24 body total)
+    (append-bytes body entries)
+    (make-hs 11 body))
+
+  (cane tls12-build-cert-request ((offered (view (List Int)))) -> (List Int)
+    (var body (List Int) (list))
+    (push! body 2)
+    (push! body 1)
+    (push! body 64)
+    (append-u16 body (* (len offered) 2))
+    (var i 0)
+    (while (< i (len offered))
+      (append-u16 body (at offered i))
+      (put! i (+ i 1)))
+    (append-u16 body 0)
+    (make-hs 13 body))
+
+  (cane tls12-parse-cert-request ((msg (view (List Int))))
+    -> (Outcome (List Int) Problem)
+    (if (not (check-hs msg 13 5))
+      (Err (problem "invalid tls12 certificate request"))
+      (do
+        (let body (slice-bytes msg 4 (len msg)))
+        (if (< (len body) 5)
+          (Err (problem "short tls12 certificate request"))
+          (do
+            (let tlen (at body 0))
+            (var pos (+ 1 tlen))
+            (if (> (+ pos 2) (len body))
+              (Err (problem "short tls12 certificate request algorithms"))
+              (do
+                (let slen (read-u16 body pos))
+                (put! pos (+ pos 2))
+                (if (or (> (+ pos slen) (len body)) (not (== (% slen 2) 0)))
+                  (Err (problem "malformed tls12 certificate request algorithms"))
+                  (do
+                    (var out (List Int) (list))
+                    (var i 0)
+                    (while (< i slen)
+                      (push! out (read-u16 body (+ pos i)))
+                      (put! i (+ i 2)))
+                    (Ok out))))))))))
+
+  (blueprint Tls12CertVerify
+    (scheme Int)
+    (sig (List Int)))
+
+  (cane tls12-parse-cert-verify ((msg (view (List Int))))
+    -> (Outcome Tls12CertVerify Problem)
+    (if (not (check-hs msg 15 4))
+      (Err (problem "invalid tls12 certificate verify"))
+      (do
+        (let body (slice-bytes msg 4 (len msg)))
+        (if (< (len body) 4)
+          (Err (problem "short tls12 certificate verify"))
+          (do
+            (let scheme (read-u16 body 0))
+            (let slen (read-u16 body 2))
+            (if (not (== (+ 4 slen) (len body)))
+              (Err (problem "malformed tls12 certificate verify"))
+              (Ok (Tls12CertVerify scheme (slice-bytes body 4 (len body))))))))))
+
+  (cane tls12-parse-certificate-status ((msg (view (List Int))))
+    -> (Outcome (List Int) Problem)
+    (if (not (check-hs msg 22 4))
+      (Err (problem "malformed tls12 certificate status"))
+      (do
+        (let body (slice-bytes msg 4 (len msg)))
+        (if (< (len body) 4)
+          (Err (problem "short tls12 certificate status"))
+          (do
+            (if (not (== (at body 0) 1))
+              (Err (problem "unsupported tls12 certificate status type"))
+              (do
+                (let rlen (read-u24 body 1))
+                (if (not (== (+ 4 rlen) (len body)))
+                  (Err (problem "malformed tls12 certificate status length"))
+                  (Ok (slice-bytes body 4 (len body)))))))))))
+
   (cane tls12-client ((stream (view TcpStream)) (host (view Text))
       (alpn (view (List Text)))) -> (Outcome Tls12Connection Problem)
+    (let cfg (tls12-client-config host alpn))
+    (tls12-client-core stream cfg))
+
+  (cane tls12-client-with ((stream (view TcpStream))
+      (config (view Tls12ClientConfig))) -> (Outcome Tls12Connection Problem)
+    (tls12-client-core stream config))
+
+  (cane tls12-client-core ((stream (view TcpStream))
+      (config (view Tls12ClientConfig))) -> (Outcome Tls12Connection Problem)
+    (let host (get config host))
+    (let alpn (get config alpn))
+    (let policy (get config cert-policy))
     (let client-random (random32 "client" host))
     (let ch-body (build-client-hello client-random alpn))
     (let ch (make-hs 1 ch-body))
@@ -965,19 +1153,85 @@
     (let cert-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
     (append-bytes transcript cert-msg)
     (let chain (match (parse-cert-chain cert-msg) ((Ok c) c) ((Err e) (return (Err e)))))
-    (if (not (x509-verify-chain chain host))
+    (var stapled (List (List Int)) (list))
+    (var next-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
+    (if (and (>= (len next-msg) 4) (== (at next-msg 0) 22))
+      (do
+        (let st (match (tls12-parse-certificate-status next-msg)
+            ((Ok d) d)
+            ((Err e) (return (Err e)))))
+        (put! stapled (list st))
+        (append-bytes transcript next-msg)
+        (put! next-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e))))))
+      ())
+    (let now-s (/ (unix-ms) 1000))
+    (if (not (tls-cert-policy-validate chain host policy 0 stapled now-s))
       (return (Err (problem "tls12 certificate validation failed")))
       ())
     (let leaf-der (at chain 0))
     (let leaf (match (x509-parse leaf-der) ((Ok c) c) ((Err e) (return (Err e)))))
-    (let ske-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
+    (let ske-msg next-msg)
     (append-bytes transcript ske-msg)
     (let ske (match (parse-ske ske-msg) ((Ok s) s) ((Err e) (return (Err e)))))
     (if (not (verify-ske leaf client-random server-random ske))
       (return (Err (problem "tls12 server key exchange signature failed")))
       ())
-    (let shd-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
+    (var have-certreq false)
+    (var certreq-algs (List Int) (list))
+    (var shd-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
+    (if (check-hs shd-msg 13 5)
+      (do
+        (append-bytes transcript shd-msg)
+        (put! certreq-algs (match (tls12-parse-cert-request shd-msg)
+            ((Ok a) a)
+            ((Err e) (return (Err e)))))
+        (put! have-certreq true)
+        (put! shd-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e))))))
+      ())
+    (if (not (check-hs shd-msg 14 0))
+      (return (Err (problem "tls12 expected server hello done")))
+      ())
     (append-bytes transcript shd-msg)
+    (var client-chain (List (List Int)) (list))
+    (if have-certreq
+      (do
+        (let extra-chain (get config client-chain))
+        (if (> (len extra-chain) 0)
+          (do
+            (var ci 0)
+            (while (< ci (len extra-chain))
+              (push! client-chain (t13-copy-bytes (at extra-chain ci)))
+              (put! ci (+ ci 1))))
+          (do
+            (let ccert (get config client-cert))
+            (if (> (len ccert) 0)
+              (push! client-chain (t13-copy-bytes ccert))
+              ()))))
+      ())
+    (var client-scheme 0)
+    (var sent-client-cert false)
+    (if (and have-certreq (> (len client-chain) 0))
+      (do
+        (let cder (at client-chain 0))
+        (let cleaf (match (x509-parse cder)
+            ((Ok c) c)
+            ((Err e) (return (Err e)))))
+        (let ckind (get config client-key-kind))
+        (let kk (if (> ckind 0) ckind (get cleaf key-type)))
+        (put! client-scheme (tls12-choose-cert-scheme cleaf kk certreq-algs))
+        (if (== client-scheme 0)
+          (return (Err (problem "no supported tls12 client certificate scheme")))
+          ())
+        (put! sent-client-cert true))
+      ())
+    (if have-certreq
+      (do
+        (let cc-msg (tls12-build-certificate-msg client-chain))
+        (append-bytes transcript cc-msg)
+        (if (not (record-send-plain stream 22 cc-msg))
+          (return (Err (problem "tls12 send client certificate failed")))
+          ()))
+      ())
     (let curve (p256))
     (let cpriv (random-scalar curve (secure-random-bytes 32)))
     (let cpub (public-key-bytes curve cpriv))
@@ -989,6 +1243,25 @@
     (append-bytes transcript cke)
     (if (not (record-send-plain stream 22 cke))
       (return (Err (problem "tls12 send client key exchange failed")))
+      ())
+    (if sent-client-cert
+      (do
+        (let cleaf (match (x509-parse (at client-chain 0))
+            ((Ok c) c)
+            ((Err e) (return (Err e)))))
+        (let ckind (get config client-key-kind))
+        (let kk (if (> ckind 0) ckind (get cleaf key-type)))
+        (let csig (tls12-sign-content cleaf kk (get config client-key)
+            transcript client-scheme))
+        (var cv-body (List Int) (list))
+        (append-u16 cv-body client-scheme)
+        (append-u16 cv-body (len csig))
+        (append-bytes cv-body csig)
+        (let cv-msg (make-hs 15 cv-body))
+        (append-bytes transcript cv-msg)
+        (if (not (record-send-plain stream 22 cv-msg))
+          (return (Err (problem "tls12 send client certificate verify failed")))
+          ()))
       ())
     (let spub (get ske pub))
     (let sx (bi-from-bytes (slice-bytes spub 1 33)))
@@ -1042,6 +1315,15 @@
       (put! i (+ i 1)))
     found)
 
+  (cane list-has-bytes? ((xs (view (List (List Int))))
+      (v (view (List Int)))) -> Bool
+    (var found false)
+    (var i 0)
+    (while (and (< i (len xs)) (not found))
+      (if (bytes-equal? (at xs i) v) (put! found true) ())
+      (put! i (+ i 1)))
+    found)
+
   (cane choose-alpn ((server (view (List Text))) (client (view (List Text)))) -> Text
     (var chosen "")
     (var i 0)
@@ -1054,20 +1336,45 @@
   (cane tls12-server ((stream (view TcpStream)) (cert-der (view (List Int)))
       (key-kind Int) (priv (view (List Int)))
       (alpn-list (view (List Text)))) -> (Outcome Tls12Connection Problem)
+    (let cfg (tls12-server-config cert-der key-kind priv alpn-list))
+    (tls12-server-core stream cfg))
+
+  (cane tls12-server-with ((stream (view TcpStream))
+      (config (view Tls12ServerConfig))) -> (Outcome Tls12Connection Problem)
+    (tls12-server-core stream config))
+
+  (cane tls12-server-core ((stream (view TcpStream))
+      (config (view Tls12ServerConfig))) -> (Outcome Tls12Connection Problem)
+    (let cert-der (get config cert-der))
+    (let key-kind (get config key-kind))
+    (let priv (get config priv))
+    (let alpn-list (get config alpn))
+    (let policy (get config cert-policy))
     (let leaf (match (x509-parse cert-der) ((Ok c) c) ((Err e) (return (Err e)))))
+    (if (not (== (get leaf key-type) key-kind))
+      (return (Err (problem "tls12 certificate/key type mismatch")))
+      ())
     (var conn (Tls12Connection stream (list) (list) (list) (list) (list) (list) 0 0 false false (list) (list) ""))
     (let ch-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
     (let ch (match (parse-client-hello ch-msg) ((Ok c) c) ((Err e) (return (Err e)))))
     (let client-random (get ch random))
     (let ciphers (get ch ciphers))
     (let client-alpn (get ch alpn))
+    (var staple-der (List Int) (list))
+    (let configured-staple (get config ocsp-staple))
+    (if (> (len configured-staple) 0)
+      (put! staple-der (t13-copy-bytes configured-staple))
+      ())
+    (let want-staple (and (> (len staple-der) 0)
+        (get ch has-status-request)))
     (var cipher 0)
     (var sig-alg 0)
     (if (and (== key-kind 2) (list-has-int ciphers 0xc023))
-      (do (put! cipher 0xc023) (put! sig-alg 1027))
+      (put! cipher 0xc023)
       (if (and (== key-kind 1) (list-has-int ciphers 0xc027))
-        (do (put! cipher 0xc027) (put! sig-alg 1025))
+        (put! cipher 0xc027)
         (return (Err (problem "no common tls12 cipher")))))
+    (put! sig-alg (tls12-choose-server-scheme leaf key-kind))
     (let chosen-alpn (choose-alpn alpn-list client-alpn))
     (if (and (> (len alpn-list) 0) (empty? chosen-alpn))
       (return (Err (problem "no common alpn protocol")))
@@ -1095,6 +1402,11 @@
         (push! sh-ext (len pb))
         (append-bytes sh-ext pb))
       ())
+    (if want-staple
+      (do
+        (append-u16 sh-ext 5)
+        (append-u16 sh-ext 0))
+      ())
     (append-u16 sh-body (len sh-ext))
     (append-bytes sh-body sh-ext)
     (let sh (make-hs 2 sh-body))
@@ -1102,14 +1414,31 @@
     (if (not (record-send-plain stream 22 sh))
       (return (Err (problem "tls12 send server hello failed")))
       ())
-    (var cert-body (List Int) (list))
-    (append-u24 cert-body (+ 3 (len cert-der)))
-    (append-u24 cert-body (len cert-der))
-    (append-bytes cert-body cert-der)
-    (let cert-msg (make-hs 11 cert-body))
+    (var cert-chain (List (List Int)) (list))
+    (let attached-chain (get config cert-chain))
+    (if (> (len attached-chain) 0)
+      (do
+        (var ci 0)
+        (while (< ci (len attached-chain))
+          (push! cert-chain (t13-copy-bytes (at attached-chain ci)))
+          (put! ci (+ ci 1))))
+      (push! cert-chain (t13-copy-bytes cert-der)))
+    (let cert-msg (tls12-build-certificate-msg cert-chain))
     (append-bytes transcript cert-msg)
     (if (not (record-send-plain stream 22 cert-msg))
       (return (Err (problem "tls12 send certificate failed")))
+      ())
+    (if want-staple
+      (do
+        (var cs-body (List Int) (list))
+        (push! cs-body 1)
+        (append-u24 cs-body (len staple-der))
+        (append-bytes cs-body staple-der)
+        (let cs-msg (make-hs 22 cs-body))
+        (append-bytes transcript cs-msg)
+        (if (not (record-send-plain stream 22 cs-msg))
+          (return (Err (problem "tls12 send certificate status failed")))
+          ()))
       ())
     (let curve (p256))
     (let spriv (random-scalar curve (secure-random-bytes 32)))
@@ -1131,12 +1460,50 @@
     (if (not (record-send-plain stream 22 ske-msg))
       (return (Err (problem "tls12 send server key exchange failed")))
       ())
+    (let req-client (or (get config request-client-cert)
+        (get config require-client-cert)))
+    (if req-client
+      (do
+        (let offered (list 1025 1027 1283 1539))
+        (let cr-msg (tls12-build-cert-request offered))
+        (append-bytes transcript cr-msg)
+        (if (not (record-send-plain stream 22 cr-msg))
+          (return (Err (problem "tls12 send certificate request failed")))
+          ()))
+      ())
     (let shd (make-hs 14 (list)))
     (append-bytes transcript shd)
     (if (not (record-send-plain stream 22 shd))
       (return (Err (problem "tls12 send server hello done failed")))
       ())
+    (var client-chain (List (List Int)) (list))
+    (var have-client-cert false)
+    (if req-client
+      (do
+        (let cc-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
+        (if (not (check-hs cc-msg 11 3))
+          (return (Err (problem "tls12 expected client certificate")))
+          ())
+        (put! client-chain (match (parse-cert-chain cc-msg)
+            ((Ok c) c)
+            ((Err e) (return (Err e)))))
+        (append-bytes transcript cc-msg)
+        (if (> (len client-chain) 0)
+          (do
+            (let now-s (/ (unix-ms) 1000))
+            (if (not (tls-cert-policy-validate client-chain "" policy 1
+                  (list) now-s))
+              (return (Err (problem "tls12 client certificate validation failed")))
+              ())
+            (put! have-client-cert true))
+          (if (get config require-client-cert)
+            (return (Err (problem "tls12 client certificate required")))
+            ())))
+      ())
     (let cke-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
+    (if (not (check-hs cke-msg 16 2))
+      (return (Err (problem "invalid tls12 client key exchange")))
+      ())
     (append-bytes transcript cke-msg)
     (let cke-body (slice-bytes cke-msg 4 (len cke-msg)))
     (if (or (< (len cke-body) 66) (not (== (at cke-body 0) 65)) (not (== (at cke-body 1) 4)))
@@ -1148,6 +1515,24 @@
     (let shared (ecdh-shared curve spriv cx cy))
     (let master (tls-prf shared "master secret" (concat-bytes client-random server-random) 48))
     (put! conn (make-keys12 stream false master client-random server-random chosen-alpn))
+    (if have-client-cert
+      (do
+        (let cv-msg (match (hs-next conn) ((Ok m) m) ((Err e) (return (Err e)))))
+        (if (not (check-hs cv-msg 15 4))
+          (return (Err (problem "tls12 expected client certificate verify")))
+          ())
+        (let cv (match (tls12-parse-cert-verify cv-msg)
+            ((Ok c) c)
+            ((Err e) (return (Err e)))))
+        (let cleaf (match (x509-parse (at client-chain 0))
+            ((Ok c) c)
+            ((Err e) (return (Err e)))))
+        (if (not (tls12-verify-content cleaf (get cv scheme)
+              (get cv sig) transcript))
+          (return (Err (problem "tls12 client certificate verify failed")))
+          ())
+        (append-bytes transcript cv-msg))
+      ())
     (match (recv-record stream)
       ((Ok rec)
         (if (not (and (== (get rec rtype) 20) (== (len (get rec payload)) 1) (== (at (get rec payload) 0) 1)))
@@ -1903,6 +2288,52 @@
             (put! done true)))))
     result)
 
+  (cane tls13-plain-hs-next-skip-early ((stream (view TcpStream))
+      (allow-0301 Bool) (buf (edit (List Int))))
+    -> (Outcome (List Int) Problem)
+    (var result (Outcome (List Int) Problem) (Err (problem "tls13 handshake eof")))
+    (var done false)
+    (var skipped 0)
+    (var skipped-bytes 0)
+    (while (not done)
+      (let ex (tls13-extract-hs buf))
+      (if (get ex ready)
+        (do
+          (put! result (Ok (get ex msg)))
+          (put! done true))
+        (match (tls13-recv-raw stream)
+          ((Ok rec)
+            (let rtype (get rec rtype))
+            (let ver (get rec version))
+            (if (== rtype 22)
+              (if (or (== ver 0x0303) (and allow-0301 (== ver 0x0301)))
+                (append-bytes buf (get rec payload))
+                (do
+                  (put! result (Err (problem "invalid tls13 handshake record version")))
+                  (put! done true)))
+              (if (== rtype 23)
+                (do
+                  (put! skipped (+ skipped 1))
+                  (put! skipped-bytes (+ skipped-bytes (len (get rec payload))))
+                  (if (or (> skipped 64) (> skipped-bytes 262144))
+                    (do
+                      (put! result (Err (problem "too many tls13 hrr early data records")))
+                      (put! done true))
+                    ()))
+                (if (== rtype 20)
+                  (if (== ver 0x0303)
+                    ()
+                    (do
+                      (put! result (Err (problem "invalid tls13 ccs record version")))
+                      (put! done true)))
+                  (do
+                    (put! result (Err (problem "unexpected tls13 plaintext record")))
+                    (put! done true))))))
+          ((Err e)
+            (put! result (Err e))
+            (put! done true)))))
+    result)
+
   (cane tls13-enc-hs-next ((conn (edit Tls13LegacyConnection))
       (buf (edit (List Int)))) -> (Outcome (List Int) Problem)
     (var result (Outcome (List Int) Problem) (Err (problem "tls13 encrypted handshake eof")))
@@ -2083,7 +2514,8 @@
     (let chain (match (tls13-parse-certificate cert-msg)
         ((Ok c) c)
         ((Err e) (return (Err e)))))
-    (if (not (x509-verify-chain chain host))
+    (if (not (tls-cert-policy-validate chain host
+          (tls-cert-policy-default) 0 (list) (/ (unix-ms) 1000)))
       (return (Err (problem "tls13 certificate validation failed")))
       ())
     (let leaf-der (at chain 0))
@@ -2370,7 +2802,15 @@
     (crls (List (List Int)))
     (ocsp-responses (List (List Int)))
     (check-revocation Bool)
-    (require-revocation-status Bool))
+    (require-revocation-status Bool)
+    (auto-refresh-crl Bool)
+    (crl-urls (List Text))
+    (auto-fetch-ocsp Bool)
+    (ocsp-urls (List Text))
+    (require-ocsp-staple Bool)
+    (revocation-cache X509RevocationCache)
+    (crl-fetch (Cane (Text) -> (Outcome (List Int) Problem)))
+    (ocsp-fetch (Cane (Text (view (List Int))) -> (Outcome (List Int) Problem))))
 
   (blueprint Tls13Session
     (ticket (List Int))
@@ -2392,6 +2832,33 @@
     (client-key-kind Int)
     (client-key (List Int)))
 
+  (blueprint Tls13TicketKeyRing
+    (active (List Int))
+    (previous (List (List Int))))
+
+  (blueprint Tls13ReplayCache
+    (op (Cane (Int (view (List Int)) Int Int) -> Int)))
+
+  (blueprint Tls12ClientConfig
+    (host Text)
+    (alpn (List Text))
+    (cert-policy TlsCertPolicy)
+    (client-cert (List Int))
+    (client-chain (List (List Int)))
+    (client-key-kind Int)
+    (client-key (List Int)))
+
+  (blueprint Tls12ServerConfig
+    (cert-der (List Int))
+    (cert-chain (List (List Int)))
+    (key-kind Int)
+    (priv (List Int))
+    (alpn (List Text))
+    (cert-policy TlsCertPolicy)
+    (request-client-cert Bool)
+    (require-client-cert Bool)
+    (ocsp-staple (List Int)))
+
   (blueprint Tls13ServerConfig
     (cert-der (List Int))
     (cert-chain (List (List Int)))
@@ -2404,7 +2871,13 @@
     (require-client-cert Bool)
     (ticket-key (List Int))
     (ticket-lifetime Int)
-    (max-early-data Int))
+    (max-early-data Int)
+    (ticket-key-ring Tls13TicketKeyRing)
+    (ticket-key-hook (Cane (Int) -> (List Int)))
+    (replay-cache Tls13ReplayCache)
+    (replay-cache-enabled Bool)
+    (ocsp-staple (List Int))
+    (auto-staple-ocsp Bool))
 
   (blueprint Tls13Connection
     (stream TcpStream)
@@ -2429,7 +2902,8 @@
     (early-accepted Bool)
     (resumed Bool)
     (peer-cert (List Int))
-    (pending-key-update Bool))
+    (pending-key-update Bool)
+    (peer-stapled-ocsp (List (List Int))))
 
   (blueprint T13KeyShareEntry
     (group Int)
@@ -2476,7 +2950,8 @@
 
   (blueprint T13CertMsg
     (context (List Int))
-    (chain (List (List Int))))
+    (chain (List (List Int)))
+    (ocsp-stapled (List (List Int))))
 
   (blueprint T13CertRequest
     (context (List Int))
@@ -2548,11 +3023,319 @@
       (put! i (+ i 1)))
     out)
 
+  (cane tls13-replay-cache-new-sized ((limit Int)) -> Tls13ReplayCache
+    (var keys (List (List Int)) (list))
+    (var expiries (List Int) (list))
+    (var maxn (if (> limit 0) limit 4096))
+    (let m (mutex-new))
+    (let op (cane ((action Int) (key (view (List Int))) (now Int) (ttl Int)) -> Int
+        (do
+          (let locked (mutex-lock! m))
+          (var result 0)
+          (if (== action 1)
+            (do
+              (put! keys (list))
+              (put! expiries (list))
+              (put! result 0))
+            (if (== action 2)
+              (put! result (len keys))
+              (do
+                ; prune expired entries
+                (var nk (List (List Int)) (list))
+                (var ne (List Int) (list))
+                (var i 0)
+                (while (< i (len keys))
+                  (if (> (at expiries i) now)
+                    (do
+                      (push! nk (slice-bytes (at keys i) 0
+                          (len (at keys i))))
+                      (push! ne (at expiries i)))
+                    ())
+                  (put! i (+ i 1)))
+                (put! keys nk)
+                (put! expiries ne)
+                ; check for replay
+                (var found false)
+                (put! i 0)
+                (while (and (< i (len keys)) (not found))
+                  (if (bytes-equal? (at keys i) key)
+                    (put! found true)
+                    ())
+                  (put! i (+ i 1)))
+                (if found
+                  (put! result 0)
+                  (do
+                    ; enforce cache capacity
+                    (while (>= (len keys) maxn)
+                      (if (> (len keys) 0)
+                        (do
+                          (var tk (List (List Int)) (list))
+                          (var te (List Int) (list))
+                          (var j 1)
+                          (while (< j (len keys))
+                            (push! tk (at keys j))
+                            (push! te (at expiries j))
+                            (put! j (+ j 1)))
+                          (put! keys tk)
+                          (put! expiries te))
+                        ()))
+                    (push! keys (slice-bytes key 0 (len key)))
+                    (push! expiries (+ now (max 1 ttl)))
+                    (put! result 1))))))
+          (mutex-unlock! m)
+          result)))
+    (Tls13ReplayCache op))
+
+  (cane tls13-replay-cache-new () -> Tls13ReplayCache
+    (tls13-replay-cache-new-sized 4096))
+
+  (cane tls13-replay-cache-accept? ((cache (view Tls13ReplayCache))
+      (key (view (List Int))) (now Int) (ttl Int)) -> Bool
+    (let op (get cache op))
+    (== (op 0 key now ttl) 1))
+
+  (cane tls13-replay-cache-clear! ((cache (view Tls13ReplayCache))) -> ()
+    (let op (get cache op))
+    (let ignored (op 1 (list) 0 0))
+    ())
+
+  (cane tls13-replay-cache-count ((cache (view Tls13ReplayCache))) -> Int
+    (let op (get cache op))
+    (op 2 (list) 0 0))
+
+  (cane tls13-ticket-key-generate () -> (List Int)
+    (secure-random-bytes 32))
+
+  (cane tls13-ticket-key-derive ((secret (view (List Int)))
+      (label (view Text)) (epoch Int)) -> (List Int)
+    (let zeros (t13-zero-bytes 32))
+    (let prk (if (> (len secret) 0)
+        (hkdf-extract zeros secret)
+        (hkdf-extract zeros zeros)))
+    (var ctx (List Int) (list))
+    (append-text ctx label)
+    (t13-append-u32 ctx epoch)
+    (hkdf-expand-label prk "ticket key" ctx 32))
+
+  (cane tls13-ticket-key-ring-new ((active (view (List Int))))
+    -> Tls13TicketKeyRing
+    (Tls13TicketKeyRing (t13-copy-bytes active) (list)))
+
+  (cane tls13-ticket-key-ring-keys ((ring (view Tls13TicketKeyRing)))
+    -> (List (List Int))
+    (var out (List (List Int)) (list))
+    (let active (get ring active))
+    (if (> (len active) 0)
+      (push! out (t13-copy-bytes active))
+      ())
+    (let prev (get ring previous))
+    (var i 0)
+    (while (< i (len prev))
+      (let k (at prev i))
+      (if (> (len k) 0)
+        (push! out (t13-copy-bytes k))
+        ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane tls13-ticket-key-ring-rotate! ((ring (edit Tls13TicketKeyRing))
+      (derive-from (view (List Int))) (label (view Text)) (epoch Int))
+    -> (List Int)
+    (let newkey (if (> (len derive-from) 0)
+        (tls13-ticket-key-derive derive-from label epoch)
+        (tls13-ticket-key-generate)))
+    (let old (get ring active))
+    (var prev (List (List Int)) (list))
+    (if (> (len old) 0)
+      (push! prev (t13-copy-bytes old))
+      ())
+    (let old-prev (get ring previous))
+    (var i 0)
+    (while (and (< i (len old-prev)) (< (len prev) 8))
+      (let k (at old-prev i))
+      (if (and (> (len k) 0) (not (bytes-equal? k newkey)))
+        (push! prev (t13-copy-bytes k))
+        ())
+      (put! i (+ i 1)))
+    (put! ring active (t13-copy-bytes newkey))
+    (put! ring previous prev)
+    (t13-copy-bytes newkey))
+
+  (cane tls13-server-config-set-ticket-key!
+    ((config (edit Tls13ServerConfig)) (key (view (List Int)))) -> Bool
+    (if (not (== (len key) 32))
+      (return false)
+      ())
+    (let old (get config ticket-key))
+    (var ring (get config ticket-key-ring))
+    (var prev (List (List Int)) (list))
+    (if (and (== (len old) 32) (not (bytes-equal? old key)))
+      (push! prev (t13-copy-bytes old))
+      ())
+    (let rprev (get ring previous))
+    (var i 0)
+    (while (and (< i (len rprev)) (< (len prev) 8))
+      (let k (at rprev i))
+      (if (and (> (len k) 0) (not (bytes-equal? k key))
+          (not (list-has-bytes? prev k)))
+        (push! prev (t13-copy-bytes k))
+        ())
+      (put! i (+ i 1)))
+    (put! ring active (t13-copy-bytes key))
+    (put! ring previous prev)
+    (put! config ticket-key-ring ring)
+    (put! config ticket-key (t13-copy-bytes key))
+    true)
+
+  (cane tls13-server-config-rotate-ticket-key!
+    ((config (edit Tls13ServerConfig)) (derive-from (view (List Int)))
+      (label (view Text)) (epoch Int)) -> (List Int)
+    (let newkey (if (> (len derive-from) 0)
+        (tls13-ticket-key-derive derive-from label epoch)
+        (tls13-ticket-key-generate)))
+    (let old (get config ticket-key))
+    (var ring (get config ticket-key-ring))
+    (var prev (List (List Int)) (list))
+    (if (> (len old) 0)
+      (push! prev (t13-copy-bytes old))
+      ())
+    (let old-prev (get ring previous))
+    (var i 0)
+    (while (and (< i (len old-prev)) (< (len prev) 8))
+      (let k (at old-prev i))
+      (if (and (> (len k) 0) (not (bytes-equal? k newkey))
+          (not (list-has-bytes? prev k)))
+        (push! prev (t13-copy-bytes k))
+        ())
+      (put! i (+ i 1)))
+    (put! ring active (t13-copy-bytes newkey))
+    (put! ring previous prev)
+    (put! config ticket-key-ring ring)
+    (put! config ticket-key (t13-copy-bytes newkey))
+    (t13-copy-bytes newkey))
+
+  (cane tls13-server-config-set-ocsp-staple!
+    ((config (edit Tls13ServerConfig)) (stapled (view (List Int)))) -> ()
+    (put! config ocsp-staple (t13-copy-bytes stapled))
+    ())
+
+  (cane tls13-stapled-ocsp ((conn (view Tls13Connection))) -> (List (List Int))
+    (t13-copy-der-list (get conn peer-stapled-ocsp)))
+
   (cane tls-cert-policy-default () -> TlsCertPolicy
-    (TlsCertPolicy true true (list) true (list) (list) false false))
+    (let crl-fetch (cane ((url Text)) -> (Outcome (List Int) Problem)
+        (x509-http-get-bytes url)))
+    (let ocsp-fetch (cane ((url Text) (req (view (List Int))))
+        -> (Outcome (List Int) Problem)
+        (x509-http-ocsp-post url req)))
+    (TlsCertPolicy true true (list) true (list) (list) false false
+      false (list) false (list) false
+      (x509-revocation-cache-new 256) crl-fetch ocsp-fetch))
 
   (cane tls-cert-policy-with-roots ((roots (view (List (List Int))))) -> TlsCertPolicy
-    (TlsCertPolicy true true (t13-copy-der-list roots) false (list) (list) false false))
+    (var p (tls-cert-policy-default))
+    (put! p trust-roots (t13-copy-der-list roots))
+    (put! p allow-untrusted-root false)
+    p)
+
+  (cane tls-policy-to-x509 ((policy (view TlsCertPolicy)) (role Int))
+    -> X509ValidateConfig
+    (var cfg (x509-validate-config-default))
+    (put! cfg check-hostname (get policy check-hostname))
+    (put! cfg check-time (get policy check-time))
+    (put! cfg trust-roots (t13-copy-der-list (get policy trust-roots)))
+    (put! cfg allow-untrusted-root (get policy allow-untrusted-root))
+    (put! cfg crls (t13-copy-der-list (get policy crls)))
+    (put! cfg ocsps (t13-copy-der-list (get policy ocsp-responses)))
+    (put! cfg check-revocation (get policy check-revocation))
+    (put! cfg require-revocation-status (get policy require-revocation-status))
+    (put! cfg leaf-eku-role role)
+    (put! cfg auto-refresh-crl (get policy auto-refresh-crl))
+    (put! cfg crl-urls (t13-copy-texts (get policy crl-urls)))
+    (put! cfg auto-fetch-ocsp (get policy auto-fetch-ocsp))
+    (put! cfg ocsp-urls (t13-copy-texts (get policy ocsp-urls)))
+    (put! cfg require-ocsp-staple (get policy require-ocsp-staple))
+    (put! cfg revocation-cache (get policy revocation-cache))
+    (put! cfg crl-fetch (get policy crl-fetch))
+    (put! cfg ocsp-fetch (get policy ocsp-fetch))
+    cfg)
+
+  (cane tls-cert-policy-validate ((chain (view (List (List Int))))
+      (host (view Text)) (policy (view TlsCertPolicy)) (role Int)
+      (stapled (view (List (List Int)))) (now Int)) -> Bool
+    (var cfg (tls-policy-to-x509 policy role))
+    (put! cfg ocsp-stapled (t13-copy-der-list stapled))
+    (x509-validate-config-at chain host cfg (get policy revocation-cache) now))
+
+  (cane tls-merge-urls ((a (view (List Text))) (b (view (List Text))))
+    -> (List Text)
+    (var out (List Text) (list))
+    (var i 0)
+    (while (< i (len a))
+      (push! out (text-slice (at a i) 0 (text-len (at a i))))
+      (put! i (+ i 1)))
+    (put! i 0)
+    (while (< i (len b))
+      (if (not (list-has-text out (at b i)))
+        (push! out (text-slice (at b i) 0 (text-len (at b i))))
+        ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane tls13-fetch-ocsp-staple-for ((leaf (view X509Cert))
+      (issuer (view X509Cert)) (policy (view TlsCertPolicy)) (now Int))
+    -> (Outcome (List Int) Problem)
+    (let urls (tls-merge-urls (get policy ocsp-urls)
+        (x509-cert-ocsp-urls leaf)))
+    (if (== (len urls) 0)
+      (Err (problem "no ocsp responder url"))
+      (do
+        (let cache (get policy revocation-cache))
+        (let fetch (get policy ocsp-fetch))
+        (x509-ocsp-fetch-with! cache urls leaf issuer
+          (get policy trust-roots) now fetch))))
+
+  (cane tls13-server-fetch-ocsp-staple!
+    ((config (edit Tls13ServerConfig)) (issuer (view X509Cert))
+      (now Int)) -> (Outcome (List Int) Problem)
+    (let leaf (match (x509-parse (get config cert-der))
+        ((Ok c) c)
+        ((Err e) (return (Err e)))))
+    (match (tls13-fetch-ocsp-staple-for leaf issuer
+        (get config cert-policy) now)
+      ((Ok der)
+        (put! config ocsp-staple (t13-copy-bytes der))
+        (Ok (t13-copy-bytes der)))
+      ((Err e) (Err e))))
+
+  (cane tls12-server-config-set-ocsp-staple!
+    ((config (edit Tls12ServerConfig)) (stapled (view (List Int)))) -> ()
+    (put! config ocsp-staple (t13-copy-bytes stapled))
+    ())
+
+  (cane tls12-server-fetch-ocsp-staple!
+    ((config (edit Tls12ServerConfig)) (issuer (view X509Cert))
+      (now Int)) -> (Outcome (List Int) Problem)
+    (let leaf (match (x509-parse (get config cert-der))
+        ((Ok c) c)
+        ((Err e) (return (Err e)))))
+    (match (tls13-fetch-ocsp-staple-for leaf issuer
+        (get config cert-policy) now)
+      ((Ok der)
+        (put! config ocsp-staple (t13-copy-bytes der))
+        (Ok (t13-copy-bytes der)))
+      ((Err e) (Err e))))
+
+  (cane tls-cert-policy-refresh-crls! ((policy (edit TlsCertPolicy))
+      (leaf (view X509Cert)) (issuer (view X509Cert)) (now Int)) -> Int
+    (let urls (tls-merge-urls (get policy crl-urls)
+        (x509-cert-crl-urls leaf)))
+    (if (== (len urls) 0)
+      (return 0)
+      ())
+    (let cache (get policy revocation-cache))
+    (let fetch (get policy crl-fetch))
+    (x509-crl-refresh-with! cache urls issuer now fetch))
 
   (cane tls13-client-config ((host (view Text)) (alpn (view (List Text)))) -> Tls13ClientConfig
     (Tls13ClientConfig (text-slice host 0 (text-len host))
@@ -2565,9 +3348,23 @@
       0
       (list)))
 
+  (cane tls12-client-config ((host (view Text)) (alpn (view (List Text))))
+    -> Tls12ClientConfig
+    (Tls12ClientConfig (text-slice host 0 (text-len host))
+      (t13-copy-texts alpn)
+      (tls-cert-policy-default)
+      (list) (list) 0 (list)))
+
+  (cane tls12-server-config ((cert-der (view (List Int))) (key-kind Int)
+      (priv (view (List Int))) (alpn (view (List Text)))) -> Tls12ServerConfig
+    (Tls12ServerConfig (t13-copy-bytes cert-der) (list) key-kind
+      (t13-copy-bytes priv) (t13-copy-texts alpn)
+      (tls-cert-policy-default) false false (list)))
+
   (cane tls13-server-config ((cert-der (view (List Int))) (key-kind Int)
       (priv (view (List Int)))
       (alpn (view (List Text)))) -> Tls13ServerConfig
+    (let empty-hook (cane ((epoch Int)) -> (List Int) (list)))
     (Tls13ServerConfig (t13-copy-bytes cert-der)
       (list)
       key-kind
@@ -2577,9 +3374,15 @@
       (tls-cert-policy-default)
       false
       false
-      (list)
+      (tls13-ticket-key-generate)
       3600
-      0))
+      0
+      (Tls13TicketKeyRing (list) (list))
+      empty-hook
+      (tls13-replay-cache-new)
+      true
+      (list)
+      false))
 
   (cane t13-hash ((alg Int) (data (view (List Int)))) -> (List Int)
     (if (== alg 3) (sha-384-bytes data) (sha-256-bytes data)))
@@ -2778,142 +3581,15 @@
         false
         true)))
 
+  (cane t13-cert-chain-validate-ex ((chain (view (List (List Int))))
+      (host (view Text)) (policy (view TlsCertPolicy)) (role Int)
+      (stapled (view (List (List Int))))) -> Bool
+    (let now (/ (unix-ms) 1000))
+    (tls-cert-policy-validate chain host policy role stapled now))
+
   (cane t13-cert-chain-validate ((chain (view (List (List Int)))) (host (view Text))
       (policy (view TlsCertPolicy))) -> Bool
-    (let n (len chain))
-    (if (== n 0) (return false) ())
-    (var certs (List X509Cert) (list))
-    (var all-ders (List (List Int)) (list))
-    (var i 0)
-    (while (< i n)
-      (let der (at chain i))
-      (match (x509-parse der)
-        ((Ok c)
-          (push! certs c)
-          (push! all-ders (t13-copy-bytes der)))
-        ((Err e) (return false)))
-      (put! i (+ i 1)))
-    (let trust (get policy trust-roots))
-    (var roots (List X509Cert) (list))
-    (var root-ders (List (List Int)) (list))
-    (put! i 0)
-    (while (< i (len trust))
-      (let der (at trust i))
-      (match (x509-parse der)
-        ((Ok c)
-          (push! roots c)
-          (push! root-ders (t13-copy-bytes der)))
-        ((Err e) (return false)))
-      (put! i (+ i 1)))
-    (let leaf (at certs 0))
-    (if (and (get policy check-hostname) (> (text-len host) 0))
-      (if (not (x509-hostname? leaf host)) (return false) ())
-      ())
-    (put! i 0)
-    (while (< i n)
-      (if (get policy check-time)
-        (if (not (x509-valid-time? (at certs i))) (return false) ())
-        ())
-      (put! i (+ i 1)))
-    (var all-certs (List X509Cert) (list))
-    (put! i 0)
-    (while (< i (len certs))
-      (let c (at certs i))
-      (push! all-certs c)
-      (put! i (+ i 1)))
-    (put! i 0)
-    (while (< i (len roots))
-      (let c (at roots i))
-      (push! all-certs c)
-      (put! i (+ i 1)))
-    (var all-ders2 (List (List Int)) (list))
-    (put! i 0)
-    (while (< i (len all-ders))
-      (let d (at all-ders i))
-      (push! all-ders2 (t13-copy-bytes d))
-      (put! i (+ i 1)))
-    (put! i 0)
-    (while (< i (len root-ders))
-      (let d (at root-ders i))
-      (push! all-ders2 (t13-copy-bytes d))
-      (put! i (+ i 1)))
-    (var path-ders (List (List Int)) (list))
-    (var path-certs (List X509Cert) (list))
-    (let d0 (at chain 0))
-    (push! path-ders (t13-copy-bytes d0))
-    (let c0 (at certs 0))
-    (push! path-certs c0)
-    (var cur 0)
-    (var done false)
-    (var guard 0)
-    (while (and (not done) (< guard 32))
-      (let cur-der (at all-ders2 cur))
-      (let cur-cert (at all-certs cur))
-      (if (t13-der-in-list trust cur-der)
-        (put! done true)
-        (do
-          (var self-ok false)
-          (if (bytes-equal? (get cur-cert issuer) (get cur-cert subject))
-            (put! self-ok (x509-verify-with-key cur-cert cur-cert))
-            ())
-          (if self-ok
-            (if (and (== (len trust) 0) (get policy allow-untrusted-root))
-              (put! done true)
-              (return false))
-            (do
-              (var found false)
-              (var next-idx 0)
-              (var rj 0)
-              (while (and (< rj (len roots)) (not found))
-                (let rc (at roots rj))
-                (if (and (bytes-equal? (get cur-cert issuer) (get rc subject))
-                    (x509-verify-with-key cur-cert rc))
-                  (do
-                    (put! found true)
-                    (put! next-idx (+ n rj)))
-                  ())
-                (put! rj (+ rj 1)))
-              (var pj 0)
-              (while (and (< pj n) (not found))
-                (let pc-der (at all-ders2 pj))
-                (let pc (at all-certs pj))
-                (if (and (not (t13-der-in-list path-ders pc-der))
-                    (bytes-equal? (get cur-cert issuer) (get pc subject))
-                    (x509-verify-with-key cur-cert pc))
-                  (do
-                    (put! found true)
-                    (put! next-idx pj))
-                  ())
-                (put! pj (+ pj 1)))
-              (if (not found)
-                (return false)
-                (do
-                  (let nd (at all-ders2 next-idx))
-                  (let nc (at all-certs next-idx))
-                  (push! path-ders (t13-copy-bytes nd))
-                  (push! path-certs nc)
-                  (put! cur next-idx)
-                  (if (get policy check-time)
-                    (if (not (x509-valid-time? (at all-certs next-idx))) (return false) ())
-                    ())
-                  (if (>= next-idx n) (put! done true) ())))))))
-      (put! guard (+ guard 1)))
-    (if (not done) (return false) ())
-    (if (get policy check-revocation)
-      (do
-        (var ri 0)
-        (while (< ri (- (len path-certs) 1))
-          (let iss (at path-certs (+ ri 1)))
-          (let sder (at path-ders ri))
-          (match (x509-cert-serial sder)
-            ((Ok ser)
-              (if (not (t13-revocation-ok ser iss policy))
-                (return false)
-                ()))
-            ((Err e) (return false)))
-          (put! ri (+ ri 1))))
-      ())
-    true)
+    (t13-cert-chain-validate-ex chain host policy 0 (list)))
 
   (cane t13-der-ecdsa-sig-n ((rs (view (List Int))) (clen Int)) -> (List Int)
     (let r (der-int-encode (slice-bytes rs 0 clen)))
@@ -3092,6 +3768,7 @@
       (return (Err (problem "malformed tls13 certificate list length")))
       ())
     (var chain (List (List Int)) (list))
+    (var stapled (List (List Int)) (list))
     (var ok true)
     (let end (+ pos total))
     (while (and (< pos end) ok)
@@ -3112,22 +3789,46 @@
                   (put! pos (+ pos 2))
                   (if (> (+ pos elen) end)
                     (put! ok false)
-                    (put! pos (+ pos elen))))))))))
+                    (do
+                      (let exts-raw (slice-bytes body pos (+ pos elen)))
+                      (match (tls13-parse-exts exts-raw)
+                        ((Err e) (put! ok false))
+                        ((Ok exts)
+                          (let sx (tls13-find-ext exts 5))
+                          (if (get sx found)
+                            (match (x509-ocsp-staple-decode (get sx data))
+                              ((Ok der) (push! stapled der))
+                              ((Err e) (put! ok false)))
+                            ())))
+                      (put! pos (+ pos elen)))))))))))
     (if ok
-      (Ok (T13CertMsg ctx chain))
+      (Ok (T13CertMsg ctx chain stapled))
       (Err (problem "malformed tls13 certificate entry"))))
 
-  (cane t13-build-certificate ((context (view (List Int)))
-      (chain (view (List (List Int))))) -> (List Int)
+  (cane t13-build-certificate-with-staple ((context (view (List Int)))
+      (chain (view (List (List Int)))) (staple-der (view (List Int))))
+    -> (List Int)
     (var entries (List Int) (list))
     (var total 0)
+    (var staple-data (List Int) (list))
+    (if (> (len staple-der) 0)
+      (put! staple-data (x509-ocsp-staple-encode staple-der))
+      ())
     (var i 0)
     (while (< i (len chain))
       (let der (at chain i))
       (append-u24 entries (len der))
       (append-bytes entries der)
-      (append-u16 entries 0)
-      (put! total (+ total (+ 5 (len der))))
+      (if (and (== i 0) (> (len staple-data) 0))
+        (do
+          (append-u16 entries (+ 4 (len staple-data)))
+          (append-u16 entries 5)
+          (append-u16 entries (len staple-data))
+          (append-bytes entries staple-data)
+          (put! total (+ total (+ 9 (len der) (len staple-data)))))
+        (do
+          (append-u16 entries 0)
+          (put! total (+ total (+ 5 (len der))))))
       (put! i (+ i 1)))
     (var body (List Int) (list))
     (push! body (len context))
@@ -3135,6 +3836,10 @@
     (append-u24 body total)
     (append-bytes body entries)
     body)
+
+  (cane t13-build-certificate ((context (view (List Int)))
+      (chain (view (List (List Int))))) -> (List Int)
+    (t13-build-certificate-with-staple context chain (list)))
 
   (cane t13-append-u16-list ((dst (edit (List Int))) (xs (view (List Int)))) -> ()
     (append-u16 dst (* (len xs) 2))
@@ -4355,7 +5060,7 @@
         (t13-copy-bytes c-hs-secret)
         (list) (list) false
         (Tls13Session (list) (list) 0 0 0 0 0)
-        false psk-accepted (list) false))
+        false psk-accepted (list) false (list)))
     (var enc-buf (List Int) (list))
     (let ee-msg (match (t13-enc-hs-next conn enc-buf)
         ((Ok m) m)
@@ -4417,15 +5122,18 @@
             ((Ok c) c)
             ((Err e) (return (Err e)))))
         (let chain (get cert-body chain))
+        (let stapled-list (get cert-body ocsp-stapled))
         (if (not (== (len (get cert-body context)) 0))
           (return (Err (problem "unexpected tls13 server certificate context")))
           ())
-        (if (not (t13-cert-chain-validate chain host (get config cert-policy)))
+        (if (not (t13-cert-chain-validate-ex chain host
+              (get config cert-policy) 0 stapled-list))
           (do
             (match (t13-enc-hs-next conn enc-buf) ((Ok _) ()) ((Err e) ()))
             (match (t13-enc-hs-next conn enc-buf) ((Ok _) ()) ((Err e) ()))
             (return (Err (problem "tls13 certificate validation failed"))))
           ())
+        (put! conn peer-stapled-ocsp (t13-copy-der-list stapled-list))
         (let server-leaf-der (at chain 0))
         (let server-leaf (match (x509-parse server-leaf-der)
             ((Ok c) c)
@@ -4619,11 +5327,60 @@
       (put! i (+ i 1)))
     out)
 
+  (cane t13-ticket-key-candidates ((config (view Tls13ServerConfig))
+      (now Int)) -> (List (List Int))
+    (var out (List (List Int)) (list))
+    (let hook (get config ticket-key-hook))
+    (let hk (hook now))
+    (if (and (== (len hk) 32) (not (list-has-bytes? out hk)))
+      (push! out (t13-copy-bytes hk))
+      ())
+    (let tk (get config ticket-key))
+    (if (and (== (len tk) 32) (not (list-has-bytes? out tk)))
+      (push! out (t13-copy-bytes tk))
+      ())
+    (let ring (get config ticket-key-ring))
+    (let active (get ring active))
+    (if (and (== (len active) 32) (not (list-has-bytes? out active)))
+      (push! out (t13-copy-bytes active))
+      ())
+    (let prev (get ring previous))
+    (var i 0)
+    (while (< i (len prev))
+      (let k (at prev i))
+      (if (and (== (len k) 32) (not (list-has-bytes? out k)))
+        (push! out (t13-copy-bytes k))
+        ())
+      (put! i (+ i 1)))
+    out)
+
+  (cane t13-active-ticket-key ((config (view Tls13ServerConfig))
+      (now Int)) -> (List Int)
+    (let cand (t13-ticket-key-candidates config now))
+    (if (> (len cand) 0)
+      (t13-copy-bytes (at cand 0))
+      (list)))
+
+  (cane t13-decrypt-ticket-any ((keys (view (List (List Int))))
+      (ticket (view (List Int)))) -> (Outcome T13Ticket Problem)
+    (var result (Outcome T13Ticket Problem) (Err (problem "no valid tls13 ticket key")))
+    (var idx 0)
+    (var done false)
+    (while (and (< idx (len keys)) (not done))
+      (let k (at keys idx))
+      (match (t13-decrypt-ticket k ticket)
+        ((Ok tt)
+          (put! result (Ok tt))
+          (put! done true))
+        ((Err e) ()))
+      (put! idx (+ idx 1)))
+    result)
+
   (cane t13-ticket-state ((config (view Tls13ServerConfig))
       (ch (view T13ClientHello)) (now Int)) -> T13TicketState
     (let invalid (T13TicketState false (T13Ticket 0 (list) 0 0 0 0)))
-    (let tkey (get config ticket-key))
-    (if (or (not (== (len tkey) 32))
+    (let keys (t13-ticket-key-candidates config now))
+    (if (or (== (len keys) 0)
         (get config require-client-cert)
         (get config request-client-cert)
         (not (get ch has-psk)))
@@ -4637,7 +5394,7 @@
     (let ticket (get id0 ticket))
     (var t (T13Ticket 0 (list) 0 0 0 0))
     (var dec-ok true)
-    (match (t13-decrypt-ticket tkey ticket)
+    (match (t13-decrypt-ticket-any keys ticket)
       ((Ok tt) (put! t tt))
       ((Err e) (put! dec-ok false)))
     (if (not dec-ok)
@@ -4840,7 +5597,7 @@
         (if (not (record-send-plain stream 22 hrr-msg))
           (return (Err (problem "tls13 send hello retry request failed")))
           ())
-        (let ch2-msg (match (tls13-plain-hs-next stream true plain-buf)
+        (let ch2-msg (match (tls13-plain-hs-next-skip-early stream true plain-buf)
             ((Ok m) m)
             ((Err e) (return (Err e)))))
         (let ch2 (match (t13-parse-client-hello ch2-msg)
@@ -4910,7 +5667,17 @@
     (var early-accepted false)
     (if (and psk-accepted (get final-ch has-early-data)
         (> ticket-early 0) (> cfg-max-early 0))
-      (put! early-accepted true)
+      (do
+        (if (get config replay-cache-enabled)
+          (do
+            (let tpsk-r (get (get tstate ticket) psk))
+            (let tlife (get (get tstate ticket) lifetime))
+            (let cache (get config replay-cache))
+            (if (not (tls13-replay-cache-accept? cache tpsk-r now-s tlife))
+              (return (Err (problem "tls13 0-rtt replay detected")))
+              ()))
+          ())
+        (put! early-accepted true))
       ())
     (var chosen-alpn "")
     (let cfg-alpn (get config alpn))
@@ -4967,7 +5734,7 @@
         (t13-copy-bytes s-hs-secret)
         (list) (list) false
         (Tls13Session (list) (list) 0 0 0 0 0)
-        early-accepted psk-accepted (list) false))
+        early-accepted psk-accepted (list) false (list)))
     (var estate (T13EarlyState early-accepted false false (list) (list) 0 0 false 0))
     (if (get final-ch has-early-data)
       (if psk-accepted
@@ -5023,7 +5790,30 @@
               (push! ch-chain (t13-copy-bytes cd))
               (put! ci (+ ci 1))))
           (push! ch-chain (t13-copy-bytes cert-der)))
-        (let cert-body (t13-build-certificate (list) ch-chain))
+        (var staple-der (List Int) (list))
+        (let configured-staple (get config ocsp-staple))
+        (if (> (len configured-staple) 0)
+          (put! staple-der (t13-copy-bytes configured-staple))
+          ())
+        (if (and (== (len staple-der) 0) (get config auto-staple-ocsp))
+          (do
+            (let extra-chain-a (get config cert-chain))
+            (var issuer-der-a (List Int) (list))
+            (if (> (len extra-chain-a) 1)
+              (put! issuer-der-a (at extra-chain-a 1))
+              ())
+            (if (> (len issuer-der-a) 0)
+              (match (x509-parse issuer-der-a)
+                ((Ok issuer-cert-a)
+                  (let opts-a (tls13-fetch-ocsp-staple-for leaf issuer-cert-a
+                      (get config cert-policy) now-s))
+                  (match opts-a
+                    ((Ok der) (put! staple-der (t13-copy-bytes der)))
+                    ((Err e) ())))
+                ((Err e) ()))
+              ()))
+          ())
+        (let cert-body (t13-build-certificate-with-staple (list) ch-chain staple-der))
         (let cert-msg (make-hs 11 cert-body))
         (append-bytes transcript cert-msg)
         (match (t13-send-enc conn 22 cert-msg)
@@ -5073,7 +5863,7 @@
             ((Ok m) m)
             ((Err e) (return (Err e)))))
         (if (not (tls13-hs-ok ccm-msg 11))
-          (return (Err (problem "expected tls13 client certificate")))
+          (return (Err (problem "expected tls13 client certificate message")))
           ())
         (let ccm (match (t13-parse-certificate ccm-msg)
             ((Ok c) c)
@@ -5088,7 +5878,8 @@
             (return (Err (problem "tls13 client certificate required")))
             ())
           (do
-            (if (not (t13-cert-chain-validate cchain "" (get config cert-policy)))
+            (if (not (t13-cert-chain-validate-ex cchain ""
+                  (get config cert-policy) 1 (list)))
               (return (Err (problem "tls13 client certificate validation failed")))
               ())
             (let cder (at cchain 0))
@@ -5139,11 +5930,12 @@
     (let th-done (t13-hash halg transcript))
     (let res-master (t13-expand-label halg master "res master" th-done hlen))
     (put! conn resumption-master (t13-copy-bytes res-master))
-    (let tkey (get config ticket-key))
+    (let issued-now (/ (unix-ms) 1000))
+    (let tkey (t13-active-ticket-key config issued-now))
     (if (== (len tkey) 32)
       (do
         (let age-add (& (secure-random-u64) 0xffffffff))
-        (let issued (/ (unix-ms) 1000))
+        (let issued issued-now)
         (let lifetime (get config ticket-lifetime))
         (let max-early cfg-max-early)
         (let nonce (secure-random-bytes 8))
