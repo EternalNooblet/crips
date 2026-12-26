@@ -6,7 +6,7 @@
 - The retained tests are the behavioral specification. Their expected outputs and
   required rejections are exercised by the Crips-written harness in
   `tools/test.crips`.
-- Release gates are recorded in `docs/release-gates.md`.
+- Release gate criteria and verification status are summarized under Release gates below.
 - Benchmark kernels and a Crips-written measurement/comparison runner are in
   `benchmarks/`. Blood comparison kernels are in `benchmarks/blood/`. The Blood
   Linux gate is explicitly unverified until a Blood compiler is present on the
@@ -278,6 +278,54 @@ Real applications in `apps/`:
   - C appears only in `compiler/crips.c`;
   - only 64-bit Linux and 64-bit Windows are targeted;
   - Windows claims remain unverified until a real Windows runner is used.
+
+## Release gates
+
+A gate that has not been run on real hardware is marked unverified and is not
+claimed as passing.
+
+- **Gate 0 — repository and platform constraints (verified on Linux):** no Rust
+  source, dependency, tool, generated output, or build step; `compiler/crips.c`
+  is the only C component; targets are 64-bit Linux and 64-bit Windows only;
+  generated Linux programs are native x86-64 ELF executables with no C compiler
+  or C runtime dependency; Windows PE/COFF output is required but any Windows
+  claim requires a real Windows machine or CI runner.
+- **Gate 1 — retained conformance and rejection suite (verified on Linux via
+  `make test`):** every good test compiles and matches expected output; every bad
+  test is rejected with `error:` and non-zero status; safety checks are always
+  enabled with no bypass; `auto_join_demo` proves spawned work joins by leaving
+  `build/compiler-tests/auto_join_probe.txt` containing `ok`; native runtime,
+  conditional compilation, epoll async, and object/link/archive/lib toolchain
+  checks pass.
+- **Gate 2 — examples, libraries, tools, and applications (verified on Linux):**
+  all examples compile and run; all library modules, tools, and applications
+  compile; `make tools` and `make apps` build working binaries; formatter, doc
+  generator, profiler, package manager (Linux and cross-target Windows builds),
+  fuzz harness, SHA-256 utility, expression compiler/VM, concurrent job runner,
+  HTTP storage service, persistent task manager, conditional compilation,
+  epoll async TCP/UDP paths, shared-library loading, TLS/HTTPS-PSK local checks,
+  and Windows DLL artifact inspection (`file`/`objdump -p` export table) are
+  exercised. `tls_demo` covers the local TLS 1.2 PSK handshake/encrypted records
+  and HTTPS-served HTTP response parsing.
+- **Gate 3 — performance and size versus Blood on 64-bit Linux (UNVERIFIED):**
+  runtime, startup, compile time, and stripped executable size must be measured
+  for the same kernels on Crips and Blood (`benchmarks/`, `benchmarks/blood/`).
+  The runner reports `UNVERIFIED` until a real Blood compiler is available; this
+  is not a pass.
+- **Gate 4 — Windows 64-bit (UNVERIFIED runtime):** running the full suite and
+  benchmarks requires a real Windows machine or CI runner. Linux-side artifact
+  inspection (`--target windows`, PE32+ executable and DLL exports/imports via
+  `file`/`objdump -p`) is done, but no Windows execution, benchmark, or Blood
+  comparison is claimed.
+- **Gate 5 — debug info, object/library tooling, and fuzzing (partially verified
+  on Linux):** `--debug` emits ELF `.symtab`/`.strtab` and DWARF v4
+  `.debug_abbrev`/`.debug_info`/`.debug_line` verified with `nm`, `readelf
+  --debug-dump=decodedline`, and `addr2line`; `--emit-object [--module]`,
+  `crips ar`, `crips link` (selective extraction, generic coalescing, cross-object
+  runtime resolution), `crips lib` + `--library`, Linux `.so` emission with
+  `library-load`/`library-symbol`/`library-call1`, and structural Windows DLL
+  export checking are verified. `make test`, `make fuzz`, and `make docs` cover
+  the Crips-written tools. Pending items are listed under Remaining gaps.
 
 ## Remaining gaps (explicitly not claimed complete)
 
