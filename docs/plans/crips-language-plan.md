@@ -52,32 +52,7 @@ stage0 bootstrap (and retired from parity roles):
   of silently selecting the self-hosted compiler. Define and record explicit
   acceptance criteria for full seed parity and bootstrap retirement.
 
-**2. Language, checker, and coherence — COMPLETE.** Executed
-`docs/plans/crips-item2-language-checker-coherence-plan.md` milestones
-M0–M6/L1–L10. Delivered and documented: associated types/projections + dynamic
-existential bindings and coherence/method resolution (L1); private
-fields/cases + per-blueprint constructor/field namespaces (L2); Prelude
-`Error-From` with native/generic conversion and bound target checking
-(L3); Prelude `Transfer`/`Share` contracts with gated local opt-ins + safe
-Mutex/RwLock guards/scoped APIs and cooperative task lock waiting (L4); task
-cancellation tokens, parent-link propagation, Cancelled/checked await, async-job
-owner-token cancellation and stress tests (L5); place/loan/CFG worklists with
-no pass caps, NLL, path/closure/helper/contract/dynamic-any schemes and >64
-chain stress (L6); definition-site macro hygiene for free symbols, constructors,
-contract methods and all typed/moded binder shapes (L7); compile-time
-`const`/`static` validation/evaluation/limits, cross-set cycle diagnostics,
-deterministic eager init and reverse exit drops (L8); front-end infinite-layout
-cycle diagnostics + `(Task T)` annotations (L9); complete `abs(MIN)`/shift
-count/width semantics, checked conversions and min/max NaN rules with
-sanitizer-clean edge tests/range-analysis coverage (L10). Evidence: fresh
-conformance/compile-fail/native ASan+UBSan/native TSan/native_fail counts,
-crips-compiler fixed point/suite, and benchmark gate recorded in
-`docs/ARCHITECTURE.md` §6 and `docs/SPEC.md` §17. No open L1–L10 gap remains
-in the seed; the self-hosted compiler contains corresponding implementations,
-but full parity/diagnostic/CTFE/macro equivalence is not yet established and is
-tracked under item 1 (see `docs/SPEC.md` §16.4–§16.5).
-
-**3. Separate compilation and compilation scaling.**
+**2. Separate compilation and compilation scaling.**
 - `.cripi`-style interface files containing public types, contracts, inferred
   region schemes, layouts, and generic bodies.
 - Separate checking/specialization per set instead of whole-program loading only;
@@ -86,7 +61,7 @@ tracked under item 1 (see `docs/SPEC.md` §16.4–§16.5).
   set-interface caching, incremental checking, generic reuse, parallel
   compilation, and compile-time benchmarks.
 
-**4. Runtime, concurrency, and memory-model limits.**
+**3. Runtime, concurrency, and memory-model limits.**
 - OS `getaddrinfo` already in progress remains uninterruptible while its
   abandoned result is discarded.
 - Shared mutable capture cells synchronize whole-variable reads/`put!`, not
@@ -105,7 +80,7 @@ tracked under item 1 (see `docs/SPEC.md` §16.4–§16.5).
   handles supported), `const` cannot contain handles, and CTFE values are
   bounded (1M steps/depth 256/size 65,536).
 
-**5. Standard library, contracts, and surface breadth.**
+**4. Standard library, contracts, and surface breadth.**
 - The broader contract catalog from §12 (equality, ordering, hashing, formatting,
   conversion, collection building, etc.) is not implemented as named standard
   contracts; operations are plain canes/builtins or set-local helpers. Implemented
@@ -124,7 +99,7 @@ tracked under item 1 (see `docs/SPEC.md` §16.4–§16.5).
   intrinsics, and emulated subset; exotic target-specific instructions are not
   exposed.
 
-**6. Verification and release.**
+**5. Verification and release.**
 - No mechanized formal soundness/1.0 proof; the borrow/region analysis (place/
   loan/CFG worklists, contractual view schemes) and macro hygiene remain
   engineering formalizations validated by tests/sanitizers. The self-hosted
