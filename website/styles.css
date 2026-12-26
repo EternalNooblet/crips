@@ -452,9 +452,9 @@ button {
 /* Install command bar */
 .install {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px 10px;
+  gap: 10px;
   max-width: 100%;
   min-height: 46px;
   margin-top: 22px;
@@ -466,6 +466,7 @@ button {
 
 .install-line {
   display: flex;
+  flex: 0 1 auto;
   align-items: baseline;
   gap: 10px;
   min-width: 0;
@@ -523,9 +524,11 @@ button {
 }
 
 .copy-btn--install {
+  flex: none;
   height: 32px;
   padding: 0 10px;
   margin-left: auto;
+  white-space: nowrap;
 }
 
 .copy-icons {
