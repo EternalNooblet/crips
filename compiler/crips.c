@@ -20,6 +20,10 @@
 #include <unistd.h>
 #include <limits.h>
 
+#ifndef CRIPS_NO_EMBEDDED_STDLIB
+#include "stdlib_embed.inc"
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Small utilities                                                     */
 /* ------------------------------------------------------------------ */
@@ -1016,6 +1020,8 @@ struct Program {
   int nlib_dirs;
   LibModule *libmods;
   int nlibmods;
+  LibModule *stdlibmods;
+  int nstdlibmods;
   VariantRef *variants;
   int nvariants;
   Blueprint **all_bps;
@@ -1221,14 +1227,31 @@ static Module *load_module(Program *prog, const char *name, const char *from_pat
       break;
     }
   }
+  const char *stdlib_src = NULL;
+  for (int i = 0; i < prog->nstdlibmods; i++) {
+    if (!strcmp(prog->stdlibmods[i].name, name)) {
+      stdlib_src = prog->stdlibmods[i].source;
+      break;
+    }
+  }
   Node *set = NULL;
   if (lib_src) {
     path = xstrdup(name);
     set = parse_source_text(name, lib_src);
   } else {
     if (!path) path = find_module_path(prog, name, from_path);
-    if (!path) die_fmt("cannot find module '%s'", name);
-    set = parse_file(path);
+    if (path) {
+      set = parse_file(path);
+    } else if (stdlib_src) {
+      Buf ep = {0};
+      buf_puts(&ep, "<stdlib>/");
+      buf_puts(&ep, name);
+      buf_puts(&ep, ".crips");
+      path = buf_take(&ep);
+      set = parse_source_text(path, stdlib_src);
+    } else {
+      die_fmt("cannot find module '%s'", name);
+    }
   }
   if (!node_list_head(set, "set") || set->nkids < 2 || set->kids[1]->kind != N_SYM)
     die_loc(set->loc, "file must contain a single (set Module ...) form");
@@ -17544,6 +17567,37 @@ static void pack_library(const char *out_path, const char **inputs, int ninputs)
   free(out.data);
 }
 
+static void load_library_archive_bytes(Program *prog, const char *raw, size_t len,
+                                       const char *label, int embedded) {
+  if (len < 13 || memcmp(raw, "CRIPSLIB1", 9) != 0)
+    die_fmt("'%s' is not a Crips library archive", label);
+  const uint8_t *b = (const uint8_t *)raw;
+  size_t pos = 9;
+  uint32_t count = get_le32(b + pos);
+  pos += 4;
+  LibModule **mods = embedded ? &prog->stdlibmods : &prog->libmods;
+  int *nmods = embedded ? &prog->nstdlibmods : &prog->nlibmods;
+  for (uint32_t i = 0; i < count; i++) {
+    if (pos + 4 > len) die_fmt("truncated library archive '%s'", label);
+    uint32_t nlen = get_le32(b + pos);
+    pos += 4;
+    if (pos + nlen + 4 > len) die_fmt("truncated library archive '%s'", label);
+    char *name = xstrndup(raw + pos, nlen);
+    pos += nlen;
+    uint32_t slen = get_le32(b + pos);
+    pos += 4;
+    if (pos + slen > len) die_fmt("truncated library archive '%s'", label);
+    char *source = xmalloc((size_t)slen + 1);
+    memcpy(source, raw + pos, slen);
+    source[slen] = 0;
+    pos += slen;
+    *mods = xrealloc(*mods, sizeof(LibModule) * (size_t)(*nmods + 1));
+    (*mods)[*nmods].name = name;
+    (*mods)[*nmods].source = source;
+    (*nmods)++;
+  }
+}
+
 static void load_library_archive(Program *prog, const char *path) {
   struct stat st;
   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
@@ -17551,31 +17605,87 @@ static void load_library_archive(Program *prog, const char *path) {
   size_t len = (size_t)st.st_size;
   char *raw = read_whole_file(path);
   if (!raw) die_fmt("cannot read library archive '%s'", path);
-  if (len < 13 || memcmp(raw, "CRIPSLIB1", 9) != 0)
-    die_fmt("'%s' is not a Crips library archive", path);
-  const uint8_t *b = (const uint8_t *)raw;
-  size_t pos = 9;
-  uint32_t count = get_le32(b + pos);
-  pos += 4;
-  for (uint32_t i = 0; i < count; i++) {
-    if (pos + 4 > len) die_fmt("truncated library archive '%s'", path);
-    uint32_t nlen = get_le32(b + pos);
-    pos += 4;
-    if (pos + nlen + 4 > len) die_fmt("truncated library archive '%s'", path);
-    char *name = xstrndup(raw + pos, nlen);
-    pos += nlen;
-    uint32_t slen = get_le32(b + pos);
-    pos += 4;
-    if (pos + slen > len) die_fmt("truncated library archive '%s'", path);
-    char *source = xmalloc((size_t)slen + 1);
-    memcpy(source, raw + pos, slen);
-    source[slen] = 0;
-    pos += slen;
-    prog->libmods = xrealloc(prog->libmods, sizeof(LibModule) * (size_t)(prog->nlibmods + 1));
-    prog->libmods[prog->nlibmods].name = name;
-    prog->libmods[prog->nlibmods].source = source;
-    prog->nlibmods++;
+  load_library_archive_bytes(prog, raw, len, path, 0);
+  free(raw);
+}
+
+#ifndef CRIPS_NO_EMBEDDED_STDLIB
+static int b64_decode_char(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+static char *decode_embedded_stdlib(size_t *out_len) {
+  const char *s = crips_stdlib_archive_b64;
+  size_t n = strlen(s);
+  char *out = xmalloc((n / 4 + 1) * 3 + 1);
+  size_t o = 0;
+  uint32_t acc = 0;
+  int bits = 0;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '=') break;
+    int v = b64_decode_char(c);
+    if (v < 0) continue;
+    acc = (acc << 6) | (uint32_t)v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[o++] = (char)((acc >> bits) & 0xFF);
+    }
   }
+  out[o] = 0;
+  *out_len = o;
+  return out;
+}
+#endif
+
+static void load_embedded_stdlib(Program *prog) {
+#ifdef CRIPS_NO_EMBEDDED_STDLIB
+  (void)prog;
+#else
+  size_t len = 0;
+  char *raw = decode_embedded_stdlib(&len);
+  load_library_archive_bytes(prog, raw, len, "<embedded standard library>", 1);
+  free(raw);
+#endif
+}
+
+static void write_stdlib_embed_include(const char *archive_path, const char *out_path) {
+  static const char b64tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  struct stat st;
+  if (stat(archive_path, &st) != 0 || !S_ISREG(st.st_mode))
+    die_fmt("cannot read library archive '%s'", archive_path);
+  size_t len = (size_t)st.st_size;
+  char *raw = read_whole_file(archive_path);
+  if (!raw) die_fmt("cannot read library archive '%s'", archive_path);
+  FILE *f = fopen(out_path, "wb");
+  if (!f) die_fmt("cannot write '%s': %s", out_path, strerror(errno));
+  fputs("/* Generated from the lib directory by `crips embed-stdlib`. Do not edit. */\n"
+        "static const char crips_stdlib_archive_b64[] =\n", f);
+  size_t col = 0;
+  for (size_t i = 0; i < len; i += 3) {
+    uint32_t v = (uint32_t)(uint8_t)raw[i] << 16;
+    size_t n = 1;
+    if (i + 1 < len) { v |= (uint32_t)(uint8_t)raw[i + 1] << 8; n++; }
+    if (i + 2 < len) { v |= (uint32_t)(uint8_t)raw[i + 2]; n++; }
+    char quad[4];
+    quad[0] = b64tab[(v >> 18) & 63];
+    quad[1] = b64tab[(v >> 12) & 63];
+    quad[2] = n > 1 ? b64tab[(v >> 6) & 63] : '=';
+    quad[3] = n > 2 ? b64tab[v & 63] : '=';
+    if (col == 0) fputc('"', f);
+    fwrite(quad, 1, 4, f);
+    col += 4;
+    if (col >= 96) { fputs("\"\n", f); col = 0; }
+  }
+  if (col) fputs("\"\n", f);
+  fputs(";\n", f);
+  if (ferror(f) || fclose(f) != 0) die_fmt("failed to write '%s'", out_path);
   free(raw);
 }
 
@@ -17593,6 +17703,7 @@ static int compile_program(const char *input, const char *output, int check_only
   prog->nlib_dirs = g_n_cli_lib_dirs;
   for (int i = 0; i < g_n_cli_libraries; i++)
     load_library_archive(prog, g_cli_libraries[i]);
+  load_embedded_stdlib(prog);
   load_main_module(prog, input);
   if (!prog->prelude_mod) {
     if (program_find_module(prog, "Prelude")) prog->prelude_mod = program_find_module(prog, "Prelude");
@@ -17697,6 +17808,7 @@ static void usage(FILE *f) {
     "  link <objs...>   link Crips ELF64 relocatable objects/static archives into an executable\n"
     "  ar <objs...>     create a native static archive (.a) from ELF objects\n"
     "  lib <mods...>    package Crips module sources into a .cripslib archive\n"
+    "  embed-stdlib <archive>  emit a C include embedding a .cripslib archive\n"
     "  -h, --help       show this help\n"
     "  --version        show version\n");
 }
@@ -17717,7 +17829,8 @@ int main(int argc, char **argv) {
   int i = 1;
   if (!strcmp(argv[i], "build") || !strcmp(argv[i], "check") ||
       !strcmp(argv[i], "run") || !strcmp(argv[i], "link") ||
-      !strcmp(argv[i], "ar") || !strcmp(argv[i], "lib")) {
+      !strcmp(argv[i], "ar") || !strcmp(argv[i], "lib") ||
+      !strcmp(argv[i], "embed-stdlib")) {
     mode = argv[i++];
   }
   for (; i < argc; i++) {
@@ -17823,6 +17936,13 @@ int main(int argc, char **argv) {
     const char *lib_out = output ? output : "library.cripslib";
     ensure_parent_dirs(lib_out);
     pack_library(lib_out, lib_inputs, nlib_inputs);
+    return 0;
+  }
+  if (strcmp(mode, "embed-stdlib") == 0) {
+    if (!input) die_fmt("embed-stdlib expects a library archive");
+    const char *inc_out = output ? output : "stdlib_embed.inc";
+    ensure_parent_dirs(inc_out);
+    write_stdlib_embed_include(input, inc_out);
     return 0;
   }
   if (!input) { usage(stderr); return 2; }

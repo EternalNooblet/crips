@@ -1,5 +1,9 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -Wno-unused-label -Wno-implicit-fallthrough
+LDFLAGS ?=
+
+STDLIB_ARCHIVE := build/stdlib.cripslib
+STDLIB_EMBED := compiler/stdlib_embed.inc
 
 TOOLS := build/crips-fmt build/crips-doc build/crips-prof build/crips-pkg build/crips-fuzz
 APPS := build/apps/expr_compiler build/apps/sysutil build/apps/job_runner \
@@ -9,9 +13,19 @@ APPS := build/apps/expr_compiler build/apps/sysutil build/apps/job_runner \
 
 all: build/crips
 
-build/crips: compiler/crips.c
+build/crips-bootstrap: compiler/crips.c
 	mkdir -p build
-	$(CC) $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -DCRIPS_NO_EMBEDDED_STDLIB -o $@ $<
+
+$(STDLIB_ARCHIVE): build/crips-bootstrap $(wildcard lib/*.crips)
+	./build/crips-bootstrap lib $(wildcard lib/*.crips) -o $@
+
+$(STDLIB_EMBED): build/crips-bootstrap $(STDLIB_ARCHIVE)
+	./build/crips-bootstrap embed-stdlib $(STDLIB_ARCHIVE) -o $@
+
+build/crips: compiler/crips.c $(STDLIB_EMBED)
+	mkdir -p build
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ compiler/crips.c
 
 build/test-harness: tools/test.crips build/crips
 	./build/crips tools/test.crips -o $@
