@@ -1,0 +1,11 @@
+; Blood comparison kernel (equivalent to benchmarks/bench_loop.crips).
+(set BenchLoop
+  (export main)
+
+  (cane main () -> ()
+    (var sum 0)
+    (var i 0)
+    (while (< i 1000000)
+      (put! sum (+ sum i))
+      (put! i (+ i 1)))
+    (println (format "sum=~a" sum))))

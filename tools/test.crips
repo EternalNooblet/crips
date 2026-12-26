@@ -1,0 +1,241 @@
+(set TestHarness
+  (export main)
+
+  (blueprint Counter
+    (passes Int)
+    (failures Int))
+
+  (cane ends-with? ((s Text) (suffix Text)) -> Bool
+    (let ls (text-len s))
+    (let lf (text-len suffix))
+    (if (< ls lf)
+        false
+        (== (text-slice s (- ls lf) ls) suffix)))
+
+  (cane strip-crips ((name (view Text))) -> Text
+    (let n (text-len name))
+    (if (and (> n 6) (ends-with? name ".crips"))
+        (text-slice name 0 (- n 6))
+        name))
+
+  (cane read-text-or-empty ((path (view Text))) -> Text
+    (match (read-file path)
+      ((Ok text) text)
+      ((Err _) "")))
+
+  (cane report ((ok Bool) (msg (view Text))) -> Bool
+    (if ok
+        (do
+          (println (text-concat "PASS " msg))
+          true)
+        (do
+          (println (text-concat "FAIL " msg))
+          false)))
+
+  (cane make-dirs () -> ()
+    (let rc (system "mkdir -p build/compiler-tests build/examples"))
+    (if (not (== rc 0))
+        (panic "could not create build directories")
+        ()))
+
+  (cane run-good-test ((name (view Text)) (compiler (view Text))) -> Bool
+    (let base (strip-crips name))
+    (let src (text-concat "compiler/tests/" name))
+    (let bin (text-concat "build/compiler-tests/" base))
+    (let actual (text-concat bin ".out"))
+    (let expected (text-concat "compiler/tests/expected/" base ".out"))
+    (let cmd (text-concat compiler " " src " -o " bin " && timeout 5 " bin " > " actual " 2>/dev/null"))
+    (let rc (system cmd))
+    (if (not (== rc 0))
+        (report false (text-concat "good test run failed: " name))
+        (report (== (read-text-or-empty actual) (read-text-or-empty expected))
+                (text-concat "good " base))))
+
+  (cane run-bad-test ((name (view Text)) (compiler (view Text))) -> Bool
+    (let src (text-concat "compiler/tests/bad/" name))
+    (let logpath (text-concat "build/compiler-tests/bad_" (strip-crips name) ".log"))
+    (let cmd (text-concat compiler " check " src " > " logpath " 2>&1"))
+    (let rc (system cmd))
+    (let log (read-text-or-empty logpath))
+    (report (and (not (== rc 0)) (text-contains log "error:"))
+            (text-concat "bad " (strip-crips name))))
+
+  (cane run-example ((name (view Text)) (compiler (view Text))) -> Bool
+    (let base (strip-crips name))
+    (let src (text-concat "examples/" name))
+    (let bin (text-concat "build/examples/" base))
+    (let cmd (text-concat compiler " " src " -o " bin " && timeout 5 " bin " > /dev/null 2>&1"))
+    (let rc (system cmd))
+    (report (== rc 0) (text-concat "example " base)))
+
+  (cane run-dir-check ((dir (view Text)) (name (view Text)) (compiler (view Text)) (label (view Text))) -> Bool
+    (let src (text-concat dir (text-concat "/" name)))
+    (let cmd (text-concat compiler " check " src " > /dev/null 2>&1"))
+    (let rc (system cmd))
+    (if (== rc 0)
+        (report true (text-concat label (text-concat " " name)))
+        (report false (text-concat label (text-concat " check failed: " name)))))
+
+  (cane run-lib-check ((name (view Text)) (compiler (view Text))) -> Bool
+    (run-dir-check "lib" name compiler "lib"))
+
+  (cane check-list ((files (view (List Text))) (compiler (view Text)) (mode Int) (counter (edit Counter))) -> ()
+    (var i 0)
+    (while (< i (len files))
+      (let name (at files i))
+      (if (ends-with? name ".crips")
+          (do
+            (let ok
+              (if (== mode 0)
+                  (if (== name "Helper.crips") true (run-good-test name compiler))
+                  (if (== mode 1)
+                      (run-bad-test name compiler)
+                      (if (== mode 2)
+                          (run-example name compiler)
+                          (if (== mode 3)
+                              (run-lib-check name compiler)
+                              (if (== mode 4)
+                                  (run-dir-check "apps" name compiler "app")
+                                  (run-dir-check "tools" name compiler "tool")))))))
+            (if ok
+                (put! counter passes (+ (get counter passes) 1))
+                (put! counter failures (+ (get counter failures) 1))))
+          ())
+      (put! i (+ i 1))))
+
+  (cane run-toolchain-checks ((compiler (view Text)) (counter (edit Counter))) -> ()
+    (let obj "build/compiler-tests/toolchain_hello.o")
+    (let bin "build/compiler-tests/toolchain_hello")
+    (let out (text-concat bin ".out"))
+    (let obj-cmd (text-concat compiler " build --emit-object examples/hello.crips -o " obj
+                               " && " compiler " link " obj " -o " bin
+                               " && timeout 5 " bin " > " out))
+    (let obj-rc (system obj-cmd))
+    (let obj-out (read-text-or-empty out))
+    (if (and (== obj-rc 0) (== obj-out "hello crips 42\n"))
+        (do
+          (println "PASS toolchain emit-object link")
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println "FAIL toolchain emit-object link")
+          (put! counter failures (+ (get counter failures) 1))))
+    (let libpath "build/compiler-tests/archive_widget.cripslib")
+    (let archive-bin "build/compiler-tests/archive_demo")
+    (let archive-out (text-concat archive-bin ".out"))
+    (let archive-cmd (text-concat compiler " lib -o " libpath " compiler/archive_tests/src/ArchiveWidget.crips"
+                                  " && " compiler " build --library " libpath
+                                  " compiler/archive_tests/demo.crips -o " archive-bin
+                                  " && timeout 5 " archive-bin " > " archive-out))
+    (let arc-rc (system archive-cmd))
+    (let arc-out (read-text-or-empty archive-out))
+    (if (and (== arc-rc 0) (== arc-out "archive=5\n"))
+        (do
+          (println "PASS toolchain library archive")
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println "FAIL toolchain library archive")
+          (put! counter failures (+ (get counter failures) 1))))
+    (let math-obj "build/compiler-tests/module_math.o")
+    (let extra-obj "build/compiler-tests/module_extra.o")
+    (let app-obj "build/compiler-tests/module_app.o")
+    (let math-src-ar "build/compiler-tests/module_math.cripslib")
+    (let math-ar "build/compiler-tests/libmodule_math.a")
+    (let module-bin "build/compiler-tests/module_app")
+    (let module-out (text-concat module-bin ".out"))
+    (let module-cmd (text-concat
+                      compiler " lib -o " math-src-ar " compiler/module_tests/lib/ModuleMath.crips"
+                      " && " compiler " build --emit-object --module ModuleMath compiler/module_tests/lib/ModuleMath.crips -o " math-obj
+                      " && " compiler " build --emit-object --module ModuleExtra --lib compiler/module_tests/lib compiler/module_tests/lib/ModuleExtra.crips -o " extra-obj
+                      " && " compiler " build --emit-object --module ModuleApp --library " math-src-ar " compiler/module_tests/app.crips -o " app-obj
+                      " && " compiler " ar -o " math-ar " " math-obj " " extra-obj
+                      " && " compiler " link " app-obj " " math-ar " -o " module-bin
+                      " && timeout 5 " module-bin " > " module-out))
+    (let module-rc (system module-cmd))
+    (let module-output (read-text-or-empty module-out))
+    (if (and (== module-rc 0) (== module-output "module=5,4,y\n"))
+        (do
+          (println "PASS toolchain module object static archive link")
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println "FAIL toolchain module object static archive link")
+          (put! counter failures (+ (get counter failures) 1))))
+    (let debug-bin "build/compiler-tests/debug_hello")
+    (let debug-out (text-concat debug-bin ".lines"))
+    (let debug-cmd (text-concat compiler " --debug examples/hello.crips -o " debug-bin
+                               " && readelf --debug-dump=decodedline " debug-bin " > " debug-out))
+    (let debug-rc (system debug-cmd))
+    (let debug-text (read-text-or-empty debug-out))
+    (if (and (== debug-rc 0)
+             (text-contains debug-text "examples/hello.crips")
+             (text-contains debug-text "Line number"))
+        (do
+          (println "PASS toolchain dwarf line table")
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println "FAIL toolchain dwarf line table")
+          (put! counter failures (+ (get counter failures) 1))))
+    (let shared-so "build/compiler-tests/libsharedmath.so")
+    (let shared-bin "build/compiler-tests/shared_app")
+    (let shared-out (text-concat shared-bin ".out"))
+    (let shared-head (text-concat shared-bin ".header"))
+    (let shared-cmd (text-concat compiler " build --emit-shared compiler/shared_tests/lib/SharedMath.crips -o " shared-so
+                                " && readelf -h " shared-so " > " shared-head
+                                " && " compiler " build compiler/shared_tests/app.crips -o " shared-bin
+                                " && timeout 5 " shared-bin " > " shared-out))
+    (let shared-rc (system shared-cmd))
+    (let shared-text (read-text-or-empty shared-out))
+    (let shared-header (read-text-or-empty shared-head))
+    (if (and (== shared-rc 0)
+             (text-contains shared-header "DYN (Shared object file)")
+             (== shared-text "shared=42,14,13\n"))
+        (do
+          (println "PASS toolchain shared library")
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println "FAIL toolchain shared library")
+          (put! counter failures (+ (get counter failures) 1))))
+    (let dll-path "build/compiler-tests/winmath.dll")
+    (let dll-file-out (text-concat dll-path ".file"))
+    (let dll-objdump-out (text-concat dll-path ".objdump"))
+    (let dll-cmd (text-concat compiler " build --target windows --emit-dll compiler/windows_tests/lib/WinMath.crips -o " dll-path
+                             " && file " dll-path " > " dll-file-out
+                             " && objdump -p " dll-path " > " dll-objdump-out))
+    (let dll-rc (system dll-cmd))
+    (let dll-file-text (read-text-or-empty dll-file-out))
+    (let dll-objdump-text (read-text-or-empty dll-objdump-out))
+    (if (and (== dll-rc 0)
+             (text-contains dll-file-text "PE32+ executable for MS Windows")
+             (text-contains dll-file-text "DLL")
+             (text-contains dll-objdump-text "Export Directory")
+             (text-contains dll-objdump-text "WinMath.add-one"))
+        (do
+          (println "PASS toolchain windows dll")
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println "FAIL toolchain windows dll")
+          (put! counter failures (+ (get counter failures) 1)))))
+
+  (cane main () -> ()
+    (let args-list (args))
+    (let compiler (if (>= (len args-list) 2) (at args-list 1) "./build/crips"))
+    (make-dirs)
+    (var counter (Counter 0 0))
+    (check-list (list-dir "compiler/tests") compiler 0 counter)
+    (check-list (list-dir "compiler/tests/bad") compiler 1 counter)
+    (check-list (list-dir "examples") compiler 2 counter)
+    (check-list (list-dir "lib") compiler 3 counter)
+    (check-list (list-dir "apps") compiler 4 counter)
+    (check-list (list-dir "tools") compiler 5 counter)
+    (let probe (read-text-or-empty "build/compiler-tests/auto_join_probe.txt"))
+    (if (== probe "ok")
+        (do
+          (println "PASS auto-join probe file")
+          (put! counter passes (+ (get counter passes) 1)))
+        (do
+          (println "FAIL auto-join probe file missing or wrong")
+          (put! counter failures (+ (get counter failures) 1))))
+    (run-toolchain-checks compiler counter)
+    (println (format "passed=~a failed=~a" (get counter passes) (get counter failures)))
+    (if (> (get counter failures) 0)
+        (panic "test harness failures")
+        (println "all tests passed"))))

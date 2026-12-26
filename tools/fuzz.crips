@@ -1,0 +1,89 @@
+(set CripsFuzz
+  (export main)
+
+  (cane parse-pos ((s (view Text)) (fallback Int)) -> Int
+    (match (parse-int (text-trim s))
+      ((Ok n) (if (>= n 0) n fallback))
+      ((Err _) fallback)))
+
+  (cane lcg-value ((state Int)) -> Int
+    (% (+ (* state 1103515245) 12345) 2147483648))
+
+  (cane random-source ((seed Int) (index Int)) -> Text
+    (var state (% (+ (+ seed 1) (* index 7919)) 2147483648))
+    (var out "")
+    (let alphabet "() \n\t;\"#\\abcdefghijklmnopqrstuvwxyz0123456789->:+-*[]_.,")
+    (put! state (lcg-value state))
+    (let length (+ 8 (% state 384)))
+    (var i 0)
+    (while (< i length)
+      (put! state (lcg-value state))
+      (let pick (% state (text-len alphabet)))
+      (put! out (text-concat out (text-slice alphabet pick (+ pick 1))))
+      (put! i (+ i 1)))
+    out)
+
+  (cane valid-template ((seed Int) (index Int)) -> Text
+    (let mode (% (+ seed index) 4))
+    (if (== mode 0)
+        (format "(set Fuzz~a (export main) (cane main () -> () (println \"~a\")))\n"
+                index (/ (% seed 1000) 7))
+        (if (== mode 1)
+            (format "(set Fuzz~a\n  (export main)\n  (cane main () -> ()\n    (let values (list ~a ~a))\n    (println (format \"~a\" (len values)))))\n"
+                    index index (% index 13) (% index 29))
+            (if (== mode 2)
+                (format "(set Fuzz~a (export main) (cane broken () -> Int (missing-name-~a)) (cane main () -> () ()))\n"
+                        index index)
+                (format "(set Fuzz~a (export main) (cane main () -> () (if (== ~a ~a) (println \"ok\") (println \"no\"))))\n"
+                        index (% index 5) (% (+ index 1) 5))))))
+
+  (cane main () -> ()
+    (let argv (args))
+    (var compiler "./build/crips")
+    (var iterations 25)
+    (var seed 1)
+    (var i 1)
+    (while (< i (len argv))
+      (let arg (at argv i))
+      (if (text-starts-with arg "--iterations=")
+          (put! iterations (parse-pos (text-slice arg 13 (text-len arg)) 25))
+          (if (text-starts-with arg "--seed=")
+              (put! seed (parse-pos (text-slice arg 7 (text-len arg)) 1))
+              (if (or (== arg "-h") (== arg "--help"))
+                  (do
+                    (println "usage: fuzz [--iterations=N] [--seed=N] [compiler]")
+                    (return))
+                  (put! compiler arg))))
+      (put! i (+ i 1)))
+    (let mkdir-rc (system "mkdir -p build/fuzz"))
+    (var index 0)
+    (var accepted 0)
+    (var rejected 0)
+    (while (< index iterations)
+      (var source
+        (if (== (% index 2) 0)
+            (random-source seed index)
+            (valid-template seed index)))
+      (match (write-file "build/fuzz/case.crips" source)
+        ((Ok _) ())
+        ((Err err)
+          (println (format "fuzz setup error: ~a" (get err message)))
+          (panic "fuzz setup failed")))
+      (let cmd (format "timeout 2 ~a check build/fuzz/case.crips > build/fuzz/case.log 2>&1"
+                       compiler))
+      (let rc (system cmd))
+      (if (== rc 0)
+          (put! accepted (+ accepted 1))
+          (if (== rc 1)
+              (put! rejected (+ rejected 1))
+              (do
+                (let log (match (read-file "build/fuzz/case.log")
+                  ((Ok text) text)
+                  ((Err _) "")))
+                (println (format "FUZZ FAIL index=~a rc=~a seed=~a" index rc seed))
+                (println (format "source:\n~a" source))
+                (println (format "compiler output:\n~a" log))
+                (panic "fuzz failure"))))
+      (put! index (+ index 1)))
+    (println (format "FUZZ OK iterations=~a accepted=~a rejected=~a seed=~a"
+                     iterations accepted rejected seed))))

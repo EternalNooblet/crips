@@ -1,0 +1,93 @@
+(set Cli
+  (export Option Parsed parse option-value has-option? flag? positional-count positional)
+
+  (blueprint Option
+    (name Text)
+    (value Text))
+
+  (blueprint Parsed
+    (command Text)
+    (options (List Option))
+    (flags (List Text))
+    (positionals (List Text)))
+
+  (cane find-char ((s (view Text)) (target Int) (from Int)) -> Int
+    (var i from)
+    (var found -1)
+    (let n (text-len s))
+    (while (and (< i n) (< found 0))
+      (if (== (char-code (at s i)) target)
+          (put! found i)
+          ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane parse ((argv (view (List Text)))) -> Parsed
+    (var command "")
+    (var options (list))
+    (var flags (list))
+    (var positionals (list))
+    (var i 1)
+    (let n (len argv))
+    (while (< i n)
+      (let arg (at argv i))
+      (if (text-starts-with arg "--")
+          (do
+            (let body (text-slice arg 2 (text-len arg)))
+            (let eq (find-char body 61 0))
+            (if (>= eq 0)
+                (push! options
+                       (Option (text-slice body 0 eq)
+                               (text-slice body (+ eq 1) (text-len body))))
+                (push! flags body))
+            (put! i (+ i 1)))
+          (if (and (> (text-len arg) 1) (text-starts-with arg "-"))
+              (do
+                (push! flags (text-slice arg 1 (text-len arg)))
+                (put! i (+ i 1)))
+              (if (empty? command)
+                  (do
+                    (put! command (text-slice arg 0 (text-len arg)))
+                    (put! i (+ i 1)))
+                  (do
+                    (push! positionals arg)
+                    (put! i (+ i 1)))))))
+    (Parsed command options flags positionals))
+
+  (cane option-value ((p (view Parsed)) (name (view Text))) -> (Maybe Text)
+    (var found false)
+    (var result "")
+    (let opts (get p options))
+    (var i 0)
+    (while (and (< i (len opts)) (not found))
+      (let opt (at opts i))
+      (if (== (get opt name) name)
+          (do
+            (put! found true)
+            (put! result (text-slice (get opt value) 0 (text-len (get opt value)))))
+          ())
+      (put! i (+ i 1)))
+    (if found (Some result) (None)))
+
+  (cane has-option? ((p (view Parsed)) (name (view Text))) -> Bool
+    (match (option-value p name)
+      ((Some _) true)
+      ((None) false)))
+
+  (cane flag? ((p (view Parsed)) (name (view Text))) -> Bool
+    (var found false)
+    (let flags (get p flags))
+    (var i 0)
+    (while (and (< i (len flags)) (not found))
+      (if (== (at flags i) name) (put! found true) ())
+      (put! i (+ i 1)))
+    found)
+
+  (cane positional-count ((p (view Parsed))) -> Int
+    (len (get p positionals)))
+
+  (cane positional ((p (view Parsed)) (idx Int)) -> Text
+    (let items (get p positionals))
+    (if (or (< idx 0) (>= idx (len items)))
+        ""
+        (text-slice (at items idx) 0 (text-len (at items idx))))))

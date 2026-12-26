@@ -1,0 +1,83 @@
+(set TlsDemo
+  (export main)
+  (use Concurrency
+    (TcpListener TcpStream tcp-listen tcp-local-port tcp-accept tcp-connect tcp-close!))
+  (use Tls (TlsConnection tls-psk-client tls-psk-server tls-write tls-read tls-close))
+  (use Https (https-psk-get))
+  (use Http (status-code body))
+  (use Time (sleep))
+
+  (cane main () -> ()
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Int
+      (do
+        (let stream (tcp-accept listener))
+        (match (tls-psk-server stream "secret-psk")
+          ((Ok sconn)
+            (do
+              (var conn sconn)
+              (let got (match (tls-read conn 64)
+                ((Ok text) text)
+                ((Err err) "?")))
+              (tls-write conn (text-concat "echo:" got))
+              (let closed (tls-close conn))
+              (tcp-close! stream)
+              (if (== got "ping") 1 0)))
+          ((Err err)
+            (do
+              (println (format "tls-server-error=~a" (get err message)))
+              0)))))))
+    (sleep 20)
+    (let stream (tcp-connect "127.0.0.1" port))
+    (match (tls-psk-client stream "secret-psk" "localhost")
+      ((Ok cconn)
+        (do
+          (var conn cconn)
+          (let wrote (tls-write conn "ping"))
+          (let reply (match (tls-read conn 64)
+            ((Ok text) text)
+            ((Err err) (text-concat "error:" (get err message)))))
+          (let closed (tls-close conn))
+          (tcp-close! stream)
+          (println (format "tls=~a,~a" reply (await server)))
+          ()))
+      ((Err err)
+        (do
+          (println (format "tls-client-error=~a" (get err message)))
+          (tcp-close! stream)
+          (await server)
+          ())))
+    (let http-listener (tcp-listen 0))
+    (let http-port (tcp-local-port http-listener))
+    (let http-server (spawn (cane () -> Int
+      (do
+        (let stream (tcp-accept http-listener))
+        (match (tls-psk-server stream "secret-psk")
+          ((Ok sconn)
+            (do
+              (var conn sconn)
+              (let req (match (tls-read conn 2048)
+                ((Ok text) text)
+                ((Err err) "")))
+              (let response "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello, tls!")
+              (tls-write conn response)
+              (let closed (tls-close conn))
+              (tcp-close! stream)
+              (if (text-contains req "GET /hello") 1 0)))
+          ((Err err)
+            (do
+              (println (format "https-server-error=~a" (get err message)))
+              0)))))))
+    (sleep 20)
+    (match (https-psk-get "127.0.0.1" http-port "secret-psk" "/hello")
+      ((Ok response)
+        (println (format "https=~a,~a,~a"
+                         (status-code response)
+                         (body response)
+                         (await http-server))))
+      ((Err err)
+        (do
+          (println (format "https-client-error=~a" (get err message)))
+          (await http-server)
+          ())))))

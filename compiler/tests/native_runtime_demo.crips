@@ -1,0 +1,40 @@
+(set NativeRuntimeDemo
+  (export main)
+  (use SmartPointers
+    (CellInt cell-new cell-get cell-set!
+     ArenaInt arena-new arena-push! arena-get arena-len))
+  (use Concurrency
+    (MutexHandle mutex-new mutex-lock! mutex-unlock!
+     AtomicInt atomic-new atomic-load atomic-add!
+     ChannelInt chan-int-new chan-int-send! chan-int-recv))
+  (use Async (read-text-async write-text-async))
+  (use Crypto (sha-256))
+
+  (cane main () -> ()
+    (let cell (cell-new 4))
+    (let old (cell-get cell))
+    (cell-set! cell 9)
+    (let arena (arena-new))
+    (let pushed-a (arena-push! arena 7))
+    (let pushed-b (arena-push! arena 8))
+    (let mutex (mutex-new))
+    (let locked (mutex-lock! mutex))
+    (let unlocked (mutex-unlock! mutex))
+    (let atomic (atomic-new 10))
+    (atomic-add! atomic 5)
+    (let channel (chan-int-new))
+    (chan-int-send! channel 42)
+    (let received (chan-int-recv channel))
+    (let path "build/compiler-tests/native_runtime_demo.txt")
+    (match (write-text-async path "async-data")
+      ((Ok _) ())
+      ((Err err) (panic (get err message))))
+    (let content (match (read-text-async path)
+      ((Ok text) text)
+      ((Err err) "?")))
+    (println (format "cell=~a,~a arena=~a,~a,~a mutex=~a,~a atom=~a chan=~a async=~a sha=~a"
+                     old (cell-get cell)
+                     (arena-get arena 0) (arena-len arena) pushed-b
+                     locked unlocked (atomic-load atomic)
+                     received content
+                     (text-slice (sha-256 "abc") 0 8)))))

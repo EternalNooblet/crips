@@ -1,0 +1,6 @@
+; Blood comparison kernel (equivalent to benchmarks/bench_startup.crips).
+(set BenchStartup
+  (export main)
+
+  (cane main () -> ()
+    (println "ok")))

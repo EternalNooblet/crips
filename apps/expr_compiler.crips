@@ -1,0 +1,190 @@
+(set ExprCompiler
+  (export main)
+
+  (cane is-ws-code ((code Int)) -> Bool
+    (or (== code 32) (or (== code 9) (or (== code 10) (== code 13)))))
+
+  (cane skip-spaces ((s (view Text)) (pos Int)) -> Int
+    (var i pos)
+    (let n (text-len s))
+    (while (and (< i n) (is-ws-code (char-code (at s i))))
+      (put! i (+ i 1)))
+    i)
+
+  (cane parse-expr ((s (view Text)) (pos Int) (code (edit (List Int)))) -> Int
+    (var i (parse-term s pos code))
+    (var done false)
+    (let n (text-len s))
+    (while (not done)
+      (put! i (skip-spaces s i))
+      (if (>= i n)
+          (put! done true)
+          (do
+            (let ch (char-code (at s i)))
+            (if (== ch 43)
+                (do
+                  (put! i (parse-term s (+ i 1) code))
+                  (push! code 3))
+                (if (== ch 45)
+                    (do
+                      (put! i (parse-term s (+ i 1) code))
+                      (push! code 4))
+                    (put! done true))))))
+    i)
+
+  (cane parse-term ((s (view Text)) (pos Int) (code (edit (List Int)))) -> Int
+    (var i (parse-factor s pos code))
+    (var done false)
+    (let n (text-len s))
+    (while (not done)
+      (put! i (skip-spaces s i))
+      (if (>= i n)
+          (put! done true)
+          (do
+            (let ch (char-code (at s i)))
+            (if (== ch 42)
+                (do
+                  (put! i (parse-factor s (+ i 1) code))
+                  (push! code 5))
+                (if (== ch 47)
+                    (do
+                      (put! i (parse-factor s (+ i 1) code))
+                      (push! code 6))
+                    (if (== ch 37)
+                        (do
+                          (put! i (parse-factor s (+ i 1) code))
+                          (push! code 7))
+                        (put! done true)))))))
+    i)
+
+  (cane parse-factor ((s (view Text)) (pos Int) (code (edit (List Int)))) -> Int
+    (var i (skip-spaces s pos))
+    (let n (text-len s))
+    (if (>= i n)
+        (do
+          (println "parse error: unexpected end of input")
+          (panic "parse error"))
+        ())
+    (let ch (char-code (at s i)))
+    (if (== ch 40)
+        (do
+          (put! i (parse-expr s (+ i 1) code))
+          (put! i (skip-spaces s i))
+          (if (or (>= i n) (not (== (char-code (at s i)) 41)))
+              (do
+                (println "parse error: expected ')'")
+                (panic "parse error"))
+              ())
+          (+ i 1))
+        (if (and (>= ch 48) (<= ch 57))
+            (do
+              (var value 0)
+              (while (and (< i n)
+                          (and (>= (char-code (at s i)) 48)
+                               (<= (char-code (at s i)) 57)))
+                (put! value (+ (* value 10) (- (char-code (at s i)) 48)))
+                (put! i (+ i 1)))
+              (push! code 1)
+              (push! code value)
+              i)
+            (if (and (>= ch 97) (<= ch 122))
+                (do
+                  (push! code 2)
+                  (push! code (- ch 97))
+                  (+ i 1))
+                (if (== ch 45)
+                    (do
+                      (push! code 1)
+                      (push! code 0)
+                      (put! i (parse-factor s (+ i 1) code))
+                      (push! code 4)
+                      i)
+                    (do
+                      (let end (if (< (+ i 1) n) (+ i 1) n))
+                      (println (format "parse error near '~a'" (text-slice s i end)))
+                      (panic "parse error")))))))
+
+  (cane variable-values () -> (List Int)
+    (var values (list))
+    (var i 1)
+    (while (<= i 26)
+      (push! values i)
+      (put! i (+ i 1)))
+    values)
+
+  (cane run-vm ((code (view (List Int)))) -> Int
+    (let env (variable-values))
+    (var stack (list))
+    (var pc 0)
+    (let n (len code))
+    (while (< pc n)
+      (let op (at code pc))
+      (put! pc (+ pc 1))
+      (if (== op 0)
+          (put! pc n)
+          (if (== op 1)
+              (do
+                (push! stack (at code pc))
+                (put! pc (+ pc 1)))
+              (if (== op 2)
+                  (do
+                    (push! stack (at env (at code pc)))
+                    (put! pc (+ pc 1)))
+                  (do
+                    (if (< (len stack) 2)
+                        (do
+                          (println "vm error: stack underflow")
+                          (panic "vm error"))
+                        ())
+                    (let b (pop! stack))
+                    (let a (pop! stack))
+                    (if (== op 3)
+                        (push! stack (+ a b))
+                        (if (== op 4)
+                            (push! stack (- a b))
+                            (if (== op 5)
+                                (push! stack (* a b))
+                                (if (== op 6)
+                                    (if (== b 0)
+                                        (do
+                                          (println "vm error: division by zero")
+                                          (panic "vm error"))
+                                        (push! stack (/ a b)))
+                                    (if (== op 7)
+                                        (if (== b 0)
+                                            (do
+                                              (println "vm error: modulo by zero")
+                                              (panic "vm error"))
+                                            (push! stack (% a b)))
+                                        (do
+                                          (println (format "vm error: bad opcode ~a" op))
+                                          (panic "vm error"))))))))))))
+    (if (== (len stack) 0)
+        0
+        (at stack (- (len stack) 1))))
+
+  (cane join-ints ((values (view (List Int)))) -> Text
+    (var out "")
+    (var i 0)
+    (while (< i (len values))
+      (if (> i 0) (put! out (text-concat out " ")) ())
+      (put! out (text-concat out (format "~a" (at values i))))
+      (put! i (+ i 1)))
+    out)
+
+  (cane main () -> ()
+    (let argv (args))
+    (let expr (if (>= (len argv) 2) (at argv 1) "3 + 4 * (2 - 1)"))
+    (var code (list))
+    (let end (parse-expr expr 0 code))
+    (let trimmed (skip-spaces expr end))
+    (if (not (== trimmed (text-len expr)))
+        (do
+          (println (format "parse error near '~a'" (text-slice expr trimmed (text-len expr))))
+          (panic "parse error"))
+        ())
+    (push! code 0)
+    (let result (run-vm code))
+    (println (format "expr=~a" expr))
+    (println (format "bytecode=~a" (join-ints code)))
+    (println (format "result=~a" result))))

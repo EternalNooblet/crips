@@ -1,0 +1,91 @@
+(set BenchRunner
+  (export main)
+
+  (cane read-or-empty ((path (view Text))) -> Text
+    (match (read-file path)
+      ((Ok t) t)
+      ((Err _) "")))
+
+  (cane to-int ((s (view Text))) -> Int
+    (match (parse-int (text-trim s))
+      ((Ok n) n)
+      ((Err _) -1)))
+
+  (cane read-int ((path (view Text))) -> Int
+    (to-int (read-or-empty path)))
+
+  (cane has-blood () -> Bool
+    (== (system "command -v blood >/dev/null 2>&1") 0))
+
+  (cane measure-blood ((name (view Text)) (crips_compile Int) (crips_run Int) (crips_size Int)) -> Bool
+    (let src (text-concat "benchmarks/blood/" name ".blood"))
+    (let bin (text-concat "build/benchmarks/" name ".blood.bin"))
+    (let ctimefile (text-concat "build/benchmarks/" name ".blood.ctime"))
+    (let sizefile (text-concat "build/benchmarks/" name ".blood.size"))
+    (let rtimefile (text-concat "build/benchmarks/" name ".blood.rtime"))
+    (let outfile (text-concat "build/benchmarks/" name ".blood.out"))
+    (let ccmd (text-concat "s=$(date +%s%N); blood build " src " -o " bin "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " ctimefile "; exit $rc"))
+    (let crc (system ccmd))
+    (if (not (== crc 0))
+        (do
+          (println (text-concat "UNVERIFIED Blood comparison for " name " (blood build failed)"))
+          true)
+        (do
+          (let statrc (system (text-concat "stat -c%s " bin " > " sizefile)))
+          (let rcmd (text-concat "s=$(date +%s%N); timeout 30 " bin " > " outfile "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " rtimefile "; exit $rc"))
+          (let rrc (system rcmd))
+          (let bctime (read-int ctimefile))
+          (let bsize (read-int sizefile))
+          (let btime (read-int rtimefile))
+          (let ok (and (== rrc 0)
+                       (and (<= crips_run btime)
+                            (and (<= crips_size bsize) (<= crips_compile bctime)))))
+          (println (format "BLOOD ~a compile_ns=~a run_ns=~a size_bytes=~a gate=~a"
+                           name bctime btime bsize (if ok "PASS" "FAIL")))
+          ok)))
+
+  (cane run-bench ((name (view Text)) (compiler (view Text)) (blood_available Bool)) -> Bool
+    (let src (text-concat "benchmarks/" name ".crips"))
+    (let bin (text-concat "build/benchmarks/" name ".crips.bin"))
+    (let ctimefile (text-concat "build/benchmarks/" name ".ctime"))
+    (let sizefile (text-concat "build/benchmarks/" name ".size"))
+    (let rtimefile (text-concat "build/benchmarks/" name ".rtime"))
+    (let outfile (text-concat "build/benchmarks/" name ".out"))
+    (let ccmd (text-concat "s=$(date +%s%N); " compiler " " src " -o " bin "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " ctimefile "; exit $rc"))
+    (let crc (system ccmd))
+    (if (not (== crc 0))
+        (do (println (text-concat "FAIL compile " name)) false)
+        (do
+          (let statrc (system (text-concat "stat -c%s " bin " > " sizefile)))
+          (let rcmd (text-concat "s=$(date +%s%N); timeout 30 " bin " > " outfile "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " rtimefile "; exit $rc"))
+          (let rrc (system rcmd))
+          (let ctime (read-int ctimefile))
+          (let size (read-int sizefile))
+          (let rtime (read-int rtimefile))
+          (if (not (== rrc 0))
+              (do (println (text-concat "FAIL run " name)) false)
+              (do
+                (println (format "CRIPS ~a compile_ns=~a run_ns=~a size_bytes=~a" name ctime rtime size))
+                (if blood_available
+                    (measure-blood name ctime rtime size)
+                    true))))))
+
+  (cane main () -> ()
+    (let args-list (args))
+    (let compiler (if (>= (len args-list) 2) (at args-list 1) "./build/crips"))
+    (let mkdirrc (system "mkdir -p build/benchmarks"))
+    (let blood_ok (has-blood))
+    (if (not blood_ok)
+        (println "UNVERIFIED Blood gate: Blood compiler not found on PATH; benchmark kernels are prepared.")
+        (println "Blood compiler found; running Linux comparison gate."))
+    (let names (list "bench_loop" "bench_calls" "bench_alloc" "bench_startup"))
+    (var failures 0)
+    (var i 0)
+    (while (< i (len names))
+      (if (not (run-bench (at names i) compiler blood_ok))
+          (put! failures (+ failures 1))
+          ())
+      (put! i (+ i 1)))
+    (if (> failures 0)
+        (panic "benchmark failures")
+        (println "benchmark run complete"))))

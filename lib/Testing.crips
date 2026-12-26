@@ -1,0 +1,46 @@
+(set Testing
+  (export Suite suite-new pass! fail! check check-int check-text check-bool
+          suite-passed suite-failed suite-ok? suite-summary)
+
+  (blueprint Suite
+    (passed Int)
+    (failed Int))
+
+  (implement Copy Suite)
+
+  (cane suite-new () -> Suite
+    (Suite 0 0))
+
+  (cane pass! ((suite (edit Suite)) (name (view Text))) -> ()
+    (put! suite passed (+ (get suite passed) 1))
+    (println (text-concat "PASS " name)))
+
+  (cane fail! ((suite (edit Suite)) (name (view Text))) -> ()
+    (put! suite failed (+ (get suite failed) 1))
+    (println (text-concat "FAIL " name)))
+
+  (cane check ((suite (edit Suite)) (name (view Text)) (ok Bool)) -> Bool
+    (if ok
+        (do (pass! suite name) true)
+        (do (fail! suite name) false)))
+
+  (cane check-int ((suite (edit Suite)) (name (view Text)) (actual Int) (expected Int)) -> Bool
+    (check suite name (== actual expected)))
+
+  (cane check-text ((suite (edit Suite)) (name (view Text)) (actual (view Text)) (expected (view Text))) -> Bool
+    (check suite name (== actual expected)))
+
+  (cane check-bool ((suite (edit Suite)) (name (view Text)) (actual Bool) (expected Bool)) -> Bool
+    (check suite name (== actual expected)))
+
+  (cane suite-passed ((suite (view Suite))) -> Int
+    (get suite passed))
+
+  (cane suite-failed ((suite (view Suite))) -> Int
+    (get suite failed))
+
+  (cane suite-ok? ((suite (view Suite))) -> Bool
+    (== (get suite failed) 0))
+
+  (cane suite-summary ((suite (view Suite))) -> Text
+    (format "passed=~a failed=~a" (get suite passed) (get suite failed))))

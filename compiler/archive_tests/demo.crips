@@ -1,0 +1,5 @@
+(set ArchiveDemo
+  (export main)
+  (use ArchiveWidget (archive-add))
+  (cane main () -> ()
+    (println (format "archive=~a" (archive-add 4)))))

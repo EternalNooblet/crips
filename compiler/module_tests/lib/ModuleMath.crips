@@ -1,0 +1,6 @@
+(set ModuleMath
+  (export add-one pick)
+  (cane add-one ((x Int)) -> Int
+    (+ x 1))
+  (cane (pick T) ((a T) (b T) (which Bool)) -> T
+    (if which a b)))

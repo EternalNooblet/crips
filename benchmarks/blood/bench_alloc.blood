@@ -1,0 +1,16 @@
+; Blood comparison kernel (equivalent to benchmarks/bench_alloc.crips).
+(set BenchAlloc
+  (export main)
+
+  (cane main () -> ()
+    (var xs (list))
+    (var i 0)
+    (while (< i 100000)
+      (push! xs i)
+      (put! i (+ i 1)))
+    (var sum 0)
+    (put! i 0)
+    (while (< i (len xs))
+      (put! sum (+ sum (at xs i)))
+      (put! i (+ i 1)))
+    (println (format "n=~a sum=~a" (len xs) sum))))

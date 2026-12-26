@@ -1,0 +1,4 @@
+(set WinMath
+  (export add-one)
+  (cane add-one ((x Int)) -> Int
+    (+ x 1)))

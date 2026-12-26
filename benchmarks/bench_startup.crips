@@ -1,0 +1,5 @@
+(set BenchStartup
+  (export main)
+
+  (cane main () -> ()
+    (println "ok")))

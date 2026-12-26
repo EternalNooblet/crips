@@ -1,0 +1,19 @@
+(set SharedApp
+  (export main)
+  (cane main () -> ()
+    (let base (library-load "build/compiler-tests/libsharedmath.so"))
+    (if (< base 0)
+        (do
+          (println "shared-load-failed")
+          (panic "load failed"))
+        (do
+          (let fn (library-symbol base "SharedMath.double-it"))
+          (let fl (library-symbol base "SharedMath.label-len"))
+          (if (or (== fn 0) (== fl 0))
+              (do
+                (println "shared-symbol-failed")
+                (panic "symbol lookup failed"))
+              (println (format "shared=~a,~a,~a"
+                               (library-call1 fn 21)
+                               (library-call1 fn 7)
+                               (library-call1 fl 1))))))))

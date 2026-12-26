@@ -1,0 +1,8 @@
+(set ModuleApp
+  (export main)
+  (use ModuleMath (add-one pick))
+  (cane main () -> ()
+    (println (format "module=~a,~a,~a"
+                     (add-one 4)
+                     (pick 3 4 false)
+                     (pick "x" "y" false)))))

@@ -1,0 +1,72 @@
+(set Compression
+  (export rle-encode rle-decode compress decompress)
+
+  (cane rle-encode ((s (view Text))) -> Text
+    (let n (text-len s))
+    (if (== n 0)
+        ""
+        (do
+          (var out "")
+          (var start 0)
+          (var i 1)
+          (var cur (char-code (at s 0)))
+          (while (< i n)
+            (let code (char-code (at s i)))
+            (if (== code cur)
+                ()
+                (do
+                  (put! out (text-concat out
+                                         (format "~a:" (- i start))
+                                         (text-slice s start (+ start 1))))
+                  (put! start i)
+                  (put! cur code)))
+            (put! i (+ i 1)))
+          (put! out (text-concat out
+                                 (format "~a:" (- n start))
+                                 (text-slice s start (+ start 1))))
+          out)))
+
+  (cane rle-decode ((s (view Text))) -> (Outcome Text Problem)
+    (var out "")
+    (var err "")
+    (var i 0)
+    (let n (text-len s))
+    (while (and (< i n) (empty? err))
+      (var count 0)
+      (var digits 0)
+      (var reading true)
+      (while (and (< i n) reading)
+        (let code (char-code (at s i)))
+        (if (and (>= code 48) (<= code 57))
+            (do
+              (put! count (+ (* count 10) (- code 48)))
+              (put! digits (+ digits 1))
+              (put! i (+ i 1)))
+            (do
+              (put! reading false)
+              (if (== code 58)
+                  (put! i (+ i 1))
+                  (put! err "expected ':' in compressed stream")))))
+      (if (> digits 0)
+          ()
+          (if (empty? err) (put! err "missing run length") ()))
+      (if (empty? err)
+          (if (< i n)
+              (do
+                (let piece (text-slice s i (+ i 1)))
+                (var j 0)
+                (while (< j count)
+                  (put! out (text-concat out piece))
+                  (put! j (+ j 1)))
+                (put! i (+ i 1)))
+              (put! err "missing run character"))
+          ()))
+    (if (empty? err)
+        (Ok out)
+        (Err (problem err))))
+
+  (cane compress ((s (view Text))) -> Text
+    (rle-encode s))
+
+  (cane decompress ((s (view Text))) -> (Outcome Text Problem)
+    (rle-decode s)))

@@ -223,7 +223,7 @@
 
   (cane read-text-async-timeout ((path (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (read-text-start-timeout path timeout-ms))
-    (let out (match (job-await j)
+    (let out (match (job-await-timeout j timeout-ms)
       ((Ok _) (job-result-text j))
       ((Err e) (Err e))))
     (job-release! j)
@@ -231,13 +231,13 @@
 
   (cane write-text-async-timeout ((path (view Text)) (content (view Text)) (timeout-ms Int)) -> (Outcome () Problem)
     (let j (write-text-start-timeout path content timeout-ms))
-    (let out (job-await j))
+    (let out (job-await-timeout j timeout-ms))
     (job-release! j)
     out)
 
   (cane tcp-connect-async-timeout ((host (view Text)) (port Int) (timeout-ms Int)) -> (Outcome TcpStream Problem)
     (let j (tcp-connect-start-timeout host port timeout-ms))
-    (let out (match (job-await j)
+    (let out (match (job-await-timeout j timeout-ms)
       ((Ok _) (job-result-stream j))
       ((Err e) (Err e))))
     (job-release! j)
@@ -245,7 +245,7 @@
 
   (cane tcp-accept-async-timeout ((l (view TcpListener)) (timeout-ms Int)) -> (Outcome TcpStream Problem)
     (let j (tcp-accept-start-timeout l timeout-ms))
-    (let out (match (job-await j)
+    (let out (match (job-await-timeout j timeout-ms)
       ((Ok _) (job-result-stream j))
       ((Err e) (Err e))))
     (job-release! j)
@@ -253,13 +253,13 @@
 
   (cane tcp-send-async-timeout ((s (view TcpStream)) (data (view Text)) (timeout-ms Int)) -> (Outcome () Problem)
     (let j (tcp-send-start-timeout s data timeout-ms))
-    (let out (job-await j))
+    (let out (job-await-timeout j timeout-ms))
     (job-release! j)
     out)
 
   (cane tcp-recv-async-timeout ((s (view TcpStream)) (max-bytes Int) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (tcp-recv-start-timeout s max-bytes timeout-ms))
-    (let out (match (job-await j)
+    (let out (match (job-await-timeout j timeout-ms)
       ((Ok _) (job-result-text j))
       ((Err e) (Err e))))
     (job-release! j)
@@ -300,7 +300,7 @@
 
   (cane udp-send-async-timeout ((s (view UdpSocket)) (host (view Text)) (port Int) (data (view Text)) (timeout-ms Int)) -> (Outcome () Problem)
     (let j (udp-send-start-timeout s host port data timeout-ms))
-    (let out (job-await j))
+    (let out (job-await-timeout j timeout-ms))
     (job-release! j)
     out)
 
@@ -314,7 +314,7 @@
 
   (cane udp-recv-async-timeout ((s (view UdpSocket)) (max-bytes Int) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (udp-recv-start-timeout s max-bytes timeout-ms))
-    (let out (match (job-await j)
+    (let out (match (job-await-timeout j timeout-ms)
       ((Ok _) (job-result-text j))
       ((Err e) (Err e))))
     (job-release! j)
@@ -336,7 +336,7 @@
 
   (cane dns-resolve-timeout ((host (view Text)) (timeout-ms Int)) -> (Outcome Text Problem)
     (let j (dns-resolve-start-timeout host timeout-ms))
-    (let out (match (job-await j)
+    (let out (match (job-await-timeout j timeout-ms)
       ((Ok _) (job-result-text j))
       ((Err e) (Err e))))
     (job-release! j)

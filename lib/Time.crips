@@ -1,0 +1,32 @@
+(set Time
+  (export Stopwatch stopwatch-new stopwatch-elapsed
+          milliseconds microseconds sleep elapsed-ms sleep-until)
+
+  (blueprint Stopwatch
+    (started Int))
+
+  (implement Copy Stopwatch)
+
+  (cane milliseconds () -> Int
+    (monotonic-ms))
+
+  (cane microseconds () -> Int
+    (monotonic-us))
+
+  (cane sleep ((ms Int)) -> ()
+    (sleep-ms ms))
+
+  (cane elapsed-ms ((started Int)) -> Int
+    (- (monotonic-ms) started))
+
+  (cane stopwatch-new () -> Stopwatch
+    (Stopwatch (monotonic-ms)))
+
+  (cane stopwatch-elapsed ((s (view Stopwatch))) -> Int
+    (- (monotonic-ms) (get s started)))
+
+  (cane sleep-until ((deadline Int)) -> ()
+    (let now (monotonic-ms))
+    (if (< now deadline)
+        (sleep-ms (- deadline now))
+        ())))

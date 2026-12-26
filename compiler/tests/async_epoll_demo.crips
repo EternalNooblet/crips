@@ -1,0 +1,77 @@
+(set AsyncEpollDemo
+  (export main)
+  (use Concurrency
+    (TcpListener TcpStream tcp-listen tcp-local-port tcp-close!))
+  (use Async
+    (AsyncJob
+     tcp-accept-async tcp-connect-async tcp-send-async tcp-recv-async
+     tcp-accept-start tcp-connect-start tcp-send-start tcp-recv-start
+     udp-bind udp-local-port udp-close! udp-send-async
+     udp-recv-async-timeout udp-recv-start
+     job-status job-done? job-try-await job-await job-await-timeout
+     job-cancel! job-release! job-error job-result-text job-result-stream))
+  (use Time (sleep))
+
+  (cane serve ((listener (view TcpListener))) -> Int
+    (match (tcp-accept-async listener)
+      ((Ok stream)
+        (do
+          (let got (tcp-recv-async stream 4))
+          (let text (match got ((Ok value) value) ((Err err) "?")))
+          (tcp-send-async stream "pong")
+          (tcp-close! stream)
+          (if (== text "ping") 1 0)))
+      ((Err err) 0)))
+
+  (cane main () -> ()
+    (let listener (tcp-listen 0))
+    (let port (tcp-local-port listener))
+    (let server (spawn (cane () -> Int (serve listener))))
+    (sleep 10)
+    (match (tcp-connect-async "127.0.0.1" port)
+      ((Ok stream)
+        (do
+          (let send-result (tcp-send-async stream "ping"))
+          (let recv-result (tcp-recv-async stream 4))
+          (let text (match recv-result ((Ok value) value) ((Err err) "?")))
+          (tcp-close! stream)
+          (let joined (await server))
+          (println (format "tcp=~a,~a,~a"
+                           (match send-result ((Ok _) "ok") ((Err err) "err"))
+                           text joined))))
+      ((Err err) (println (format "tcp-error=~a" (get err message)))))
+    (match (udp-bind 0)
+      ((Ok sock1)
+        (match (udp-bind 0)
+          ((Ok sock2)
+            (do
+              (let port2 (udp-local-port sock2))
+              (let recv-job (udp-recv-start sock2 16))
+              (let pending-status (job-status recv-job))
+              (let pending-done (job-done? recv-job))
+              (let try-result (match (job-try-await recv-job)
+                ((Ok ready) (if ready "true" "false"))
+                ((Err err) "err")))
+              (udp-send-async sock1 "127.0.0.1" port2 "dgram")
+              (job-await recv-job)
+              (let message (match (job-result-text recv-job)
+                ((Ok value) value)
+                ((Err err) "?")))
+              (job-release! recv-job)
+              (println (format "udp=~a,~a,~a" pending-status pending-done message))
+              (let cancel-job (udp-recv-start sock2 8))
+              (let cancel-before (job-status cancel-job))
+              (let cancelled (job-cancel! cancel-job))
+              (let cancel-error (job-error cancel-job))
+              (job-release! cancel-job)
+              (println (format "cancel=~a,~a,~a" cancel-before cancelled cancel-error))
+              (let timed (udp-recv-async-timeout sock2 8 20))
+              (let timeout-message (match timed
+                ((Ok value) "unexpected-data")
+                ((Err err) (get err message))))
+              (println (format "timeout=~a" timeout-message))
+              (udp-close! sock1)
+              (udp-close! sock2)
+              ()))
+          ((Err err) (println (format "udp-bind-error=~a" (get err message))))))
+      ((Err err) (println (format "udp-bind-error=~a" (get err message)))))))

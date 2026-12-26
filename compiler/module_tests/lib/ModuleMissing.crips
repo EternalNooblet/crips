@@ -1,0 +1,4 @@
+(set ModuleMissing
+  (export missing-value)
+  (cane missing-value ((x Int)) -> Int
+    (+ x 100)))

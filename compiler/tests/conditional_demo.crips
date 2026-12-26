@@ -1,0 +1,10 @@
+(set ConditionalDemo
+  (export main)
+  (cfg linux
+    (cane platform-name () -> Text
+      "linux"))
+  (cfg windows
+    (cane platform-name () -> Text
+      "windows"))
+  (cane main () -> ()
+    (println (format "platform=~a" (platform-name)))))

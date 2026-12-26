@@ -1,0 +1,37 @@
+(set Logging
+  (export Logger logger-new logger-level
+          level-debug level-info level-warn level-error
+          log-debug log-info log-warn log-error log-message)
+
+  (blueprint Logger
+    (minimum Int))
+
+  (implement Copy Logger)
+
+  (cane level-debug () -> Int 0)
+  (cane level-info () -> Int 1)
+  (cane level-warn () -> Int 2)
+  (cane level-error () -> Int 3)
+
+  (cane logger-new ((minimum Int)) -> Logger
+    (Logger minimum))
+
+  (cane logger-level ((logger (view Logger))) -> Int
+    (get logger minimum))
+
+  (cane log-message ((logger (view Logger)) (level Int) (label (view Text)) (message (view Text))) -> ()
+    (if (>= level (get logger minimum))
+        (println (format "[~a t=~a] ~a" label (monotonic-ms) message))
+        ()))
+
+  (cane log-debug ((logger (view Logger)) (message (view Text))) -> ()
+    (log-message logger 0 "debug" message))
+
+  (cane log-info ((logger (view Logger)) (message (view Text))) -> ()
+    (log-message logger 1 "info" message))
+
+  (cane log-warn ((logger (view Logger)) (message (view Text))) -> ()
+    (log-message logger 2 "warn" message))
+
+  (cane log-error ((logger (view Logger)) (message (view Text))) -> ()
+    (log-message logger 3 "error" message)))
