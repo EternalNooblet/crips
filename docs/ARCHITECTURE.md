@@ -139,17 +139,21 @@ profile tools).
 
 ### 1.2 Crips-written compiler
 
-`compiler/compiler.crips` is the primary crips-written self-hosted compiler. It
+`compiler/compiler.crips` is the primary crips-written native compiler. It
 emits C11, embeds the runtime (`compiler/crips_rt.c` plus
 `compiler/crips_rt_async.c`, located deterministically from the input path or
 working directory), and invokes clang. `bash compiler/build.sh` runs the Rust
 seed in `compiler-rust/` as stage0 only → stage1 → stage2 → stage3 bootstrap and
 verifies stage2 = stage3 byte-identical; `compiler/tests/run.sh` covers valid
-demos, the seed-surface conformance fixtures, and all compile-fail diagnostics.
-`tests/run_selfhost_parity.sh` compares the self-hosted compiler against the
-Rust seed across conformance, native, native-fail, compile-fail, examples, and
-all `lib/` sets. `docs/SPEC.md` §16.4 records the implemented behavior and
-approved CLI/runtime replacement details.
+demos, 20 conformance fixtures, compiler-local rejects, and all compile-fail
+diagnostics. `tests/run_selfhost_parity.sh` compares the self-hosted compiler
+against the Rust seed across conformance, native, native-fail, compile-fail,
+examples, and all `lib/` sets, though its library checks only import each set and
+rejection checks match diagnostic substrings. `docs/SPEC.md` §16.4 records the
+implemented behavior and current parity gaps: token-based checking with
+large-function/program fallbacks, panic-string diagnostics without source spans,
+partial CTFE/macro parity, no self-hosted interpreter, and runtime-exit
+reclamation for some temporaries.
 
 ### 1.3 Performance requirement
 
@@ -182,10 +186,12 @@ times with all five workloads ahead of both baselines.
 5. **Standard library sets** (`lib/*.crips`) — trusted wrappers around `extern`
    C runtime primitives. Safe wrappers are expected to uphold their contracts;
    their unsafe bodies are the documented unsafe boundary.
-6. **Crips-written compiler and runtime** (`compiler/`) — primary
-   implementation of the seed surface (see `docs/SPEC.md` §16.4); its guarantees
-   rest on its own checker/runtime and the parity, sanitizer, fixed-point, and
-   benchmark gates, not on the Rust seed.
+6. **Crips-written compiler and runtime** (`compiler/`) — primary native
+   implementation with a broad port of the seed surface and a verified
+   self-hosting fixed point (see `docs/SPEC.md` §16.4–§16.5). Full semantic/
+   diagnostic/CTFE/macro/interpreter parity with the seed is not yet established.
+   Its safety guarantees rest on its own token-based checks, runtime, tests,
+   sanitizers, fixed point, and benchmark gates, not on the Rust seed.
 
 ### 2.2 Safety properties
 
@@ -809,14 +815,16 @@ How the evidence maps to claims:
   (arithmetic overflow/zero/`MIN/-1`/`MIN% -1`/`MIN / -1`/abs/shift counts/
   float-to-int/char/bool conversions, array bounds, loop move rejection,
   RefCell borrow conflict, await-twice, static error-exit drop).
-- **Compiler tests**: 23 valid programs exercise loops, records/choices,
-  imports, prelude, generics/contracts/defaults/generic impls, closures
-  (including lifecycle/mutable cells/list ops/record fields/view origins),
-  shared tasks/task pool/auto-join, path/match/loop-fixed-point moves, NLL/view
-  origins, Copy/ownership, macros, unreachable code; 48 rejected programs cover
-  type/name/arity/field/break/generic/immutable/missing-contract, move
-  path/arm/guard/loop/break/continue/take-view, view escapes/aliases/regions/
-  stored/conditional conflicts, unreachable code, and Copy validation.
+- **Compiler tests**: 23 valid/conformance runs plus 20 seed conformance files
+  exercise loops, records/choices, imports, prelude, generics/contracts/defaults/
+  generic impls, closures (including lifecycle/mutable cells/list ops/record
+  fields/view origins), shared tasks/task pool/auto-join, path/match/loop-fixed-
+  point moves, NLL/view origins, Copy/ownership, macros, unreachable code, and
+  advanced type/checker conformance. All 129 `tests/compile_fail` cases plus 48
+  compiler-local rejected programs cover rejections (177 total). Coverage is
+  still partial for parity: only 20 of 73 conformance files run here, and the
+  parity script checks all conformance files but only imports each library set
+  and matches diagnostic substrings.
 - **Sanitizer evidence:** every native fixture and `native_fail` run is
   instrumented with ASan+UBSan by default (`address,undefined`, leak detection,
   abort on error) and passes `127/0`; `CRIPS_SANITIZE=thread` runs the same suite
@@ -901,10 +909,11 @@ OS `getaddrinfo` uninterruptibility; shared mutable capture interior-mutation
 caveat; CTFE composite values rerun at deterministic startup/native limits and
 no static drops on panic; dynamic-dispatch escaped-handle copy fallback and
 `Self`-return rejection; lock poisoning not modeled; crips-compiler guarantees
-limited to its subset (item-2 port delta in SPEC §16.5); TSan/loom-style
-exhaustive concurrency verification absent; C argument evaluation order
-unspecified; raw `alloc` memory untracked; panic cleanup not guaranteed; 256 KiB
-task stacks can overflow under deep task recursion.
+limited to its documented surface/tests with full seed parity still open
+(§16.4–§16.5 of `SPEC.md`); TSan/loom-style exhaustive concurrency verification
+absent; C argument evaluation order unspecified; raw `alloc` memory untracked;
+panic cleanup not guaranteed; 256 KiB task stacks can overflow under deep task
+recursion.
 
 ## 7. Documentation maintenance
 

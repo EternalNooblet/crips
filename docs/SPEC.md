@@ -13,8 +13,11 @@ the safety argument, assumptions, and verification evidence, and
 Normative terms: **must** / **must not** describe required behaviour of the
 language implementation; **may** describes implementation latitude. "Seed
 implementation" means the Rust compiler plus interpreter/native backend.
-`compiler/compiler.crips` is the primary crips-written self-hosted compiler
-with full seed-surface parity (see §16.4).
+`compiler/compiler.crips` is the primary crips-written native compiler and
+reaches a verified self-hosting fixed point with broad feature coverage. It does
+not yet have demonstrated full seed-surface parity: its checker/diagnostics,
+macro evaluator/hygiene, CTFE, and interpreter support remain partial (see
+§16.4–§16.5 and the language plan's remaining work).
 
 ---
 
@@ -1414,15 +1417,18 @@ each test; tests must evaluate to `()`.
 
 ### 16.4 Crips-written compiler
 
-`compiler/compiler.crips` is the primary crips-written self-hosted compiler. It
-compiles crips, including its own source, to C11 and invokes clang; the runtime
-(`compiler/crips_rt.c` with `compiler/crips_rt_async.c`) is deterministically
-located and embedded into generated C, so builds do not depend on `-I compiler`
-or a fixed working directory. It implements the seed language/checker surface,
-dynamic `any` contracts, visibility/unsafe gating, error conversion,
-const/static validation, macro definition-site hygiene, generics/impl
-coherence, closures/guards/tasks/async/concurrency/I/O, collections/smart
-pointers/SIMD/inline asm, and compiles all `lib/` sets and examples.
+`compiler/compiler.crips` is the primary crips-written native compiler and
+self-hosting target. It compiles crips, including its own source, to C11 and
+invokes clang; the runtime (`compiler/crips_rt.c` with
+`compiler/crips_rt_async.c`) is deterministically located and embedded into
+generated C, so builds do not depend on `-I compiler` or a fixed working
+directory. It has broad coverage of the language surface: dynamic `any`
+contracts, visibility and unsafe gating, error conversion, const/static
+validation and startup ordering, macros, generics/impl coherence,
+closures/guards/tasks/async/concurrency/I/O, collections/smart
+pointers/SIMD/inline asm, and compiles all `lib/` sets and examples. Full
+seed parity is not yet established; the current implementation limits are
+listed at the end of this subsection and in the language plan.
 
 **Bootstrap fixed point.** `bash compiler/build.sh` builds the Rust seed in
 `compiler-rust/` if needed, compiles `compiler/compiler.crips` to produce
@@ -1434,12 +1440,12 @@ current snapshot).
 **Compiler tests.** `bash compiler/tests/run.sh` runs the valid demo programs
 plus seed-surface conformance fixtures and rejects `compiler/tests/bad/*` and
 all `tests/compile_fail/*` cases with the expected diagnostics. The latest
-snapshot reports `23 run, 20 conformance, 177 rejected, 0 failed`. Full
-Rust-vs-selfhost output/exit-code parity is available via
+snapshot reports `23 run, 20 conformance, 177 rejected, 0 failed`. A Rust-vs-selfhost output/exit-code comparison harness is available via
 `tests/run_selfhost_parity.sh` across `conformance`, `native`, `native-fail`,
-`compile-fail`, `examples`, and `lib`.
+`compile-fail`, `examples`, and `lib`; its `lib` category only imports each set,
+and rejection checks compare diagnostic substrings rather than full diagnostics.
 
-**Supported subset:**
+**Implemented self-hosted surface (partial parity):**
 
 - Bare top-level declarations and `(set Name ...)` wrappers with multiple
   declarations. Export visibility and qualified/private namespace rules are
@@ -1463,12 +1469,14 @@ Rust-vs-selfhost output/exit-code parity is available via
   return/binding type; closure type syntax.
 - Top-level `const`, records/choices, contracts/implementations, and macros
   (including `syntax` alias) with quote/quasiquote/unquote/splicing sugar.
-- Macros: pure syntax evaluator supporting quote/quasiquote/unquote/splicing,
-  conditionals/blocks/let, list/text/atom helpers, `gensym`, arithmetic and
-  comparisons, macro recursion, nested quasiquote depth, and typed/moded binder
-  renaming; free template identifiers are definition-site resolved with
-  unbound-definition-site diagnostics. Fuel limit 100000 and expansion depth
-  limit 128.
+- Macros (partial): a fixed pure syntax evaluator supporting
+  quote/quasiquote/unquote/splicing, conditionals/blocks/`let`, `list`/`cons`/
+  `append`/`len`, arithmetic and comparisons, and `gensym`, with fuel limit
+  100000 and expansion depth limit 128. It does not yet provide the seed's full
+  macro helper surface (text/list/atom helpers, full nested quasiquote depth,
+  or macro-local helper recursion); binder renaming is partial, and an
+  identifier unbound at macro definition time can resolve to a caller binding
+  if that lookup succeeds. These are open parity gaps.
 - Closures and first-class canes: anonymous lambdas and named canes as values;
   immutable captures snapshotted/cloned into refcounted closure environments
   with generated `__ClEnvDrop` destructors; outer mutable `var` captures
@@ -1513,7 +1521,30 @@ Rust-vs-selfhost output/exit-code parity is available via
   declarations/fields/cases, non-exhaustive matches, invalid `break`/`continue`,
   missing contract methods, immutable `put!`, Copy validation, move/view
   diagnostics, and unreachable code are emitted as `panic: <message>` with
-  nonzero exit.
+  nonzero exit (no source line/column spans).
+
+**Current self-hosted limitations (not seed parity):**
+
+- Tokens carry text only (no source spans), so diagnostics have no source
+  locations and are mostly panic strings rather than the seed's structured
+  diagnostics.
+- Type/ownership checking is token-based rather than the seed's typed AST
+  analysis. Safety analysis is skipped for functions over 3000 tokens and
+  programs over 30000 flattened tokens; the fallback retains checks but does not
+  establish checker equivalence.
+- `const`/`static` checking is token-based validation plus deterministic
+  topological runtime startup construction. It is not the seed's CTFE
+  evaluation and does not enforce the seed's step/depth/value-size limits.
+- The macro evaluator and hygiene are partial as listed above.
+- There is no self-hosted interpreter. Some expression temporaries (for example
+  match scrutinee copies and cloned boxed-record field reads) rely on runtime-exit
+  reclamation rather than dedicated drop guards.
+- Parity tests are incomplete: only 20 of 73 conformance files run in
+  `compiler/tests/run.sh`; `tests/run_selfhost_parity.sh` checks all
+  conformance files but only imports each library set, and compile-fail checks
+  compare expected diagnostic substrings. Default test scripts prefer
+  `build/cripsc2` when present, whose `--interp` runs natively; set `CRIPS_BIN`
+  to the Rust seed to exercise interpreter checks.
 
 **Crips-compiler CLI and replacement behaviors:**
 
@@ -1533,7 +1564,7 @@ Rust-vs-selfhost output/exit-code parity is available via
   requested. The self-hosted safety analyzer elides checked `+`/`-`/`*` only
   for interval-proven operations; functions with bodies over 3000 tokens,
   programs over 30000 flattened tokens, or unsupported forms retain all checks.
-- The runtime is a feature-parity self-hosted port split across
+- The runtime is a broad self-hosted port split across
   `compiler/crips_rt.c` and `compiler/crips_rt_async.c` rather than the literal
   seed `runtime.c` text; it covers collections, smart pointers/locks/guards,
   closures, formatting, tasks/cancellation/async I/O, networking/DNS, and
@@ -1541,14 +1572,18 @@ Rust-vs-selfhost output/exit-code parity is available via
 
 ### 16.5 Crips-compiler port delta
 
-The seed-only surfaces tracked by the completion plan (associated types and
-projections, dynamic `any`, `(Contract::method ...)`, coherence and ambiguity
-diagnostics, private fields/cases and visibility, `Error-From` conversion,
-cancellation/guards/locks, definition-site macro hygiene, const/static
-validation and deterministic initialization, `Task` annotations, recursive
-layout diagnostics, checked arithmetic/SIMD/asm, stdlib/async/concurrency) are
-ported to `compiler/compiler.crips`; the Rust seed remains only as bootstrap
-stage0 and parity oracle.
+The surfaces tracked by the completion plan (associated types and projections,
+dynamic `any`, `(Contract::method ...)`, coherence and ambiguity checks, private
+fields/cases and visibility, `Error-From` conversion, cancellation/guards/locks,
+macro definition-site hygiene, const/static validation and deterministic startup
+initialization, `Task` annotations, recursive layout diagnostics, checked
+arithmetic/SIMD/asm, stdlib/async/concurrency) have corresponding implementations
+in `compiler/compiler.crips`. Equivalent behavior is not yet established for all
+of them: see the current self-hosted limitations in §16.4 (no source-located
+diagnostics, token-based checks and analysis fallbacks, partial CTFE/macro
+parity, no interpreter, incomplete parity evidence). The Rust seed remains the
+bootstrap stage0, interpreter, and parity oracle until the acceptance gaps in
+the language plan are closed.
 
 ---
 
@@ -1625,28 +1660,33 @@ cases) are implemented, documented, and covered by the test suites listed in
    detection) and supports `CRIPS_SANITIZE=thread` for TSan. Sanitizer results
    are empirical evidence, not a proof; `LeakFree` still relies on
    `crips_runtime_cleanup` at exit as a safety net.
-10. **Crips-written compiler.** `compiler/` is the primary self-hosted compiler
-    and reaches a verified byte-identical stage2 = stage3 fixed point. It
-    implements the full seed surface, checker diagnostics (including export
-    visibility, unsafe gating, dynamic `any` contracts, generic/coherent impls,
-    const/static validation, macro definition-site hygiene, and path-precise
-    NLL view/borrow checks), stdlib sets, examples, concurrency/async/I/O, and
-    SIMD, with parity against the Rust seed over `tests/conformance`,
-    `tests/native`, `tests/native_fail`, `tests/compile_fail`, `examples`, and
-    `lib`. The Rust compiler remains only as bootstrap seed/oracle.
-    Approved replacement behaviors for the self-hosted CLI: `test` always uses
-    the native test harness and ignores `--interp`; `run` ignores `--interp`
-    and runs natively; `check` validates the front end and prints `ok` on
-    success; the runtime C source is embedded into generated C by locating
-    `compiler/crips_rt.c` (and `crips_rt_async.c`) from the input file's
-    ancestor directories or the current directory, so builds do not require
-    `-I compiler` or a fixed working directory; set lookup searches from the
-    input file's ancestor directories for `<Set>.crips` / `lib/<Set>.crips`
-    and then the working directory's `lib/`, with `Prelude` flattened first;
-    `profile` reports binary size and `size` sections rather than DWARF
-    section parsing. The self-hosted runtime is a feature-parity port of the
-    seed runtime (split across `compiler/crips_rt.c` and
-    `compiler/crips_rt_async.c`), not the same file text as the seed runtime.
+10. **Crips-written compiler.** `compiler/` is the primary native compiler and
+    reaches a verified byte-identical stage2 = stage3 fixed point. It implements a
+    broad surface (sets/imports/visibility, blueprints/contracts/associated
+    types, dynamic `any`, generic/coherent impls, closures/tasks/cancellation,
+    concurrency/async/I/O, locks/guards, unsafe gating, SIMD/asm, smart
+    pointers/collections, stdlib sets), but full seed parity is not yet
+    established. Open limitations: no source-located diagnostics (panic strings);
+    token-based type/ownership checks with safety analysis skipped for functions
+    over 3000 tokens/programs over 30000 flattened tokens; const/static token
+    validation plus runtime startup init rather than true CTFE; partial macro
+    evaluator/hygiene; no interpreter; some expression temporaries reclaimed only
+    at runtime exit; and incomplete parity tests (20/73 conformance files in
+    `compiler/tests/run.sh`, library parity only imports sets, rejection checks
+    are substring-based). The Rust compiler remains the bootstrap stage0,
+    interpreter, and parity oracle. Approved self-hosted CLI replacement
+    behaviors: `test` always uses the native test harness and ignores
+    `--interp`; `run` ignores `--interp` and runs natively; `check` validates the
+    front end and prints `ok` on success; the runtime C source is embedded into
+    generated C by locating `compiler/crips_rt.c` (and `crips_rt_async.c`) from
+    the input file's ancestor directories or the current directory, so builds do
+    not require `-I compiler` or a fixed working directory; set lookup searches
+    from the input file's ancestor directories for `<Set>.crips` /
+    `lib/<Set>.crips` and then the working directory's `lib/`, with `Prelude`
+    flattened first; `profile` reports binary size and `size` sections rather
+    than DWARF section parsing. The self-hosted runtime is a broad port split
+    across `compiler/crips_rt.c` and `compiler/crips_rt_async.c`, not the same
+    file text as the seed runtime.
 11. **No complete mechanized formal soundness/1.0 proof.** The safety case is
     an engineering argument plus tests and sanitizer evidence. Shared mutable
     capture cells synchronize whole-variable reads/`put!` but not concurrent
@@ -1655,4 +1695,5 @@ cases) are implemented, documented, and covered by the test suites listed in
     from the interpreter's left-to-right order; raw `alloc` memory is untracked;
     panics skip cleanup; 256 KiB task stacks can overflow under deep recursion;
     TSan/loom-style exhaustive verification is absent; crips-compiler guarantees
-    are limited to its documented subset/tests.
+    are limited to its documented surface and tests, with full seed parity still
+    open.

@@ -7,7 +7,7 @@
 - **Set** — a module and compilation unit.
 - **Territory** — an inferred lifetime, ownership, and task region.
 
-The crips-written compiler (`compiler/`) is the primary compiler: it implements the full language surface, checker, diagnostics, runtime, stdlib, concurrency/async, SIMD, and reaches a verified byte-identical stage2 = stage3 fixed point. The Rust seed compiler (`compiler-rust/`) remains only as the bootstrap seed/oracle and reference implementation, with its own interpreter used for cross-checking. The language includes hygienic compile-time macros, generics with contracts, exhaustive pattern matching, `Outcome` errors with `?`, hidden-lifetime `view`/`edit`/`take` modes, deterministic cleanup, closures with mutable capture cells, structured stackful tasks with a work-stealing runtime, unsafe raw pointers/intrinsics/inline asm, compiler-native arrays/smart pointers/collections/SIMD, and 29 standard-library sets plus `Prelude`.
+The crips-written compiler (`compiler/`) is the primary native compiler: it has broad language/checker/runtime/stdlib/concurrency/async/SIMD coverage and reaches a verified byte-identical stage2 = stage3 fixed point. Full seed parity is not yet established (checker/diagnostic equivalence, CTFE, macro coverage/hygiene, interpreter support, and parity-test breadth remain open; see `docs/plans/crips-language-plan.md`). The Rust seed compiler (`compiler-rust/`) remains the stage0 bootstrap, interpreter, and parity oracle. The language includes hygienic compile-time macros, generics with contracts, exhaustive pattern matching, `Outcome` errors with `?`, hidden-lifetime `view`/`edit`/`take` modes, deterministic cleanup, closures with mutable capture cells, structured stackful tasks with a work-stealing runtime, unsafe raw pointers/intrinsics/inline asm, compiler-native arrays/smart pointers/collections/SIMD, and 29 standard-library sets plus `Prelude`.
 
 ## Speed and size requirement
 
@@ -55,15 +55,15 @@ Native `run`/`build` accept `--sanitize` (equivalent to `--sanitize=address,unde
 
 ## Repository layout
 
-- `compiler/` — primary crips-written compiler (`compiler/compiler.crips`) and runtime (`compiler/crips_rt.c`, `compiler/crips_rt_async.c`), bootstrap script (`compiler/build.sh`), and compiler tests (`compiler/tests/`). It compiles crips, including its own source, to a verified stage2 = stage3 fixed point with full seed-surface parity and embeds the runtime into generated C.
-- `compiler-rust/` — Rust bootstrap seed/oracle: reader, hygienic macro expander, type/contract checker, ownership checker, range optimizer, interpreter, native backend, and benchmark/profile tools; stage0-only for bootstrapping and parity reference.
+- `compiler/` — primary crips-written compiler (`compiler/compiler.crips`) and runtime (`compiler/crips_rt.c`, `compiler/crips_rt_async.c`), bootstrap script (`compiler/build.sh`), and compiler tests (`compiler/tests/`). It compiles crips, including its own source, to a verified stage2 = stage3 fixed point with broad seed-surface coverage and embeds the runtime into generated C; full parity remains open in the language plan.
+- `compiler-rust/` — Rust bootstrap seed/oracle and interpreter: reader, hygienic macro expander, type/contract checker, ownership checker, range optimizer, interpreter, native backend, and benchmark/profile tools; stage0 and parity/interpreter reference.
 - `lib/` — standard library sets in crips (30 `.crips` files including `Prelude`: 29 sets plus the prelude).
 - `examples/` — runnable programs (bank, macros, shapes, stacks, tasks, word count, stdlib demo).
 - `tests/` — conformance tests, compile-fail cases, native semantic fixtures, and native_fail cases.
 - `benchmarks/` — Blood, Rust and crips workloads, harness, raw results and report.
 - `website/` — project website (`index.html`, `styles.css`, `app.js`, and `assets/`).
 - `docs/` — documentation:
-  - `docs/SPEC.md` — implemented language specification, CLI, standard library, and crips compiler subset.
+  - `docs/SPEC.md` — implemented language specification, CLI, standard library, and self-hosted compiler surface/limits.
   - `docs/ARCHITECTURE.md` — compiler/runtime internals, trust model, safety argument, assumptions, and verification evidence.
   - `docs/plans/crips-language-plan.md` — long-term language plan, current status, verified baseline, remaining work, and definition of done.
   - `benchmarks/README.md`, `benchmarks/REPORT.md` — benchmark harness and current results.
@@ -80,7 +80,9 @@ CRIPS_PARITY_SKIP_BUILD=1 bash tests/run_selfhost_parity.sh      # full Rust-vs-
 node benchmarks/measure_crips.mjs --runs 7                     # selfhost benchmark hard gate
 ```
 
-The implemented self-hosted compiler behavior and approved replacement details
-are documented in `docs/SPEC.md` §16.4; implementation and safety evidence are
-in `docs/ARCHITECTURE.md`. The Rust seed remains only as stage0 bootstrap and
-parity oracle.
+The implemented self-hosted compiler behavior, broad surface, and current parity
+limits are documented in `docs/SPEC.md` §16.4–§16.5 and the language plan;
+implementation and safety evidence are in `docs/ARCHITECTURE.md`. The Rust seed
+remains stage0, the interpreter, and the parity oracle. Test scripts prefer
+`build/cripsc2` when present; set `CRIPS_BIN=./compiler-rust/target/release/crips`
+to exercise the seed interpreter and native parity paths explicitly.

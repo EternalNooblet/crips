@@ -1,7 +1,7 @@
 # crips — Language Plan
 
 **Status:** design baseline + implementation status  
-**Date:** 2026-12-24
+**Date:** 2026-12-25
 
 > **Documentation roles:** `docs/SPEC.md` is the authoritative description of
 > what is implemented today; `docs/ARCHITECTURE.md` records compiler/runtime
@@ -13,80 +13,158 @@
 
 ## 0. Current status
 
-A working Rust-seed/crips-compiler implementation snapshot exists. It is not a complete
-mechanized 1.0 soundness proof of every long-term plan idea. Current scope is
-**only the crips language**: memory/ownership semantics, task runtime semantics,
-unsafe surface, the standard-library surface implemented so far,
-interpreter/native parity, and the speed/size hard requirement. The earlier
-audit defects are fixed and regression-tested; current semantic limits are
-collected in `docs/SPEC.md` §17, safety/evidence details are in
-`docs/ARCHITECTURE.md`, and remaining project work is consolidated below.
+The current snapshot contains two compilers: the crips-written compiler in
+`compiler/` (the primary native compiler and self-hosting target) and the Rust
+compiler in `compiler-rust/` (the bootstrap stage0, reference implementation,
+and the only implementation of the tree-walking interpreter). Self-hosting has
+reached a byte-identical fixed point, and the committed benchmark artifacts
+meet the speed/size requirement. The crips-written compiler implements a broad
+subset of the seed surface, but full semantic, diagnostic, macro, CTFE, and
+interpreter parity is not yet implemented or demonstrated; remaining work is
+listed below. This is not a complete mechanized 1.0 soundness proof.
 
 ### What exists now
 
 - **Compiler (Rust seed):** S-expression reader, definition-site hygienic pure macro expander with fuel/depth limits, set/import/re-export resolver, local type inference, blueprints/records/choices/generics with defaults, field/case visibility and per-blueprint constructor/field namespaces, exhaustiveness checking, front-end infinite-layout cycle diagnostics, contracts with associated types/projections, orphan/local + generic-overlap coherence, deterministic ambiguity-aware method resolution/`Contract::method` qualification, static and dynamic `(any Contract Type* (associated ...))` dispatch with matched contract/associated arguments and edit-through-`any` writeback, Prelude `Copy`/`Release`/`Transfer`/`Share`/`Error-From` contracts with field validation/gated unsafe markers/generic bound checks, custom `Error-From` conversion in `?` for both backends, compiler-native safe Mutex/RwLock/guards and task cancellation tokens with `await-checked`, `(Task T)` annotations, unsafe blocks, first-class generic canes, and a place/loan/CFG ownership checker with budget-free worklist fixed points, NLL last-use, path-aware moves/edits, stored/closure/helper view validation, contract-scheme refinement, guard-view invalidation, and Task `Transfer`/`Share` capture checks including `put!`-only captures. `const`/`static` initializers are validated/evaluated at compile time with dependency/cycle diagnostics, deterministic topological eager init, and reverse exit drops. Known remaining limits are listed in `docs/SPEC.md` §17 and below.
 - **Execution:** tree-walking interpreter shared with the compiler's typed tables (`crips test`, `run --interp`) and a native backend lowering through clang/LLVM. Native supports closures with refcounted environments and shared locked mutable-capture cells, monomorphized generics, fixed-size generic `Array<T,N>`, insertion-ordered bucketed `Map`/`Set`, 128/256-bit SIMD (float-only sqrt/fma, compile-time lane checks where constant), structured inline `asm` operand constraints/clobbers (`%N`, `%%`), static + dynamic contract dispatch, edit-through-`any` writeback, stackful work-stealing `spawn`/`await` tasks with auto-join, task cancellation tokens with parent-link propagation and async-job owner-token cancellation, safe Mutex/RwLock guards/scoped APIs with cooperative contended lock yielding, a dedicated blocking pool, cancellation-aware async file/TCP/UDP helpers and an owned joined DNS resolver pool (`CRIPS_DNS_WORKERS` default 4/max 16; abandoned requests reaped; no detached helpers; OS `getaddrinfo` uninterruptible), deterministic `Release` lowering plus List/Bytes/Box/Array/container/lock-guard cleanup, eager static init/reverse exit drops, allocation-tracked Text/temporary/closure environment cleanup at runtime cleanup, checked width-aware arithmetic/shifts/abs/conversions/IEEE float semantics, sanitizer flags (`--sanitize[=SPEC]` / `CRIPS_SANITIZE`), and text/bytes/list/read/write/parse builtins. Range analysis elides provably safe overflow checks; checked multiply-add fusion; checked unsigned self-tail accumulator lowering.
-- **Crips-written compiler (`compiler/`) — complete for its documented subset:** `compiler/compiler.crips` is the crips-written compiler and target self-hosted compiler: sets/exports/imports and aliases, consts, records/choices/pattern matching, for/loop/break/continue, floats, prelude Outcome/Maybe/Problem/Ordering with `?`, generic blueprints/canes monomorphization, contract default methods and where helper dispatch, generic implementations over blueprint families, macros/quasiquote with hygienic binder renaming and fuel/depth limits, first-class closures/lambdas with refcounted environments/destructors and locked refcounted mutable captures, inline spawn/await on a persistent work-stealing task pool with per-worker-mutex deques, untyped empty-list inference, static Copy classification, CFG-style move merging with repeated-iteration loop fixed-point analysis, unreachable-code rejection, use-after-move/double-move/take-view checks, view-origin propagation with path-aware NLL view/edit conflicts, generated drop-and-clone helpers, spawn-env destructors, runtime cleanup, and a basic static checker. `compiler/build.sh` bootstraps from `compiler-rust/` and verifies stage2 = stage3 byte-identical; `compiler/tests/run.sh` verifies 23 valid and 48 rejected programs. It is a subset (no full seed surface/stdlib/dynamic `any`/unsafe gating/async/concurrency/SIMD; export visibility not enforced in the crips compiler; macro helpers are a subset) — exact supported surface and caveats are in `docs/SPEC.md` §16.4.
-- **Standard library:** Prelude plus 29 crips sets (30 `.crips` files total): `Math`, `TextUtil`, `Json`, `JsonParse`, `Iter`, `Unicode`, `Result`, `Csv`, `Path`, `Collections`, `CollectionsExtra`, `Bitset`, `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`, `Concurrency`, `Async`, `SmartPointers`, `Allocator`, `Io`, `Net`, `Sql`, `Random`, `Http`, `Reader`, `Strings`, `Parallel`. Prelude declares `Release`, `Copy`, marker `Transfer`/`Share`, generic `Iterator T`, and `(Error-From Target)` with `Text`/`Cancelled`→`Problem` impls, plus `CancellationToken`/`Cancelled`/token builtins. `Concurrency` re-exports Prelude cancellation APIs and wraps legacy runtime mutex/rwlock/atomics/channels/TCP primitives plus condvars/barriers/explicit orderings; compiler-native safe Mutex/RwLock/guard/scoped APIs live in the seed front end. `Async` exposes generation-tagged/refcounted async file/TCP/UDP/DNS handles over a lazy I/O helper pool; `SmartPointers` wraps `CellInt`/`RefCellInt`/`RcInt`/`ArcInt`/`WeakInt`/`ArenaInt`; `Allocator` provides a custom `Allocator` contract with a `BumpArena` and `BumpList` (contract/arena wrapper, not a general allocator ABI); `Strings`/`Parallel` add text helpers/builders and task-parallel list helpers.
-- **Tests:** conformance suite (`73` files, `253` tests), compile-fail type/contract/coherence/visibility/Error-From/transfer-share/guard/cancellation/hygiene/const-static/layout/task/borrow/arithmetic/builtin cases (`129`), native semantic fixtures (`45` files; default ASan+UBSan `127 passed` including `41` `native_fail` cases in native+interpreter = `82` checks, plus `17` worker/pool/CancellationStress/AsyncCancelStress reruns not counted in the pass total), TSan mode `127 passed`, crips-compiler tests (`23` valid / `48` rejected), fixed point verified. Detailed evidence is in `docs/ARCHITECTURE.md` §6; remaining coverage/work gaps are below.
-- **Performance (hard requirement):** crips must beat Blood and Rust on speed and binary size. Committed current-main benchmark artifacts (`benchmarks/REPORT.md`, `benchmarks/out/*`; 7-run baseline inputs) show geomean `1.364x` faster than Blood 0.0.22 and `1.258x` faster than Rust 1.100.1; stripped binaries `6,960–9,456 B` (`10.75x` / `35.80x` smaller); clean compile `80.6–101.4 ms` (`7.74x` / `18.16x` faster). Per-workload medians: `fib` 21.50 ms/6,960 B, `sieve` 11.67/8,184, `mandelbrot` 122.80/7,816, `matmul` 25.52/9,456, `text` 35.27/8,352. All five workloads beat both baselines with identical checksums; item-2 rerun refreshed in `benchmarks/out/`.
+- **Crips-written compiler (`compiler/`) — primary compiler, fixed point reached, broad port still incomplete:** `compiler/compiler.crips` emits C11 with the embedded runtime (`compiler/crips_rt.c` and `compiler/crips_rt_async.c`), compiles itself, and `compiler/build.sh` verifies stage2 = stage3 byte-identically. It implements sets/imports/exports and aliases, blueprints/choices, generics, contracts/associated types/projections, coherence checks, dynamic `any`, `Error-From`, closures/mutable captures, tasks and cancellation, async/concurrency/I/O, locks/guards, const/static validation and ordering, macros, SIMD, inline asm, smart pointers, collections, and all 29 standard-library sets. It is **not** yet a full seed-parity replacement: tokens carry no source locations and diagnostics are mostly panic strings; its token-based checker/borrow analysis is not equivalent to the seed's typed checker and skips safety analysis for functions over 3000 tokens or programs over 30000 tokens; macro expansion is a fixed subset with incomplete hygiene; const/static checks are token validation plus runtime startup initialization rather than true CTFE; it has no interpreter (`--interp` is ignored); and some temporaries are reclaimed only at runtime exit. These gaps and the parity evidence gaps are listed under remaining work.
+- **Standard library:** Prelude plus 29 crips sets (30 `.crips` files total): `Math`, `TextUtil`, `Json`, `JsonParse`, `Iter`, `Unicode`, `Result`, `Csv`, `Path`, `Collections`, `CollectionsExtra`, `Bitset`, `Encoding`, `Hash`, `Graph`, `Matrix`, `Queue`, `Concurrency`, `Async`, `SmartPointers`, `Allocator`, `Io`, `Net`, `Sql`, `Random`, `Http`, `Reader`, `Strings`, `Parallel`. Prelude declares `Release`, `Copy`, marker `Transfer`/`Share`, generic `Iterator T`, and `(Error-From Target)` with `Text`/`Cancelled`→`Problem` impls, plus `CancellationToken`/`Cancelled`/token builtins. `Concurrency` re-exports Prelude cancellation APIs and wraps legacy runtime mutex/rwlock/atomics/channels/TCP primitives plus condvars/barriers/explicit orderings; compiler-native safe Mutex/RwLock/guard/scoped APIs are implemented in the compiler front ends. `Async` exposes generation-tagged/refcounted async file/TCP/UDP/DNS handles over a lazy I/O helper pool; `SmartPointers` wraps `CellInt`/`RefCellInt`/`RcInt`/`ArcInt`/`WeakInt`/`ArenaInt`; `Allocator` provides a custom `Allocator` contract with a `BumpArena` and `BumpList` (contract/arena wrapper, not a general allocator ABI); `Strings`/`Parallel` add text helpers/builders and task-parallel list helpers.
+- **Tests:** conformance suite (`73` files, `253` tests), compile-fail type/contract/coherence/visibility/Error-From/transfer-share/guard/cancellation/hygiene/const-static/layout/task/borrow/arithmetic/builtin cases (`129`), native semantic fixtures (`45` files; default ASan+UBSan `127 passed` including `41` `native_fail` cases in native+interpreter = `82` checks, plus `17` worker/pool/CancellationStress/AsyncCancelStress reruns not counted in the pass total), TSan mode `127 passed`, crips-compiler suite (`23` valid/conformance runs, `20` conformance files, all `129` `tests/compile_fail` plus `48` compiler-local rejected programs = `177` rejected), and fixed point verified. Coverage caveats: the self-hosted conformance run uses `20` of the `73` conformance files; the parity harness checks all conformance files, but its `lib` category only imports each library set without calling APIs, and rejection checks match expected substrings rather than full diagnostics. The default test scripts select `build/cripsc2` when present, whose `--interp` runs natively, so interpreter coverage requires explicitly selecting the Rust seed. Detailed evidence is in `docs/ARCHITECTURE.md` §6; remaining coverage/work gaps are below.
+- **Performance (hard requirement):** crips must beat Blood and Rust on speed and binary size. Committed current-main benchmark artifacts built with the self-hosted compiler (`benchmarks/REPORT.md`, `benchmarks/out/*`; 7-run baseline inputs) show geomean `1.380x` faster than Blood 0.0.22 and `1.273x` faster than Rust 1.100.1; stripped binaries `12.53x` / `41.73x` smaller; clean compile `6.88x` / `16.14x` faster. Per-workload medians: `fib` 20.54 ms/6,128 B, `sieve` 11.90 ms/7,160 B, `mandelbrot` 122.77 ms/6,904 B, `matmul` 22.68 ms/7,800 B, `text` 38.50 ms/6,912 B. All five workloads beat both baselines with identical checksums. The report records the compiler/baseline flags, including crips' explicit `-march=native` versus baselines without extra CPU flags.
 
 ### Verified baseline
 
-Verified in this worktree on 2026-12-24 (release seed compiler built with
-`cargo build --release --manifest-path compiler-rust/Cargo.toml`):
+Recorded baseline (the full seed runs were last recorded in
+`docs/ARCHITECTURE.md` §6; self-hosted fixed point and benchmarks were refreshed
+on 2026-12-25). This documentation update did not rerun the suites. The test
+scripts choose `build/cripsc2` first when present, so interpreter/native checks
+must set `CRIPS_BIN` to the Rust seed explicitly.
 
-- Conformance: `73/73` files ok, `253` tests passed, `0` failed; compile-fail
-  `129/129` cases passed; `TOTAL: 382 passed, 0 failed`.
-- Native fixtures: `native sanitizer: address,undefined`; `native conformance:
-  127 passed, 0 failed` (`45` fixture files plus `41` `native_fail` cases run in
-  both native and interpreter modes = `82` checks; the `17` extra output-checked
-  reruns of `WorkStealing`/`AsyncIOCompletes`/`CancellationNative`/
-  `CancellationAsync`/`MutexRwLockNative`/`MutexCoopNative`/`CancellationStress`/
-  `AsyncCancelStress` are counted by the failure counter, not the pass total).
-- Native TSan mode: `CRIPS_SANITIZE=thread bash tests/run_native_tests.sh` →
-  `native sanitizer: thread`; `native conformance: 127 passed, 0 failed`.
+- Seed conformance: `73/73` files ok, `253` tests passed, `0` failed;
+  compile-fail `129/129` cases passed; `TOTAL: 382 passed, 0 failed`.
+- Seed native fixtures: `native sanitizer: address,undefined`; `native
+  conformance: 127 passed, 0 failed` (`45` fixture files plus `41` `native_fail`
+  cases run in both native and interpreter modes = `82` checks; the `17` extra
+  output-checked reruns of `WorkStealing`/`AsyncIOCompletes`/
+  `CancellationNative`/`CancellationAsync`/`MutexRwLockNative`/`MutexCoopNative`/
+  `CancellationStress`/`AsyncCancelStress` are counted by the failure counter,
+  not the pass total).
+- Seed native TSan mode: `native sanitizer: thread`; `native conformance: 127
+  passed, 0 failed`.
 - Crips compiler: fixed point OK (`build/cripsc2.c` = `build/cripsc3.c`
-  byte-identical, benchmark ~30.1 s in this run); tests `23 run, 48 rejected`,
-  `0 failed`.
-- Benchmarks (current-main rerun committed in `benchmarks/out/` and refreshed in
-  `benchmarks/REPORT.md`): `fib` 21.50 ms / 6,960 B, `sieve` 11.67 ms / 8,184 B,
-  `mandelbrot` 122.80 ms / 7,816 B, `matmul` 25.52 ms / 9,456 B, `text`
-  35.27 ms / 8,352 B. Geomean `1.364×` faster than Blood 0.0.22 and `1.258×`
-  faster than Rust 1.100.1; binaries `10.75×` / `35.80×` smaller; compile
-  `7.74×` / `18.16×` faster (crips compile `80.6–101.4 ms`). All five workloads
-  beat both baselines with identical checksums.
+  byte-identical); compiler suite `23 run, 20 conformance, 177 rejected, 0
+  failed`. The seed remains stage0 and the interpreter/oracle.
+- Benchmarks (self-hosted `build/cripsc2`, committed in `benchmarks/out/` and
+  `benchmarks/REPORT.md`): `fib` 20.54 ms / 6,128 B, `sieve` 11.90 ms / 7,160 B,
+  `mandelbrot` 122.77 ms / 6,904 B, `matmul` 22.68 ms / 7,800 B, `text`
+  38.50 ms / 6,912 B. Geomean `1.380×` faster than Blood 0.0.22 and `1.273×`
+  faster than Rust 1.100.1; binaries `12.53×` / `41.73×` smaller; compile
+  `6.88×` / `16.14×` faster. All five workloads beat both baselines with
+  identical checksums.
 
 Baseline commands:
 
 ```sh
-bash tests/run_tests.sh
-bash tests/run_native_tests.sh          # default CRIPS_SANITIZE=address,undefined
-CRIPS_SANITIZE=thread bash tests/run_native_tests.sh   # TSan mode
+# Seed interpreter + compile-fail checks
+CRIPS_BIN=./compiler-rust/target/release/crips bash tests/run_tests.sh
+# Seed native fixtures with interpreter/native-fail coverage
+CRIPS_BIN=./compiler-rust/target/release/crips bash tests/run_native_tests.sh
+CRIPS_BIN=./compiler-rust/target/release/crips CRIPS_SANITIZE=thread bash tests/run_native_tests.sh
+# Primary self-hosted compiler
 bash compiler/build.sh
+CRIPS_BIN=./build/cripsc2 bash tests/run_tests.sh
+CRIPS_BIN=./build/cripsc2 bash tests/run_native_tests.sh
 bash compiler/tests/run.sh
 node benchmarks/measure_crips.mjs --runs 7
 ```
 
 ### Revised work status
 
-1. **Memory/ownership completion:** implemented for the checked subset — place/path move/loan tracking, budget-free CFG/region worklist fixed points (no pass cap; internal error on non-stabilization), NLL last-use expiry, disjoint-path edits/views, stored/closure/helper origin propagation and escape rejection, contract scheme promise/refinement and dynamic-any schemes, lock-guard view invalidation/release rules, whole-binding `put!` re-arming, and scope-exact `Text`/temporary cleanup via ownership + temp frames and refcounted closure environments/cells. The borrow checker remains an engineering dataflow formalization plus tests, not a mechanized lattice/soundness proof.
-2. **Task runtime semantics:** implemented — stackful coroutine suspend/resume, dedicated blocking pool, task cancellation tokens with parent/child propagation and checked await (`await-checked` releases discarded values), cancellation-aware cooperative async file/TCP/UDP helpers that unwind/release slots on cancellation/deadline and observe task tokens, owned joined DNS resolver pool (`CRIPS_DNS_WORKERS` default 4/max 16; abandoned requests reaped; workers joined at shutdown; no detached helpers), and shrinking async slot tables. OS `getaddrinfo` remains uninterruptible; interpreter tasks are eager and async UDP/DNS/TCP are native-only.
-3. **Unsafe surface:** implemented — raw pointers/arithmetic, unchecked indexing/casts/arithmetic, manual alloc/dealloc, structured inline `asm` with validated `out`/`in`/`in-out`/`clobber` constraints, `%N`/`%%` templates, target intrinsics behind unsafe contexts, and gated `unsafe-implement Transfer/Share` for local blueprints. The interpreter emulates the listed common integer asm instructions and rejects other instructions/templates as native-only; arbitrary `extern` canes are native-only beyond the runtime whitelist and aggregate pointer reads/writes are unsupported in the interpreter.
-4. **Standard library surface:** implemented — compiler-native generic smart pointers/arenas/collections (fixed-size generic `Array<T,N>` with literal/filled/new creation, bounds-checked indexing, iteration, clone/equality, cleanup and compile-fail cases; insertion-ordered bucketed `Map`/`Set` with structural hashing; `Deque`; independent clone for `Cell`/`RefCell`/`Arena`/`Deque`; `arena-set!` returns `Bool`), compiler-native `Mutex`/`RwLock`/guards with scoped APIs and `Arc<Mutex/RwLock>` support, strings helpers/builders, `Iterator` contract with `for` over custom iterators, task-parallel iterators, condition variables/barriers, explicit atomic orderings, cancellation token propagation/checked await, and 128-bit/256-bit SIMD families. Remaining nuances: exotic target-specific SIMD/asm instructions beyond the documented surface; `Allocator` is a contract/arena wrapper not a general allocator ABI; `Array` length is a literal with no grow/shrink surface; `HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases share the bucketed implementation.
-5. **Parity:** interpreter mirrors native behavior for all new language and standard-library surfaces covered by the conformance suite, including checked arithmetic/conversions, IEEE float division, Error-From conversion selection, mutable captures, stored/closure views, `Array`/`Map`/`Set`/smart pointers/locks/SIMD, token cancellation APIs, const/static ordering/drops, and the asm integer subset. Remaining differences are listed under remaining work below and in `docs/SPEC.md` §17: eager interpreter tasks, async native-only UDP/DNS/TCP, extern whitelist, aggregate pointer limits, native-only asm templates outside the emulated integer subset, immutable capture snapshots, and crips-compiler subset limits.
-6. **Performance:** item-2 benchmark rerun refreshed `benchmarks/out/` and `benchmarks/REPORT.md`; all five workloads beat Blood and Rust with identical checksums (`fib` 21.50 ms, `sieve` 11.67 ms, `mandelbrot` 122.80 ms, `matmul` 25.52 ms, `text` 35.27 ms; geomean 1.364×/1.258×), with `-fno-stack-protector` added explicitly to the native clang flags after measuring its large call-heavy/sieve impact.
+1. **Self-hosted compiler:** implemented as the primary native compiler and
+   reaches a verified byte-identical fixed point; it compiles all 29 library
+   sets and examples and covers a broad surface (sets, blueprints, generics,
+   contracts/associated types, dynamic `any`, visibility, unsafe gating,
+   closures/mutable captures, tasks/cancellation, async/concurrency/I/O, locks,
+   SIMD/asm, smart pointers/collections). It is not yet full seed parity and
+   cannot demonstrate equivalent checking/diagnostics (see remaining item 1).
+2. **Memory/ownership completion in the seed:** implemented for the checked
+   subset — place/path move/loan tracking, budget-free CFG/region worklist fixed
+   points (no pass cap; internal error on non-stabilization), NLL last-use
+   expiry, disjoint-path edits/views, stored/closure/helper origin propagation
+   and escape rejection, contract scheme promise/refinement and dynamic-any
+   schemes, lock-guard view invalidation/release rules, whole-binding `put!`
+   re-arming, and scope-exact `Text`/temporary cleanup via ownership + temp
+   frames and refcounted closure environments/cells. The borrow checker remains
+   an engineering dataflow formalization plus tests, not a mechanized
+   lattice/soundness proof; the self-hosted checker is a coarser token-level
+   approximation with large-function/large-program fallbacks.
+3. **Task runtime semantics:** implemented — stackful coroutine suspend/resume,
+   dedicated blocking pool, task cancellation tokens with parent/child
+   propagation and checked await (`await-checked` releases discarded values),
+   cancellation-aware cooperative async file/TCP/UDP helpers that unwind/release
+   slots on cancellation/deadline and observe task tokens, owned joined DNS
+   resolver pool (`CRIPS_DNS_WORKERS` default 4/max 16; abandoned requests
+   reaped; workers joined at shutdown; no detached helpers), and shrinking async
+   slot tables. OS `getaddrinfo` remains uninterruptible; interpreter tasks are
+   eager and async UDP/DNS/TCP are native-only.
+4. **Unsafe surface:** implemented in the seed and ported to the self-hosted
+   front end for the documented surface — raw pointers/arithmetic, unchecked
+   indexing/casts/arithmetic, manual alloc/dealloc, structured inline `asm` with
+   validated `out`/`in`/`in-out`/`clobber` constraints, `%N`/`%%` templates,
+   target intrinsics behind unsafe contexts, and gated `unsafe-implement
+   Transfer/Share` for local blueprints. The interpreter emulates the listed
+   common integer asm instructions and rejects other instructions/templates as
+   native-only; arbitrary `extern` canes are native-only beyond the runtime
+   whitelist and aggregate pointer reads/writes are unsupported in the
+   interpreter.
+5. **Standard library surface:** implemented — compiler-native generic smart
+   pointers/arenas/collections (fixed-size generic `Array<T,N>` with
+   literal/filled/new creation, bounds-checked indexing, iteration,
+   clone/equality, cleanup and compile-fail cases; insertion-ordered bucketed
+   `Map`/`Set` with structural hashing; `Deque`; independent clone for
+   `Cell`/`RefCell`/`Arena`/`Deque`; `arena-set!` returns `Bool`),
+   compiler-native `Mutex`/`RwLock`/guards with scoped APIs and
+   `Arc<Mutex/RwLock>` support, strings helpers/builders, `Iterator` contract
+   with `for` over custom iterators, task-parallel iterators, condition
+   variables/barriers, explicit atomic orderings, cancellation token
+   propagation/checked await, and 128-bit/256-bit SIMD families. Remaining
+   nuances: exotic target-specific SIMD/asm instructions beyond the documented
+   surface; `Allocator` is a contract/arena wrapper not a general allocator ABI;
+   `Array` length is a literal with no grow/shrink surface;
+   `HashMap`/`OrderedMap`/`HashSet`/`OrderedSet` aliases share the bucketed
+   implementation.
+6. **Parity and evidence:** the seed interpreter mirrors native behavior for the
+   surfaces covered by the conformance suite, including checked
+   arithmetic/conversions, IEEE float division, Error-From conversion
+   selection, mutable captures, stored/closure views,
+   `Array`/`Map`/`Set`/smart pointers/locks/SIMD, token cancellation APIs,
+   const/static ordering/drops, and the asm integer subset. Remaining
+   differences are listed below and in `docs/SPEC.md` §17. The self-hosted
+   compiler has no interpreter (`--interp` is ignored), and current test scripts
+   do not fully establish seed/selfhost parity: compiler conformance checks 20
+   of 73 files, the parity harness only imports library sets, and rejection
+   checks match substrings rather than complete diagnostics.
+7. **Performance:** the committed self-hosted benchmark rerun refreshed
+   `benchmarks/out/` and `benchmarks/REPORT.md`; all five workloads beat Blood
+   and Rust with identical checksums (`fib` 20.54 ms, `sieve` 11.90 ms,
+   `mandelbrot` 122.77 ms, `matmul` 22.68 ms, `text` 38.50 ms; geomean
+   1.380×/1.273×), with `-fno-stack-protector` added explicitly to the native
+   clang flags. The comparison uses `-march=native` for crips while the
+   committed baseline recipes do not add extra CPU flags.
 
 ### Known deviations from the long-term design baseline
 
 - Whole-program loading/checking with no separate-compilation interface files
   (`.cripi`), no cross-unit PGO, and source import cycles are loaded once rather
   than diagnosed.
-- `const`/`static` values are compile-time validated/evaluated and eagerly
-  initialized in deterministic order, but native composite values are rebuilt
-  by pure startup constructors before `main` (not embedded fully as static
-  data); direct static `Mutex`/`RwLock` values are rejected (wrap in
-  `Arc`/`Rc`/`Cell`/`RefCell`); cancellation/panics skip static drops.
+- In the seed, `const`/`static` values are compile-time validated/evaluated
+  and eagerly initialized in deterministic order; native composite values are
+  rebuilt by pure startup constructors before `main` (not embedded fully as
+  static data), direct static `Mutex`/`RwLock` values are rejected (wrap in
+  `Arc`/`Rc`/`Cell`/`RefCell`), and cancellation/panics skip static drops. The
+  self-hosted compiler currently performs token-based initializer validation,
+  topological ordering, and runtime startup construction; it does not perform
+  equivalent CTFE/evaluation or enforce the seed's step/depth/size limits.
 - `view`/`edit` are statically tracked by the place/loan/CFG worklist analysis
   with no fixed pass cap, NLL, stored/closure/helper/contract schemes, and guard
   invalidation. Conservative merge/alias/unknown-place fallbacks and contract
@@ -107,9 +185,17 @@ node benchmarks/measure_crips.mjs --runs 7
 - Sanitizers are supported (`--sanitize[=SPEC]` / `CRIPS_SANITIZE`) and
   `tests/run_native_tests.sh` defaults to `address,undefined`; TSan mode is
   `CRIPS_SANITIZE=thread`. This is empirical evidence, not a mechanized proof.
-- The crips-written compiler remains a documented subset (fixed point verified;
-  export visibility not enforced; macro helpers subset; seed-only item-2
-  surfaces listed in `docs/SPEC.md` §16.5 are not yet ported).
+- **Self-hosted compiler parity is incomplete.** `compiler/compiler.crips`
+  is a token-rewriting C emitter with broad feature coverage and a verified
+  fixed point, but it has no source spans (diagnostics are mostly panic text),
+  uses token-based type/borrow checks rather than the seed's typed AST checker,
+  and skips safety analysis for functions over 3000 tokens or programs over
+  30000 flattened tokens. Its macro evaluator is a fixed subset (no general
+  macro helper canes; incomplete nested quasiquote and binder hygiene; an
+  unbound definition-site identifier can resolve to a caller binding if lookup
+  succeeds). Some expression temporaries rely on runtime-exit reclamation. It
+  has no interpreter (`--interp` runs natively). Full seed parity is therefore
+  an open target, not a current property.
 - OS `getaddrinfo` calls already in progress remain uninterruptible; panic
   cleanup is not guaranteed; raw `alloc` memory is untracked; 256 KiB task
   stacks can overflow under deep recursion; C argument evaluation order is
@@ -127,31 +213,38 @@ async helpers, and feature/benchmark/sanitizer coverage) are fixed and
 regression-tested; their evidence is summarized in `docs/ARCHITECTURE.md` §6.1.
 The items below are not claimed fixed.
 
-**1. Full crips-compiler parity (retiring the Rust seed).** The end goal is
-crips in crips: `compiler/` must become the complete compiler and
-`compiler-rust/` only the historical bootstrap seed. `compiler/compiler.crips`
-currently implements the documented subset in `docs/SPEC.md` §16.4 and reaches a
-verified fixed point for that subset. Remaining work before the Rust seed can be
-retired:
-- Enumerate and implement the full seed surface, not only the current subset
-  categories: complete syntax/type/checker/ownership parity, complete builtins
-  and diagnostics, runtime panic/assert behavior, and CLI/tool behavior parity
-  as required.
-- Implement `lib/` standard-library set support (the crips compiler currently
-  has only its own prelude subset), dynamic `(any Contract)` dispatch, unsafe
-  gating (the crips compiler currently accepts unsafe syntax/definitions without
-  gating), async and full concurrency APIs, and SIMD.
-- Enforce export visibility (currently parsed but ignored).
-- Close macro gaps: `gensym`, text helpers, arbitrary list/atom predicates,
-  full quasiquote depth handling, macro-local recursion, and definition-site
-  hygiene for non-binder template symbols.
+**1. True crips-compiler parity (retiring the Rust seed as active oracle).** The end
+goal is crips in crips: `compiler/` is already the primary native compiler and
+reaches a verified byte-identical fixed point, but `compiler/compiler.crips`
+still has only a broad token-based port rather than demonstrable full seed
+parity. Remaining work before the Rust seed can be reduced to a historical
+stage0 bootstrap (and retired from interpreter/parity roles):
+
+- Close checking and diagnostic gaps: replace token-based type/ownership
+  approximations with checks equivalent to the seed, remove the function-over-
+  3000-tokens/program-over-30000-tokens safety-analysis bypass, and add
+  source-span diagnostics/error reporting equivalent to the seed instead of
+  panic-string-only failures.
+- Implement true CTFE validation/evaluation (with the seed's step/depth/size
+  limits and compile-time trap/forbidden-operation checks) rather than the
+  current token-validation plus runtime-startup initializer scheme.
+- Close macro gaps: provide the complete seed macro evaluator surface (text/
+  list/atom helpers and predicates, full quasiquote depth, macro recursion) and
+  real definition-site hygiene so unbound definition-site identifiers cannot
+  resolve to caller bindings; complete binder hygiene across all binding forms.
+- Decide and implement the interpreter scope: either provide a crips-written
+  interpreter or explicitly retire `run --interp` from the supported CLI while
+  retaining a seed interpreter solely as a parity oracle until the acceptance
+  gate is met.
 - Replace remaining runtime-exit temporary reclamation with dedicated drop
-  guards where needed, and bring crips-compiler diagnostics/error behavior to
-  seed parity.
-- Extend crips-compiler test coverage to match the seed surfaces, and define
-  explicit acceptance criteria/definition of done for full crips-compiler parity
-  (which seed features/libraries/CLI/tests must pass before retiring
-  `compiler-rust/`).
+  guards where scope-exact cleanup is required, and verify runtime, panic/assert,
+  CLI, sanitizer, and library behavior against the seed.
+- Make parity evidence complete: run all conformance/compile-fail/native cases
+  through the self-hosted compiler, compare full diagnostics rather than
+  substrings, exercise actual library APIs in the parity harness (not merely
+  import each set), and make interpreter/native candidate runs explicit instead
+  of silently selecting the self-hosted compiler. Define and record explicit
+  acceptance criteria for full seed parity and bootstrap retirement.
 
 **2. Language, checker, and coherence — COMPLETE.** Executed
 `docs/plans/crips-item2-language-checker-coherence-plan.md` milestones
@@ -173,9 +266,10 @@ count/width semantics, checked conversions and min/max NaN rules with
 sanitizer-clean edge tests/range-analysis coverage (L10). Evidence: fresh
 conformance/compile-fail/native ASan+UBSan/native TSan/native_fail counts,
 crips-compiler fixed point/suite, and benchmark gate recorded in
-`docs/ARCHITECTURE.md` §6 and `docs/SPEC.md` §17. No open L1–L10 gap remains;
-the only remaining item-2-surface work is porting the seed-only additions to
-`compiler/` as part of item 1 below (port delta in `docs/SPEC.md` §16.5).
+`docs/ARCHITECTURE.md` §6 and `docs/SPEC.md` §17. No open L1–L10 gap remains
+in the seed; the self-hosted compiler contains corresponding implementations,
+but full parity/diagnostic/CTFE/macro equivalence is not yet established and is
+tracked under item 1 (see `docs/SPEC.md` §16.4–§16.5).
 
 **3. Separate compilation and compilation scaling.**
 - `.cripi`-style interface files containing public types, contracts, inferred
@@ -187,6 +281,9 @@ the only remaining item-2-surface work is porting the seed-only additions to
   compilation, and compile-time benchmarks.
 
 **4. Interpreter/native parity.**
+- The self-hosted compiler has no interpreter: `test` uses a native harness and
+  `run --interp` is accepted but runs natively. Interpreter parity applies only
+  to the Rust seed unless a crips-written interpreter is added.
 - Interpreter tasks are eager and deterministic: no stackful suspension, work
   stealing, blocking pool, auto-join of un-awaited tasks, concurrent channel
   blocking, or real race modeling; task tokens/checked await still model
@@ -247,15 +344,21 @@ the only remaining item-2-surface work is porting the seed-only additions to
 **7. Verification and release.**
 - No mechanized formal soundness/1.0 proof; the borrow/region analysis (place/
   loan/CFG worklists, contractual view schemes) and macro hygiene remain
-  engineering formalizations validated by tests/sanitizers.
+  engineering formalizations validated by tests/sanitizers. The self-hosted
+  compiler's token-based checks and analysis bypasses are additional open
+  evidence gaps, not a second proof.
 - Keep adding regression/adversarial coverage for future fixes and keep default
   ASan+UBSan, TSan, crips-compiler fixed-point, and benchmark checks passing.
+  Strengthen self-host parity evidence to cover all conformance/native/
+  compile-fail cases, real library calls, and full diagnostics rather than
+  subset/substring checks.
 - §17 Definition of done remains the release bar: safe code cannot cause memory
   unsafety/UB/data races; every plan feature is specified/implemented/documented/
   tested (views, hidden lifetimes, generics, contracts, typed errors, `?`, panic
   semantics, macros, structured tasks, cancellation, unsafe, standard library);
   the crips-written compiler self-hosts, performance beats Blood and Rust, and
-  interpreter/native are in parity where in scope.
+  interpreter/native are in parity where in scope. Any change to the interpreter
+  scope or accepted self-hosted parity must be explicit.
 
 ## 1. Summary
 
