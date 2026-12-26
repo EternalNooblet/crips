@@ -29,7 +29,7 @@ typedef double crips_F64x4 __attribute__((vector_size(32)));
 typedef int32_t crips_I32x8 __attribute__((vector_size(32)));
 typedef int64_t crips_I64x4 __attribute__((vector_size(32)));
 typedef uint8_t crips_U8x32 __attribute__((vector_size(32)));
-typedef struct { const char* p; size_t len; } crips_str;
+typedef struct { const char* p; size_t len; int ascii; } crips_str;
 typedef struct { uint8_t* p; size_t len; } crips_bytes;
 typedef struct { int64_t start; int64_t end; } crips_range;
 typedef struct { void* data; size_t len; size_t cap; size_t esz; } CL_List;
@@ -125,7 +125,7 @@ static crips_bytes crips_read_file(crips_str path, int* ok);
 static int crips_write_file(crips_str path, crips_str content);
 
 __attribute__((noreturn, cold, noinline))
-__attribute__((noreturn, cold, noinline)) static void crips_panic(const char* msg) {
+static void crips_panic(const char* msg) {
     fprintf(stderr, "panic: %s\n", msg);
     fflush(stderr);
     abort();
@@ -723,13 +723,18 @@ static CL_List crips_cl_list_clone(CL_List l) {
     return r;
 }
 
+static int crips_str_is_ascii(const char* p, size_t len) {
+    for (size_t i = 0; i < len; i++) if ((unsigned char)p[i] >= 0x80) return 0;
+    return 1;
+}
+
 static crips_str crips_str_lit(const char* p, size_t len) {
-    crips_str s = { p, len };
+    crips_str s = { p, len, crips_str_is_ascii(p, len) };
     return s;
 }
 
 static crips_str crips_str_empty(void) {
-    crips_str s = { "", 0 };
+    crips_str s = { "", 0, 1 };
     return s;
 }
 
@@ -739,13 +744,17 @@ static crips_str crips_str_concat(crips_str a, crips_str b) {
     if (a.len) memcpy(p, a.p, a.len);
     if (b.len) memcpy(p + a.len, b.p, b.len);
     p[a.len + b.len] = 0;
-    crips_str s = { p, a.len + b.len };
+    crips_str s = { p, a.len + b.len, a.ascii && b.ascii };
     return s;
 }
 
 static crips_str crips_str_concat_many(const crips_str* arr, size_t n) {
     size_t total = 0;
-    for (size_t i = 0; i < n; i++) total += arr[i].len;
+    int ascii = 1;
+    for (size_t i = 0; i < n; i++) {
+        total += arr[i].len;
+        if (!arr[i].ascii) ascii = 0;
+    }
     char* p = (char*)crips_xmalloc(total + 1);
     if (!p) crips_panic("out of memory");
     size_t at = 0;
@@ -754,7 +763,7 @@ static crips_str crips_str_concat_many(const crips_str* arr, size_t n) {
         at += arr[i].len;
     }
     p[total] = 0;
-    crips_str s = { p, total };
+    crips_str s = { p, total, ascii };
     return s;
 }
 
@@ -762,7 +771,7 @@ static crips_str crips_read_text_panic(crips_str path) {
     int ok = 0;
     crips_bytes b = crips_read_file(path, &ok);
     if (!ok) crips_panic("cannot read file");
-    crips_str s = { (const char*)b.p, b.len };
+    crips_str s = { (const char*)b.p, b.len, crips_str_is_ascii((const char*)b.p, b.len) };
     return s;
 }
 
@@ -873,6 +882,7 @@ static void crips_eprintln_str(crips_str s) {
 }
 
 static int64_t crips_utf8_count(crips_str s) {
+    if (s.ascii) return (int64_t)s.len;
     int64_t n = 0;
     for (size_t i = 0; i < s.len; ) {
         unsigned char c = (unsigned char)s.p[i];
@@ -884,6 +894,10 @@ static int64_t crips_utf8_count(crips_str s) {
 
 static size_t crips_utf8_offset(crips_str s, int64_t idx) {
     if (idx < 0) crips_panic("text index out of bounds");
+    if (s.ascii) {
+        if ((size_t)idx > s.len) crips_panic("text index out of bounds");
+        return (size_t)idx;
+    }
     size_t i = 0;
     int64_t n = 0;
     while (i < s.len && n < idx) {
@@ -899,7 +913,7 @@ static crips_str crips_text_slice(crips_str s, int64_t start, int64_t end) {
     if (start < 0 || end < start) crips_panic("text slice out of bounds");
     size_t a = crips_utf8_offset(s, start);
     size_t b = crips_utf8_offset(s, end);
-    crips_str r = { s.p + a, b - a };
+    crips_str r = { s.p + a, b - a, s.ascii };
     return r;
 }
 

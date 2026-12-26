@@ -15,13 +15,13 @@ Beating Blood and Rust on speed and binary size is a hard requirement. Five iden
 
 | Workload | crips | Blood | Rust | crips binary | Blood / Rust binary |
 |---|---:|---:|---:|---:|---:|
-| fib(35) | **21.50 ms** | 27.18 ms | 22.73 ms | **6,960 B** | 86,360 B / 290,104 B |
-| sieve 10M | **11.67 ms** | 18.77 ms | 14.27 ms | **8,184 B** | 86,872 B / 290,392 B |
-| mandelbrot 1600×1200 | **122.80 ms** | 129.09 ms | 132.83 ms | **7,816 B** | 86,488 B / 290,328 B |
-| matmul 512³ | **25.52 ms** | 48.85 ms | 44.54 ms | **9,456 B** | 88,984 B / 291,000 B |
-| text 16 MB | **35.27 ms** | 40.76 ms | 45.57 ms | **8,352 B** | 87,320 B / 290,488 B |
+| fib(35) | **20.54 ms** | 27.18 ms | 22.73 ms | **6,128 B** | 86,360 B / 290,104 B |
+| sieve 10M | **11.90 ms** | 18.77 ms | 14.27 ms | **7,160 B** | 86,872 B / 290,392 B |
+| mandelbrot 1600×1200 | **122.77 ms** | 129.09 ms | 132.83 ms | **6,904 B** | 86,488 B / 290,328 B |
+| matmul 512³ | **22.68 ms** | 48.85 ms | 44.54 ms | **7,800 B** | 88,984 B / 291,000 B |
+| text 16 MB | **38.50 ms** | 40.76 ms | 45.57 ms | **6,912 B** | 87,320 B / 290,488 B |
 
-Geomean: **1.364× faster than Blood**, **1.258× faster than Rust**; binaries **10.75× smaller than Blood**, **35.80× smaller than Rust**; compile **7.74× faster than Blood**, **18.16× faster than Rust** (80.6–101.4 ms). All five workloads beat both baselines with identical checksums, including `matmul` and `sieve`. Run `node benchmarks/measure_crips.mjs --runs 7` for a fresh measurement.
+Geomean: **1.380× faster than Blood**, **1.273× faster than Rust**; binaries **12.53× smaller than Blood**, **41.73× smaller than Rust**; compile **6.88× faster than Blood**, **16.14× faster than Rust** (92.5–110.2 ms). All five workloads beat both baselines with identical checksums, including `matmul` and `sieve`. Run `node benchmarks/measure_crips.mjs --runs 7` for a fresh measurement.
 
 ## Quick start
 

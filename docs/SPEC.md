@@ -1528,8 +1528,11 @@ Rust-vs-selfhost output/exit-code parity is available via
   sections.
 - Native builds embed the runtime and use optimized clang flags by default
   (`-O3 -march=native -flto -fuse-ld=lld -s -fno-stack-protector
-  -fno-asynchronous-unwind-tables -fno-unwind-tables`), switching to
-  sanitizer/debug flags when requested.
+  -fno-asynchronous-unwind-tables -fno-unwind-tables -pthread -w
+  -falign-functions=64 -fno-plt`), switching to sanitizer/debug flags when
+  requested. The self-hosted safety analyzer elides checked `+`/`-`/`*` only
+  for interval-proven operations; functions with bodies over 3000 tokens,
+  programs over 30000 flattened tokens, or unsupported forms retain all checks.
 - The runtime is a feature-parity self-hosted port split across
   `compiler/crips_rt.c` and `compiler/crips_rt_async.c` rather than the literal
   seed `runtime.c` text; it covers collections, smart pointers/locks/guards,

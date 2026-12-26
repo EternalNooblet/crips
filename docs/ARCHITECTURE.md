@@ -157,8 +157,8 @@ Beating Blood and Rust on speed and binary size is a hard requirement.
 `benchmarks/measure_crips.mjs` verifies checksums on five workloads and compares
 against Blood and Rust baselines; `crips bench` and `crips profile` measure
 individual programs and section sizes. The committed current-main snapshot in
-`benchmarks/REPORT.md` records geomean speedups of 1.364× over Blood and 1.258×
-over Rust, 10.75×/35.80× smaller binaries, and 7.74×/18.16× faster compile
+`benchmarks/REPORT.md` records geomean speedups of 1.380× over Blood and 1.273×
+over Rust, 12.53×/41.73× smaller binaries, and 6.88×/16.14× faster compile
 times with all five workloads ahead of both baselines.
 
 ## 2. Trust model and scope
@@ -265,9 +265,12 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   cycles with location-bearing diagnostics, builds cross-set dependency graph
   and deterministic topological order, evaluates with step/depth/value-size
   limits, and exposes init/static-drop order to backends.
-- **Range analysis (`range.rs`):** proves some integer operations/loop guards
-  cannot overflow so the native backend may elide checks; unproven operations
-  stay checked by design.
+- **Range analysis (`range.rs` in the seed; token-level interval/safe-op
+  analyzer in `compiler/compiler.crips`):** proves some integer operations/loop
+  guards cannot overflow so the native backend may elide checks; unproven
+  operations stay checked by design. The self-hosted analyzer is conservative:
+  functions with bodies over 3000 tokens, programs over 30000 flattened tokens,
+  or unsupported forms skip elision entirely.
 
 ### 3.2 Runtime/backend enforcement
 
@@ -545,9 +548,10 @@ mechanized proof.
 **Limitations:**
 
 - Range-analysis check elision is trusted as part of the compiler front end;
-  unproven operations remain checked. Unsafe `unchecked-*` remain caller-owned
-  UB boundaries. All safe edge semantics are specified/tested by the
-  arithmetic/native_fail suites.
+  unproven operations remain checked, and the self-hosted analyzer skips
+  elision for large or unsupported functions as documented in §3.1. Unsafe
+  `unchecked-*` remain caller-owned UB boundaries. All safe edge semantics are
+  specified/tested by the arithmetic/native_fail suites.
 
 ### 4.4 P6 — Data-race freedom (`Transfer`/`Share`, tasks, syncing)
 
@@ -752,8 +756,8 @@ Verified in this worktree on 2026-12-24 (release seed compiler built with
 | Native semantic fixtures (default ASan+UBSan) | `bash tests/run_native_tests.sh` | `native sanitizer: address,undefined`; `native conformance: 127 passed, 0 failed` (`45` fixture files + `41` `native_fail` cases ×2 modes = `82` checks; `17` output-checked worker/stress reruns checked separately) |
 | Native TSan mode | `CRIPS_SANITIZE=thread bash tests/run_native_tests.sh` | `native sanitizer: thread`; `native conformance: 127 passed, 0 failed` |
 | Compiler bootstrap fixed point | `bash compiler/build.sh` | stage2 = stage3 byte-identical; fixed point OK (~30.1 s bench) |
-| Compiler tests | `bash compiler/tests/run.sh` | `23 run, 48 rejected, 0 failed` |
-| Benchmarks | `node benchmarks/measure_crips.mjs --runs 7` | all five workloads beat Blood/Rust (geomean 1.364×/1.258×); `benchmarks/REPORT.md` and `benchmarks/out/` refreshed |
+| Compiler tests | `bash compiler/tests/run.sh` | `23 run, 20 conformance, 177 rejected, 0 failed` |
+| Benchmarks | `node benchmarks/measure_crips.mjs --runs 7` | all five workloads beat Blood/Rust (geomean 1.380×/1.273×); `benchmarks/REPORT.md` and `benchmarks/out/` refreshed |
 
 The extra output-checked reruns are `WorkStealing.crips`,
 `AsyncIOCompletes.crips`, `CancellationNative.crips`, `CancellationAsync.crips`,
@@ -877,13 +881,14 @@ How the evidence maps to claims:
   semantics plus compile-fail and `RefCellBorrowConflict` native-fail, native
   `Macros` fixture, default ASan+UBSan native tests + TSan mode, and fixed
   runtime teardown/task-core races.
-- **Benchmark gate refreshed:** current-main rerun after item-2 changes verifies
-  all five workloads beat Blood and Rust with identical checksums; geomean
-  1.364× vs Blood and 1.258× vs Rust, binaries 10.75×/35.80× smaller, compile
-  7.74×/18.16× faster (`fib` 21.50 ms, `sieve` 11.67 ms, `mandelbrot`
-  122.80 ms, `matmul` 25.52 ms, `text` 35.27 ms). Native clang flags now make
-  `-fno-stack-protector` explicit after a measured sieve regression with the
-  distro default stack-protector-strong.
+- **Benchmark gate refreshed:** current-main rerun with the self-hosted
+  compiler verifies all five workloads beat Blood and Rust with identical
+  checksums; geomean 1.380× vs Blood and 1.273× vs Rust, binaries 12.53×/41.73×
+  smaller, compile 6.88×/16.14× faster (`fib` 20.54 ms, `sieve` 11.90 ms,
+  `mandelbrot` 122.77 ms, `matmul` 22.68 ms, `text` 38.50 ms). Native clang
+  flags now make `-fno-stack-protector` explicit after a measured sieve
+  regression with the distro default stack-protector-strong, and align
+  functions to 64 bytes with `-fno-plt` for the self-hosted build.
 
 ### 6.2 Remaining safety/verification gaps
 

@@ -36,7 +36,7 @@ const result = {
   clang: execFileSync("clang", ["--version"]).toString().split("\n")[0].trim(),
   runs: RUNS,
   warmup: 1,
-  flags: "-O3 -march=native -flto -fuse-ld=lld -s -fno-asynchronous-unwind-tables -fno-unwind-tables",
+  flags: "-O3 -march=native -flto -fuse-ld=lld -s -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -pthread -w -falign-functions=64 -fno-plt",
   workloads: {},
 };
 
