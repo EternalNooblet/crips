@@ -701,10 +701,10 @@ documented surface are not exposed.
   semantics, host `USize`/`ISize` 64-bit, `-march=native` supported (with
   fallback without it), 256 KiB task stacks (deep recursion/large stack frames
   in tasks can overflow; normal recursive functions use the process stack).
-- **Explicit assumptions:** the checked source is the whole program (no
-  separately compiled interface can inject unchecked declarations/stale region
-  schemes); the C runtime and stdlib unsafe wrappers respect their documented
-  contracts; programmers obey unsafe obligations and avoid relying on
+- **Explicit assumptions:** the checked source is the whole program, so no
+  external or precompiled declarations can inject unchecked declarations or
+  stale region schemes; the C runtime and stdlib unsafe wrappers respect their
+  documented contracts; programmers obey unsafe obligations and avoid relying on
   unspecified C argument evaluation order; programs avoid known gap areas;
   target platform provides the assumed sizes/primitives; sanitizer/test evidence
   is empirical and Rust/LLVM/C trust bases are assumed bug-free. No complete

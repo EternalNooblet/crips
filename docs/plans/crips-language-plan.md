@@ -52,14 +52,11 @@ stage0 bootstrap (and retired from parity roles):
   of silently selecting the self-hosted compiler. Define and record explicit
   acceptance criteria for full seed parity and bootstrap retirement.
 
-**2. Separate compilation and compilation scaling.**
-- `.cripi`-style interface files containing public types, contracts, inferred
-  region schemes, layouts, and generic bodies.
-- Separate checking/specialization per set instead of whole-program loading only;
-  dedicated import-cycle diagnostics (cycles are currently loaded once).
-- Cross-unit PGO and the plan's compile-time controls for specialization,
-  set-interface caching, incremental checking, generic reuse, parallel
-  compilation, and compile-time benchmarks.
+**2. Whole-program compilation limits and scaling.**
+- Dedicated import-cycle diagnostics (cycles are currently loaded once).
+- Whole-program compile-time scaling: controls for specialization, generic
+  reuse, whole-program PGO, parallel checking/codegen where dependencies allow,
+  and compile-time benchmarks.
 
 **3. Runtime, concurrency, and memory-model limits.**
 - OS `getaddrinfo` already in progress remains uninterruptible while its
@@ -124,7 +121,7 @@ crips is a statically typed, natively compiled language built around four terms:
 
 - **Blueprint** — a type: a record, tagged choice, or generic type constructor.
 - **Cane** — a function, method, or closure.
-- **Set** — a module and compilation unit containing blueprints, contracts, and canes.
+- **Set** — a module containing blueprints, contracts, and canes.
 - **Territory** — an automatically inferred lifetime, ownership, and task region.
 
 A **contract** is the interface mechanism: it states which canes a blueprint must support.
@@ -170,7 +167,7 @@ Unsafe operations exist only behind explicit `unsafe` blocks or unsafe canes, wi
 - No exception unwinding; error paths are ordinary return values.
 - Compile-time-only borrow and territory checks; zero runtime cost for `view` and `edit`.
 - Explicit SIMD plus automatic vectorization, multicore structured tasks, and allocator control.
-- Whole-program optimization options across separately compiled sets: monomorphization, inlining, LTO, and PGO.
+- Whole-program optimization options across sets: monomorphization, inlining, LTO, and PGO.
 - Hard requirement: beat Blood and Rust on both speed and binary size.
 
 ### 2.4 Explicit non-goals
@@ -192,7 +189,7 @@ Unsafe operations exist only behind explicit `unsafe` blocks or unsafe canes, wi
 | **Blueprint** | Defines a record or a tagged choice. Blueprints are nominal, generic, and recursive through `Box`. |
 | **Contract** | A named behavioral interface. It can require canes, associated blueprints, and default canes. |
 | **Cane** | A callable operation. Named canes, methods, and anonymous closures are all canes and are first-class values. |
-| **Set** | A module and separate compilation unit. It owns blueprints, contracts, implementations, canes, and constants. |
+| **Set** | A source module compiled as part of the whole program. It owns blueprints, contracts, implementations, canes, and constants. |
 | **Territory** | The scope that owns values and bounds views. Every cane call, block, and task opens one implicitly. Users never name or declare territories. |
 
 Supporting terms: `view` is a shared read-only reference, `edit` is an exclusive reference or exclusive loan, `take` is ownership transfer into a cane.
@@ -390,9 +387,9 @@ The compiler enforces ownership and aliasing using hidden lifetime constraints:
 - Multiple inputs to a cane may contribute to a returned view. The compiler records that dependency as a hidden constraint.
 - Lifetimes are non-lexical: a loan ends at its last use, not at the end of the enclosing block.
 
-### 8.2 Inference and separate compilation
+### 8.2 Inference and whole-program checking
 
-Every cane and blueprint receives an inferred hidden territory scheme describing how result views depend on input views. That scheme is stored in the set interface alongside types and contracts. Callers check against the scheme without writing region names or annotations.
+Every cane and blueprint receives an inferred hidden territory scheme describing how result views depend on input views. The whole-program checker records that scheme for every caller without requiring region names or annotations.
 
 The compiler solves lifetime and loan constraints from the code and rejects any program for which no sound assignment exists. Errors name the value, the cane, and the conflicting use in ordinary language:
 
@@ -492,13 +489,13 @@ An unsafe cane documents its safety contract. Callers must satisfy it. Safe code
 
 ## 11. Sets
 
-- A set is one source file and one compilation unit.
+- A set is one source file and one module.
 - Top-level forms are declarations: `use`, `export`, `blueprint`, `contract`, `implement`, `cane`, `const`, `static`, tests, and syntax definitions.
 - Top-level executable statements are forbidden.
 - Imports are selective, whole-set, or aliased. Name collisions are errors. Import cycles are forbidden.
 - Exports are explicit. Non-exported declarations are private to the set.
 - `const` values are evaluated at compile time. `static` values are immutable and must be safely shareable. Mutable global state uses synchronized interior-mutable blueprints with compile-time-valid initializers.
-- Separate compilation uses set interfaces containing public types, contracts, inferred region schemes, layouts, and generic bodies needed for cross-set specialization.
+- All sets are checked and lowered together as one whole program; sets are modules, not separately compiled objects.
 
 ## 12. Standard library and prelude
 
@@ -528,7 +525,7 @@ The compiler is implemented in Rust and targets native code through clang/LLVM. 
 5. **Territory and ownership checker:** inferred lifetime/region constraints, moves, loans, captures, drops, and task transfer rules.
 6. **Native backend:** typed, ownership-annotated lowering with drop elaboration, monomorphization, explicit territory scopes, and target optimization.
 
-Set interface files contain everything needed for separate checking and specialization without re-reading private bodies. The inferred region scheme is part of every public signature and is shown in diagnostics on demand.
+Because all sets are checked and lowered together, public types, contracts, inferred region schemes, layouts, and generic bodies are directly available for specialization and diagnostics. The inferred region scheme is part of every public signature and is shown in diagnostics on demand.
 
 ## 14. Verification and performance acceptance
 
@@ -547,7 +544,7 @@ Set interface files contain everything needed for separate checking and speciali
    - Core blueprints, contracts, pattern matching, outcomes, views, ownership rules.
 3. **M2 — Native compiler and memory model**
    - Boxes, collections, moves, drops, `Release`, `Copy`, static and dynamic dispatch.
-   - Separate sets and interfaces; generics and cross-set specialization.
+   - Whole-program sets; generics and cross-set specialization.
    - Scope-exact destruction and complete cross-set hidden region inference.
 4. **M3 — Runtime, concurrency, and standard library**
    - Stackful task runtime, work-stealing, language-level suspend/resume, blocking pool, cancellation.
@@ -564,11 +561,11 @@ Set interface files contain everything needed for separate checking and speciali
 
 ## 16. Engineering risks and controls
 
-1. **Hidden territory inference across separate sets is the hardest technical risk.** Public signatures include hidden region schemes; higher-order canes, closures, contracts, and stored views exercise the solver. Control: formalize and test this before backend work. Source authors never write annotations, and there is no runtime fallback.
+1. **Hidden territory inference across sets is the hardest technical risk.** Region schemes across public signatures, higher-order canes, closures, contracts, and stored views exercise the solver. Control: formalize and test this before backend work. Source authors never write annotations, and there is no runtime fallback.
 2. **Native performance of stackful tasks.** Control: runtime prototypes early, assembly context-switch implementation, worker-local scheduling, benchmark gates, and optimization of task creation and suspension.
 3. **Macro safety and reproducibility.** Control: pure sandbox, fuel limits, deterministic evaluator, hygiene tests, no ambient capabilities.
 4. **Unsafe soundness surface.** Control: small audited unsafe core in the standard library and documented unsafe review requirements.
-5. **Compile-time growth from specialization and inference.** Control: set-interface caching, incremental checking, generic reuse, parallel compilation, and compile-time benchmarks.
+5. **Compile-time growth from specialization and inference.** Control: specialization pruning, generic reuse, parallel checking/codegen where dependencies allow, and compile-time benchmarks.
 
 ## 17. Definition of done
 

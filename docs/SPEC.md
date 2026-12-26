@@ -28,9 +28,9 @@ line. The seed compiler loads the entry file, the embedded `Prelude` set (unless
 the entry set itself is named `Prelude`), and every transitively imported set
 before checking the whole program.
 
-There is no preprocessor, no separate interface file format, and no separate
-compilation in the seed implementation: all loaded sets are parsed, macro
-expanded, type checked, and ownership checked as one program. (See §17 item 1.)
+There is no preprocessor. Whole-program compilation is the design: all loaded
+sets are parsed, macro expanded, type checked, and ownership checked as one
+program. (See §17 item 1.)
 
 ---
 
@@ -250,8 +250,8 @@ Notes and parser rules:
   field names in different blueprints/sets never collide. Qualified
   constructors/projections in macro templates resolve in the macro's definition
   context.
-- There are no explicit interface files or `.cripi`-style artifacts; whole
-  program loading is required for checking and monomorphization (§17 item 1).
+- Sets are source modules, not separately compiled units; whole-program loading
+  is how checking and monomorphization work (§17 item 1).
 
 ---
 
@@ -1580,10 +1580,9 @@ compile-time const/static + static exit drops, layout/`Task T`, arithmetic edge
 cases) are implemented, documented, and covered by the test suites listed in
 `docs/ARCHITECTURE.md` §6; the entries below are the remaining limits.
 
-1. **Whole-program compilation only.** No `.cripi` interface files, no separate
-   compilation/checking of sets, no LTO/PGO across separately compiled units
-   beyond clang's single-program `-flto`; source import cycles are loaded once
-   rather than diagnosed.
+1. **Whole-program compilation.** All loaded sets are checked and lowered
+   together; sets are modules rather than separately compiled units. Source
+   import cycles are loaded once rather than diagnosed.
 2. **Native-only execution surface.** Programs compile ahead of time to C11 and
    execute natively. `extern` canes and raw pointer operations require `unsafe`,
    async UDP/DNS/TCP rely on native runtime helpers, and exotic target-specific
