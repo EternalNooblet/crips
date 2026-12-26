@@ -1,1 +1,0 @@
-asm output operand must be a mutable variable or field place

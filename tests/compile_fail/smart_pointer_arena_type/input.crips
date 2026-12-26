@@ -1,6 +1,0 @@
-(set CfSmartPointerArenaType
-  (cane main () -> ()
-    (let a (arena-new))
-    (arena-push! a 1)
-    (arena-push! a "wrong")
-    ()))

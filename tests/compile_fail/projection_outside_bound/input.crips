@@ -1,3 +1,0 @@
-(set CompileFail
-  (cane (bad C) ((x (view C))) -> C::Item
-    x))

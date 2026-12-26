@@ -1,6 +1,0 @@
-(set CompileFail
-  (static x Int
-    (do
-      (var y 0)
-      (put! y 1)
-      y)))

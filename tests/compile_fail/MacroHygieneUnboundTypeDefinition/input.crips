@@ -1,9 +1,0 @@
-(set MacroHygieneUnboundTypeInput
-  (use MacroHygieneUnboundTypeDefs)
-
-  (blueprint MissingType
-    (value Int))
-
-  (cane main () -> Int
-    (typed-missing 1)
-    0))

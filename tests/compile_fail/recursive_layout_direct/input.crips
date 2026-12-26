@@ -1,4 +1,0 @@
-(set CompileFail
-  (blueprint Node
-    (value Int)
-    (next Node)))

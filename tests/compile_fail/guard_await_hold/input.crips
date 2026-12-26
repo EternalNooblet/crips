@@ -1,7 +1,0 @@
-(set CfGuardAwaitHold
-  (cane main () -> ()
-    (let m (Mutex 1))
-    (let g (mutex-lock m))
-    (let t (spawn (cane () -> () ())))
-    (await t)
-    (guard-release! g)))

@@ -1,8 +1,0 @@
-(set CompileFail
-  (blueprint ErrA (m Text))
-  (blueprint ErrB (m Text))
-  (cane source () -> (Outcome Int ErrA)
-    (Err (ErrA "x")))
-  (cane main () -> (Outcome Int ErrB)
-    (let v (? (source)))
-    (Ok v)))

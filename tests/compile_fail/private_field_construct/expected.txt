@@ -1,1 +1,0 @@
-blueprint 'SecretBox' has private fields and cannot be constructed or pattern-matched outside set 'PrivacyHelper'

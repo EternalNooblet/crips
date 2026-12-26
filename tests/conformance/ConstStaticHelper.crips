@@ -1,5 +1,0 @@
-(set ConstStaticHelper
-  (export helper-offset helper-heavy helper-text)
-  (const helper-offset Int (+ 40 2))
-  (static helper-heavy Int (+ helper-offset 8))
-  (static helper-text Text (format "h=~a" helper-heavy)))

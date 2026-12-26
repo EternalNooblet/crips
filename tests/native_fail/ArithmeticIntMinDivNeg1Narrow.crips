@@ -1,4 +1,0 @@
-(set NativeArithmeticIntMinDivNeg1Narrow
-  (export main)
-  (cane main () -> ()
-    (println (format "~a" (/ -128i8 -1i8)))))

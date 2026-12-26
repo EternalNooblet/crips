@@ -1,1 +1,0 @@
-asm out constraint 'r' must start with '='

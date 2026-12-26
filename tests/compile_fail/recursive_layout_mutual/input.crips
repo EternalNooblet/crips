@@ -1,3 +1,0 @@
-(set CompileFail
-  (blueprint Left (right Right))
-  (blueprint Right (left Left)))

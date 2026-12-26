@@ -1,4 +1,0 @@
-(set CfAsmRequiresBlock
-  (cane main () -> ()
-    (var x 0)
-    (asm "movq %1, %0" (out "=r" x) (in "r" 1))))

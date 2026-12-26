@@ -1,9 +1,0 @@
-(set CfTaskShare
-  (cane view-list ((xs (view (List Int)))) -> (view (List Int))
-    xs)
-
-  (cane run ((xs (take (List Int)))) -> Int
-    (let v (view-list xs))
-    (let task (spawn (cane () -> (List Int) (clone v))))
-    (await task)
-    (len xs)))

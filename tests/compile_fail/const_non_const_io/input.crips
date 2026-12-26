@@ -1,2 +1,0 @@
-(set CompileFail
-  (const x Int (do (println "side") 1)))

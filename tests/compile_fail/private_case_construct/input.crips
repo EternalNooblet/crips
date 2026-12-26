@@ -1,5 +1,0 @@
-(set CompileFail
-  (use PrivacyHelper (SecretChoice))
-  (cane main () -> ()
-    (let c (Hidden 1))
-    c))

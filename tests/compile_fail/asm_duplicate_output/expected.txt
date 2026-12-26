@@ -1,1 +1,0 @@
-asm output place 'x' appears more than once

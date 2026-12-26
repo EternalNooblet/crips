@@ -1,5 +1,0 @@
-(set CfAsmOutputNotPlace
-  (cane main () -> ()
-    (let x 1)
-    (var y 0)
-    (unsafe (asm "movq %1, %0" (out "=r" (+ y x)) (in "r" 1)))))

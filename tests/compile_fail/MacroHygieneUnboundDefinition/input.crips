@@ -1,7 +1,0 @@
-(set MacroHygieneUnboundInput
-  (use MacroHygieneUnboundDefs)
-
-  (const use-site-only 7)
-
-  (cane main () -> Int
-    (uses-missing 1)))

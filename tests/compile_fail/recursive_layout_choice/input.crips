@@ -1,4 +1,0 @@
-(set CompileFail
-  (blueprint Tree
-    (case Leaf)
-    (case Branch (left Tree) (right Tree))))

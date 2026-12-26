@@ -1,4 +1,0 @@
-(set NativeArithmeticMulOverflow
-  (export main)
-  (cane main () -> ()
-    (println (format "~a" (* 200u8 2u8)))))

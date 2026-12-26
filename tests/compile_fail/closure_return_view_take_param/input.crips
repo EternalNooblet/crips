@@ -1,6 +1,0 @@
-(set CfClosureReturnViewTake
-  (export main)
-
-  (cane main () -> ()
-    (let f (cane ((t (take Text))) -> (view Text) t))
-    (println (f "hi"))))

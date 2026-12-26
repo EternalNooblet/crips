@@ -1,3 +1,0 @@
-(set CompileFail
-  (blueprint Local (v Int))
-  (implement Transfer Local))

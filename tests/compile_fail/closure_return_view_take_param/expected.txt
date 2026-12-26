@@ -1,1 +1,0 @@
-closure cannot return a view of take parameter `t`

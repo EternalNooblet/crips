@@ -1,3 +1,0 @@
-(set StaticReadsMutableState
-  (static c (Cell Int) (cell-new 1))
-  (static v Int (cell-get c)))

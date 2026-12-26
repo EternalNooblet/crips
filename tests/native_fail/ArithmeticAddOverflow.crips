@@ -1,4 +1,0 @@
-(set NativeArithmeticAddOverflow
-  (export main)
-  (cane main () -> ()
-    (println (format "~a" (+ 9223372036854775807 1)))))

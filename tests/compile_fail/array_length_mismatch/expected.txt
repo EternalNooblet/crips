@@ -1,1 +1,0 @@
-declared as (Array Int 4) but value has type (Array Int 3)

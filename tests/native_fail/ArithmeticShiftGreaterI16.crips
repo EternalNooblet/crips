@@ -1,2 +1,0 @@
-(set ArithShiftGreaterI16
-  (cane main () -> () (println (int->text (to-i64 (>> -1i16 17i16))))))

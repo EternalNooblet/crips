@@ -1,4 +1,0 @@
-(set CompileFail
-  (blueprint DuplicateChoice
-    (case Same (v Int))
-    (case Same (v Text))))

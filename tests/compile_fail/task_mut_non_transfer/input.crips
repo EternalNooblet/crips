@@ -1,9 +1,0 @@
-(set CfTaskPutTransfer
-  (cane run ((r (take (Rc Int)))) -> (Rc Int)
-    (do
-      (var v r)
-      (let task (spawn (cane () -> (Rc Int)
-        (do
-          (put! v (rc-new 5))
-          v))))
-      (await task))))

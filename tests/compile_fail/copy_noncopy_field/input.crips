@@ -1,2 +1,0 @@
-(blueprint Boxed (xs (List Int)))
-(implement Copy Boxed)

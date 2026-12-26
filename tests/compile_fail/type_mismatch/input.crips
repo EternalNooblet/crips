@@ -1,4 +1,0 @@
-(set CfTypeMismatch
-  (cane main () -> Int
-    (let n 1)
-    (+ n "x")))

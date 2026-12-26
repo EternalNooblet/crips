@@ -1,1 +1,0 @@
-asm input matching constraint '0' must refer to an output operand

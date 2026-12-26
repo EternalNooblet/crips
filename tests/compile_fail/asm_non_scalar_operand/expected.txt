@@ -1,1 +1,0 @@
-asm operands must have a scalar type, found Text

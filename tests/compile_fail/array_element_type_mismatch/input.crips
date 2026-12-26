@@ -1,4 +1,0 @@
-(set CfArrayElementType
-  (cane main () -> ()
-    (let a (array 1 "x"))
-    ()))

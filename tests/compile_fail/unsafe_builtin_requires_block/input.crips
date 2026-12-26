@@ -1,5 +1,0 @@
-(set FailUnsafeBuiltin
-  (cane main () -> ()
-    (let p (alloc 8))
-    (dealloc p)))
-

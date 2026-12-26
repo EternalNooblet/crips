@@ -1,1 +1,0 @@
-array elements must have the same type

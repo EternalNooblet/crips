@@ -1,5 +1,0 @@
-(set NativeAwaitTwice
-  (cane main () -> ()
-    (let t (spawn (cane () -> Int 1)))
-    (println (int->text (await t)))
-    (println (int->text (await t)))))

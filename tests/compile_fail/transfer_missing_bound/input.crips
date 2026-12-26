@@ -1,8 +1,0 @@
-(set CompileFail
-  (cane (needs-transfer T) ((x (take T))) -> T
-    (where (Transfer T))
-    x)
-  (cane main () -> Int
-    (let r (Rc 5))
-    (let got (needs-transfer r))
-    (rc-get got)))

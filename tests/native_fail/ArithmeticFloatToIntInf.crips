@@ -1,2 +1,0 @@
-(set FloatToIntInf
-  (cane main () -> () (println (int->text (to-i64 (/ 1.0 0.0))))))

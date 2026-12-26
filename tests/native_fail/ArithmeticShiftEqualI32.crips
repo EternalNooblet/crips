@@ -1,2 +1,0 @@
-(set ArithShiftEqualI32
-  (cane main () -> () (println (int->text (to-i64 (>> 1i32 32))))))

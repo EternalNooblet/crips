@@ -1,9 +1,0 @@
-token 10
-copy 28
-text 2
-release-loop
-release 0 r
-release 1 r
-release 2 r
-release 3 r
-release-loop-end

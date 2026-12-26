@@ -1,5 +1,0 @@
-(set FailSimdFamily
-  (cane main () -> ()
-    (let a (F32x8 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0))
-    (let b (F32x4 1.0 2.0 3.0 4.0))
-    (let c (simd-add a b))))

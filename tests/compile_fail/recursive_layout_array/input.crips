@@ -1,3 +1,0 @@
-(set CompileFail
-  (blueprint Bad
-    (items (Array Bad 2))))

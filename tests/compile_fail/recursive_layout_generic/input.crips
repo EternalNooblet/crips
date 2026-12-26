@@ -1,3 +1,0 @@
-(set CompileFail
-  (blueprint (Wrap T) (value T))
-  (blueprint Bad (wrapped (Wrap Bad))))

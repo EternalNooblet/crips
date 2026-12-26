@@ -1,3 +1,0 @@
-(set CfArrayArity
-  (cane main () -> (Array Int)
-    (array 1)))

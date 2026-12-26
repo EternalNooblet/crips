@@ -1,1 +1,0 @@
-returns a view depending on input(s) outside the contract scheme

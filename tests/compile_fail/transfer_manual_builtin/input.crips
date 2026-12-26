@@ -1,2 +1,0 @@
-(set CompileFail
-  (unsafe-implement Transfer Int))

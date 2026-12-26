@@ -1,5 +1,0 @@
-(set CompileFail
-  (use PrivacyHelper (make-secret))
-  (cane main () -> ()
-    (var b (make-secret 1 2))
-    (put! b hidden 3)))

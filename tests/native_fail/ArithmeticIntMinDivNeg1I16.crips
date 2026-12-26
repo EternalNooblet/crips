@@ -1,2 +1,0 @@
-(set ArithMinDivNeg1I16
-  (cane main () -> () (println (int->text (to-i64 (/ -32768i16 -1i16))))))

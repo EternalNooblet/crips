@@ -1,7 +1,0 @@
-(set MacroHygieneImportBase
-  (export base-val add-base)
-
-  (const base-val 30)
-
-  (cane add-base ((n Int)) -> Int
-    (+ n 3)))

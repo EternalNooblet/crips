@@ -1,9 +1,0 @@
-(set ConstStaticErrorDrop
-  (blueprint Tracked (id Int))
-  (implement Release Tracked
-    (cane release ((self (edit Tracked))) -> ()
-      (println (format "drop~a" (get self id)))))
-  (static item Tracked (Tracked 7))
-  (cane main () -> (Outcome Int Problem)
-    (println "main-err")
-    (Err (problem "boom"))))

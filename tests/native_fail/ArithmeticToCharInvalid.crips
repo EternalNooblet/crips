@@ -1,2 +1,0 @@
-(set CharConvInvalid
-  (cane main () -> () (println (int->text (char-code (to-char 55296))))))

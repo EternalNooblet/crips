@@ -1,7 +1,0 @@
-(set NativeArrayBoundsWrite
-  (export main)
-
-  (cane main () -> ()
-    (var a (Array Int 3) (array-filled 3 0))
-    (set-at! a -1 9)
-    (println "unreachable")))

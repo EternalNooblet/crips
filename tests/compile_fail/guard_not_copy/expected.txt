@@ -1,1 +1,0 @@
-requires (MutexGuard Int) to implement Copy

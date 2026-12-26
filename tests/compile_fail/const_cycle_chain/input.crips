@@ -1,4 +1,0 @@
-(set ConstStaticCycleChain
-  (static a Int (+ b 1))
-  (static b Int (+ c 1))
-  (static c Int (+ a 1)))

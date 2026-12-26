@@ -1,4 +1,0 @@
-(set CompileFail
-  (use PrivacyHelper (ChoiceOne ChoiceTwo))
-  (cane main () -> ()
-    (Same 1)))

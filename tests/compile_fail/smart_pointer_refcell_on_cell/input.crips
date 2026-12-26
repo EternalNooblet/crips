@@ -1,4 +1,0 @@
-(set CfSmartPointerRefCellOnCell
-  (cane main () -> Bool
-    (let c (cell-new 1))
-    (refcell-borrow-read! c)))

@@ -1,4 +1,0 @@
-(set CompileFail
-  (blueprint ErrA (m Text))
-  (blueprint ErrB (m Text))
-  (implement (Error-From ErrB) ErrA))

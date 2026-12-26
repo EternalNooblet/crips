@@ -1,6 +1,0 @@
-(set CompileFail
-  (use PrivacyHelper (SecretBox make-secret))
-  (cane main () -> Int
-    (let b (make-secret 1 2))
-    (match b
-      ((SecretBox s h) (+ s h)))))

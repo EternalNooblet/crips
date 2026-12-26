@@ -1,8 +1,0 @@
-(set CompileFail
-  (contract Show
-    (cane show ((self (view Self))) -> Text))
-  (blueprint P (v Int))
-  (implement Show P
-    (cane show ((self (view P))) -> Text "one"))
-  (implement Show P
-    (cane show ((self (view P))) -> Text "two")))

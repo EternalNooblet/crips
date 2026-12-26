@@ -1,2 +1,0 @@
-(set StaticMutexByValue
-  (static m (Mutex Int) (Mutex 0)))

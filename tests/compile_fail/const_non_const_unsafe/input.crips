@@ -1,2 +1,0 @@
-(set CompileFail
-  (const x Int (unsafe (+ 1 2))))

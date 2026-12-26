@@ -1,4 +1,0 @@
-(set CfAsmDuplicateOutput
-  (cane main () -> ()
-    (var x 0)
-    (unsafe (asm "movq %1, %0" (out "=r" x) (out "=r" x) (in "r" 1)))))

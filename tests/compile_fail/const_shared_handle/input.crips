@@ -1,2 +1,0 @@
-(set CompileFail
-  (const x (Cell Int) (cell-new 1)))

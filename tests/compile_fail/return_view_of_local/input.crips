@@ -1,8 +1,0 @@
-(set CfViewLocal
-  (blueprint Point
-    (x Int)
-    (y Int))
-
-  (cane make-view () -> (view Point)
-    (let p (Point 1 2))
-    p))

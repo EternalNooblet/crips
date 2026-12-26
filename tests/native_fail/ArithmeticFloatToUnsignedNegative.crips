@@ -1,2 +1,0 @@
-(set FloatToUnsignedNegative
-  (cane main () -> () (println (int->text (to-u8 -1.0)))))

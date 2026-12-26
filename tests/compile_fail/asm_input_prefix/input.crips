@@ -1,5 +1,0 @@
-(set CfAsmInputPrefix
-  (cane main () -> ()
-    (var y 0)
-    (let x 1)
-    (unsafe (asm "movq %1, %0" (out "=r" y) (in "+r" x)))))

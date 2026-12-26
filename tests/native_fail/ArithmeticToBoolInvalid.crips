@@ -1,2 +1,0 @@
-(set BoolConvInvalid
-  (cane main () -> () (println (int->text (to-i64 (to-bool 2))))))

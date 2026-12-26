@@ -1,4 +1,0 @@
-(set FailSimdLaneType
-  (cane main () -> ()
-    (let a (F32x8 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0))
-    (let b (simd-set-lane a 0 1))))

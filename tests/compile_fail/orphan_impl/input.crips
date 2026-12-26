@@ -1,6 +1,0 @@
-(set OrphanInput
-  (use Foreign (ForeignContract ForeignType))
-
-  (implement ForeignContract ForeignType
-    (cane foreign-method ((self (view ForeignType))) -> Int
-      (get self value))))

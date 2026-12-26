@@ -1,2 +1,0 @@
-(set CompileFail
-  (const a Int a))

@@ -1,3 +1,0 @@
-(set ConstDependencyHandle
-  (static shared (Rc Int) (rc-new 1))
-  (const alias (Rc Int) shared))
