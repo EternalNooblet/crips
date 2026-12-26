@@ -1,22 +1,22 @@
 # crips Language Specification (1.0 implementation snapshot)
 
 **Status:** implementation specification for the current crips snapshot of the
-Rust seed compiler (`compiler-rust/`), its tree-walking interpreter (`crips test`,
-`crips run --interp`), and its native C11/LLVM backend (`crips run`,
-`crips build`). This document describes what is implemented and tested today,
-not the full long-term design wishlist in `docs/plans/crips-language-plan.md`.
-It is not a mechanized formal soundness/1.0 proof; known limits and deviations
-are called out throughout and collected in §17. See `docs/ARCHITECTURE.md` for
-the safety argument, assumptions, and verification evidence, and
-`docs/plans/crips-language-plan.md` for current status and remaining work.
+Rust seed compiler (`compiler-rust/`) and its native C11/LLVM backend
+(`crips run`, `crips build`). This document describes what is implemented and
+tested today, not the full long-term design wishlist in
+`docs/plans/crips-language-plan.md`. It is not a mechanized formal
+soundness/1.0 proof; known limits and deviations are called out throughout and
+collected in §17. See `docs/ARCHITECTURE.md` for the safety argument,
+assumptions, and verification evidence, and `docs/plans/crips-language-plan.md`
+for current status and remaining work.
 
 Normative terms: **must** / **must not** describe required behaviour of the
 language implementation; **may** describes implementation latitude. "Seed
-implementation" means the Rust compiler plus interpreter/native backend.
+implementation" means the Rust compiler plus native backend.
 `compiler/compiler.crips` is the primary crips-written native compiler and
 reaches a verified self-hosting fixed point with broad feature coverage. It does
 not yet have demonstrated full seed-surface parity: its checker/diagnostics,
-macro evaluator/hygiene, CTFE, and interpreter support remain partial (see
+macro evaluator/hygiene, and CTFE remain partial (see
 §16.4–§16.5 and the language plan's remaining work).
 
 ---
@@ -334,7 +334,7 @@ blueprint implementing both `Copy` and `Release` is rejected.
 
 ### 5.4 Numeric and text semantics
 
-- Integer arithmetic is checked width-aware in both backends: `+`, `-`, `*`,
+- Integer arithmetic is checked width-aware in native code: `+`, `-`, `*`,
   unary `-`, `/`, and `%` trap via `panic` on width overflow or
   divide/modulo-by-zero. Signed `MIN / -1` traps with `integer overflow` for
   every signed width; signed `MIN % -1` evaluates to `0` without C undefined
@@ -347,8 +347,8 @@ blueprint implementing both `Copy` and `Release` is rejected.
   type is the left operand type. The count must be `0 <= count < width` (panic
   `shift count out of range` otherwise), and unsuffixed literal counts adapt to
   numeric context. Left shift is defined bit-level modulo 2^width (no C UB);
-  signed right shift sign-extends, unsigned right shift is logical. Both
-  backends implement identical width-aware behavior.
+  signed right shift sign-extends, unsigned right shift is logical. All widths
+  use the same width-aware behavior.
 - `min`/`max` preserve numeric type and compare ordinally; for floats a single
   NaN is ignored (returns the non-NaN operand), two NaNs yield NaN, and
   unsigned integer comparisons use unsigned ordering.
@@ -364,13 +364,13 @@ blueprint implementing both `Copy` and `Release` is rejected.
   of range` otherwise). Explicit tests cover narrowing/widening, bounds, float
   precision/rounding, and trap behavior; `unchecked-*` casts remain unsafe and
   unchecked (§14.2).
-- Floats use IEEE-754 arithmetic in both native and interpreter code; float
-  division by zero yields `inf`/`-inf`/`NaN` rather than trapping, and `NaN !=
-  NaN` holds in both backends. `%` requires integers.
+- Floats use IEEE-754 arithmetic; float division by zero yields
+  `inf`/`-inf`/`NaN` rather than trapping, and `NaN != NaN` holds. `%` requires
+  integers.
 - `Text` is UTF-8. `text-len`, `at` on text, and `text-slice` use Unicode scalar
   value indices; `len` on `Bytes` is byte count and `at` on `Bytes` yields the
   byte (`U8`). Text comparison is lexicographic by UTF-8 bytes.
-- `==`/`!=` are structural for data values where the backends synthesize
+- `==`/`!=` are structural for data values where the compiler synthesizes
   equality helpers; use explicit comparison canes for abstract/contract types.
 - `format` supports `~a`, `~s`, and `~d` as display substitutions, `~~` for a
   literal tilde, and appends extra arguments separated by spaces. There is no
@@ -416,7 +416,7 @@ blueprint implementing both `Copy` and `Release` is rejected.
   dependencies after blueprint resolution and rejects direct, choice-payload,
   fixed-array, mutual, and generic-instantiation cycles with an infinite-size
   diagnostic naming the field path and suggesting indirection (`crips check`
-  time, before either backend).
+  time, before code generation).
 
 ### 6.2 Access and mutation
 
@@ -425,7 +425,7 @@ blueprint implementing both `Copy` and `Release` is rejected.
   the field is non-`Copy`, the result is a `(view FieldType)`.
 - `(put! binding value)` replaces a `var` binding (or writes through an `edit`
   parameter). `(put! object field value)` replaces a record field of a mutable
-  binding/edit parameter (or a boxed allocation in the interpreter).
+  binding/edit parameter.
 - Targets of `put!` must be a binding name (not an arbitrary expression).
   Immutable `let` bindings and read-only views reject writes.
 - `get`/`put!` of a `private` field outside the blueprint's defining set is a
@@ -586,13 +586,13 @@ fallback panic remains as a defensive check in generated code.
 - Cane type parameters are inferred from argument types (and unified with
   expected result types where context commands it); there is no explicit type
   application syntax. Generic canes are monomorphized/specialized per concrete
-  type at compile time and may be passed as first-class values (the seed
-  backend specializes them on use; `tests/conformance/AnyGeneric.crips`).
+  type at compile time and may be passed as first-class values (native code
+  specializes them on use; `tests/conformance/AnyGeneric.crips`).
 - `where` bounds on canes/closures/implementations state required contracts,
   e.g. `(where (Show T))`. They are checked at concrete call sites and carried
   as assumptions inside generic bodies.
-- Generic blueprints/canes are supported by both interpreter and native backend
-  via monomorphization; recursive generic types must use indirection as above.
+- Generic blueprints/canes are supported via monomorphization; recursive generic
+  types must use indirection as above.
 
 ---
 
@@ -625,12 +625,12 @@ fallback panic remains as a defensive check in generated code.
 Mode syntax is only at the declaration site; callers write `(f a b)` without
 mode markers. `view`/`edit` can also appear as field/return types to express
 stored or returned references. Stored-view fields and closure view returns are
-checked by the seed borrow checker and lowered consistently by the native
-backend: a returned/stored view must point into a surviving `view`/`edit`
+checked by the seed borrow checker and lowered consistently in native builds:
+a returned/stored view must point into a surviving `view`/`edit`
 parameter (never a local or `take` parameter), invalid local/take-param escapes
 are rejected with diagnostics, and valid view parameters, stored view fields,
-closure view parameters/captures, and view-returning closure fields work in both
-backends (`ViewClosureFields`, compile-fail `closure_return_view_*` and
+closure view parameters/captures, and view-returning closure fields work in
+native builds (`ViewClosureFields`, compile-fail `closure_return_view_*` and
 `stored_view_*`). Path/alias precision remains approximate (§11.3).
 
 ### 9.3 Closures and first-class canes
@@ -643,23 +643,22 @@ backends (`ViewClosureFields`, compile-fail `closure_return_view_*` and
 
 - Closure type spelling is `(Cane (T (edit U)) -> R)` or `(cane ...)`; parameter
   modes are part of the type.
-- Closures capture free variables from enclosing scopes. In the native seed
-  backend captures are cloned into a reference-counted closure environment
+- Closures capture free variables from enclosing scopes. Captures are cloned into
+  a reference-counted closure environment
   (`crips_env_alloc`/retain/release) whose destructor drops owning captures;
   immutable `let` captures stay value-cloned snapshots and are never promoted
   to shared mutable cells. Free-variable capture discovery includes bindings
   that appear only as `put!` targets so spawn `Transfer`/`Share` checks see
   them.
 - Captured outer mutable `var` bindings are shared through heap-allocated
-  mutable cells (atomic refcount + recursive mutex in native code) in both
-  seed backends: closure reads and whole-variable `put!` lock the cell, `put!`
+  mutable cells (atomic refcount + recursive mutex in native code): closure
+  reads and whole-variable `put!` lock the cell, `put!`
   evaluates its RHS under the recursive lock and drops the old value before
   storing the new one, and mutations are visible to the outer binding and to
   every closure sharing the cell (including nested, returned, and spawned
   closures). Whole-binding `put!` re-arms cleanup/drop guards for the binding.
   Cell owners and closure environments release their references; the final
-  release runs the value drop exactly once, and the interpreter tracks shared
-  cells with refcounted cleanup tokens that queue the same final release.
+  release runs the value drop exactly once.
   `Transfer`/`Share` rules apply to `spawn` captures, including `put!`-only
   captures.
 - Closure-returned and aggregate/stored views are validated by the seed borrow
@@ -667,8 +666,8 @@ backends (`ViewClosureFields`, compile-fail `closure_return_view_*` and
   storing such a root in a blueprint field/choice (including field `put!`) is
   rejected with diagnostics (`closure_return_view_*`, `stored_view_*`). Valid
   closure view parameters, captured views, view-returning closure fields,
-  stored view fields, and view lists lower and run consistently in both
-  backends (`ViewClosureFields`). The checker remains approximate in some
+  stored view fields, and view lists lower and run consistently in native
+  builds (`ViewClosureFields`). The checker remains approximate in some
   NLL/path/alias cases (§11.3).
 
 ---
@@ -828,8 +827,9 @@ machine-checked proof. Its guarantees are:
   `Array`, user blueprints, and `Release` implementations through generated
   guards/helpers. Shared mutable capture cells are released by cleanup
   guards/closure environments and drop their stored value once at the last
-  release; the interpreter tracks shared mutable cells with refcounted tokens
-  and drains queued `Release` calls at scope boundaries. Text allocations use
+  release; shared mutable cells are refcounted and released by cleanup
+  guards/closure environments, dropping their stored value once at the last
+  release. Text allocations use
   owner-tracked temporary frames for scope-exact reclamation of temporaries and
   owned bindings.
 - Lock guards release deterministically on scope exit, early return/break, or
@@ -837,8 +837,8 @@ machine-checked proof. Its guarantees are:
   runtime helpers while checker/borrow rules reject use of released-guard views.
 - Static values with cleanup/drop helpers are dropped in reverse initialization
   order on orderly program exit, after local/task cleanup and before the final
-  runtime allocation-registry safety net; interpreter and native complete
-  static drops on both normal and error-`Outcome` exits.
+  runtime allocation-registry safety net; generated code completes static drops
+  on both normal and error-`Outcome` exits.
 - Allocator-registered runtime allocations have a final `crips_runtime_cleanup`
   at process exit; this is a safety net, not a substitute for deterministic
   drops. Panics abort without guaranteed unwinding/cleanup (§13.3).
@@ -858,7 +858,7 @@ non-`Copy` fields and still be moved; copying requires explicit `clone` or
 - `(const Name [Type] expr)` declares an immutable named value; optional type
   is checked against/used to type the value. `(static Name Type expr)` declares
   a typed immutable named value.
-- **Compile-time evaluation (CTFE):** before either backend runs, `const_eval`
+- **Compile-time evaluation (CTFE):** before code generation, `const_eval`
   validates and evaluates every `const`/`static` initializer with a restricted
   pure evaluator (1,000,000 evaluation steps, expression depth 256, value-size
   limit 65,536 units). Supported expressions include literals, checked scalar
@@ -881,12 +881,11 @@ non-`Copy` fields and still be moved; copying requires explicit `clone` or
   loaded sets, rejects direct/mutual cycles with the full path (e.g.
   `initialization cycle: a -> b -> a`), and initializes/evaluates declarations
   in deterministic topological order with declaration/load-order tie-breaking.
-  Both backends eagerly initialize all declarations in that order before `main`
+  Generated code eagerly initializes all declarations in that order before `main`
   or tests; there is no lazy first-use/`pthread_once` path. Literal primitive
   `const`/`static` values may be inlined where semantically equivalent.
 - **Value semantics and handles:** reading a `const`/`static` value produces
-  value semantics (native uses `clone_static`, interpreter uses
-  `deep_clone_static`) while preserving shared-handle identity. `const`
+  value semantics (via `clone_static`) while preserving shared-handle identity. `const`
   initializers cannot create, contain, or depend on shared handles (`Rc`, `Arc`,
   `Cell`, `RefCell`, `Mutex`, `RwLock`, `CancellationToken`, etc.). `static`
   may use the whitelisted shared-handle constructors `Rc`/`Arc`/`Cell`/
@@ -947,10 +946,10 @@ non-`Copy` fields and still be moved; copying requires explicit `clone` or
   scope at scope exit (including returns and breaks), so un-awaited tasks are
   still joined. Cancellation of a parent while awaiting a child propagates to
   the awaited child's token/descendants.
-- There are no detached tasks. The interpreter executes `spawn` eagerly inline
-  while modeling token parent/child linkage, cancellation requests, checked
-  await, and deterministic result drops; it does not run concurrent coroutines,
-  work stealing, or real races (native provides those).
+- There are no detached tasks. `spawn` creates a stackful task; structured task
+  scopes install cleanup lists that join every task spawned in the scope at
+  scope exit (including returns and breaks), so un-awaited tasks are still
+  joined.
 
 ### 12.2 Runtime model (native)
 
@@ -985,9 +984,6 @@ non-`Copy` fields and still be moved; copying requires explicit `clone` or
   OS `getaddrinfo` call already in progress remains uninterruptible: the job
   returns/abandons promptly, the worker finishes the syscall, and the stale
   result is discarded/reaped.
-- The interpreter emulates async file jobs deterministically (status, cancel,
-  timeout, release/stale handle, slot stats) and rejects async UDP/DNS/TCP as
-  native-only.
 
 ### 12.3 `Transfer` and `Share`
 
@@ -1074,9 +1070,8 @@ Structural derivation (exhaustive table):
   `AtomicOrdering` (`Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`) ordered
   operations and `atomic-fence`, condition variables (`cond-wait`,
   `cond-wait-timeout`, notify), barriers, cancellation tokens, int/text
-  channels, and loopback TCP listeners/streams. Channel receive in the eager
-  interpreter panics instead of blocking; native supports blocking cross-task
-  channels. Raw wrapper lock acquisition from tasks uses the same cooperative
+  channels, and loopback TCP listeners/streams. Channels support blocking
+  cross-task receive. Raw wrapper lock acquisition from tasks uses the same cooperative
   lock primitive.
 - Native async file/TCP/UDP helpers use cooperative nonblocking/poll
   cancellation and task-token observation; DNS lookups use an owned joined
@@ -1087,8 +1082,8 @@ Structural derivation (exhaustive table):
 
 ### 12.5 Compiler-native containers and smart pointers
 
-The compiler provides built-in generic types with direct native/tree-walker
-support (separate from the `lib/SmartPointers.crips` handle wrappers):
+The compiler provides built-in generic types with direct native support
+(separate from the `lib/SmartPointers.crips` handle wrappers):
 
 - `Rc<T>`, `Arc<T>`, `Weak<T>` (`rc-new`/`Rc`, `arc-new`/`Arc`, `rc-clone`,
   `arc-clone`, `rc-get`, `arc-get`, `rc-downgrade`, `arc-downgrade`,
@@ -1144,7 +1139,7 @@ support (separate from the `lib/SmartPointers.crips` handle wrappers):
   rejected at compile time). Constructor lane types/counts and constant lane
   indices are checked at compile time; dynamic lane indices are bounds-checked
   at runtime. Integer lane arithmetic follows backend lane semantics (wrapping
-  in the runtime/interpreter implementations). Explicit SIMD breadth is the
+  in the runtime implementations). Explicit SIMD breadth is the
   listed 128-bit and 256-bit families/intrinsics only; exotic target-specific
   intrinsics beyond this surface are not exposed (§17).
 
@@ -1181,7 +1176,7 @@ once when `E1 != E2`:
 - otherwise the checker resolves an implementation of the Prelude contract
   `(Error-From E2)` for `E1` (contract declaration in §7.1:
   `(cane error-from ((self (take Self))) -> Target)`); it records the concrete
-  impl and substitutions in `try_conversions`, and both backends lower an
+  impl and substitutions in `try_conversions`, and generated code lowers an
   explicit conversion call on the `Err` path. The success path never invokes
   the conversion. If none exists, `? cannot convert error ...` is emitted; if
   multiple/overlapping conversions apply, the coherence/ambiguity rules reject
@@ -1194,7 +1189,7 @@ once when `E1 != E2`:
   overlap rules and exact `take` signature validation).
 - Generic/bounded conversion: `(where (Error-From E2 E1))` permits `?` inside
   generic bodies; bounds are checked at instantiation with the target error type
-  and the resolved conversion is monomorphized/invoked by both backends. Bound
+  and the resolved conversion is monomorphized/invoked in native code. Bound
   satisfaction verifies both receiver and contract target type arguments, not
   merely the existence of some impl for the receiver.
 
@@ -1208,12 +1203,11 @@ once when `E1 != E2`:
   false; the optional message is printed with `assertion failed:`.
 - There is no exception unwinding and panics are not catchable. Destructors and
   `Release` canes are not guaranteed to run after a panic; the OS reclaims
-  process resources. The interpreter skips drop frames on a panic trap.
+  process resources.
 - Safe runtime checks that abort through panic include bounds checks
   (`at`, `set-at!`, `pop!`, text slice/index, SIMD lane, arena/deque/map/set/
   array index, negative indices), width-aware integer overflow and
-  divide/modulo-by-zero checks (including signed `MIN/-1` division) in both
-  backends, RefCell borrow violations, failed exhaustiveness fallback, and
+  divide/modulo-by-zero checks (including signed `MIN/-1` division), RefCell borrow violations, failed exhaustiveness fallback, and
   explicit assertion/panic. Float division does not trap (IEEE-754). Unsafe
   unchecked operations disable these checks (§14).
 
@@ -1235,10 +1229,9 @@ Only inside unsafe contexts:
 - **Raw pointers:** `(RawPtr T)`/`(Ptr T)`, `ptr-null`, `ptr-from-int`,
   `ptr-to-int`, `ptr-add`, `ptr-sub`, `ptr-offset`, `ptr-diff`, `ptr-eq?`,
   `ptr-read`, `ptr-write!`, `ptr-copy!`, `ptr-addr` (address of an addressable
-  local in native code; model addresses in interpreter), `ptr-cast`.
+  local in generated code), `ptr-cast`.
 - **Manual memory:** `alloc` (returns `RawPtr U8`), `realloc`, `dealloc`
-  (native uses raw `malloc`/`realloc`/`free`; interpreter models an address
-  space and heap allocations).
+  (uses raw `malloc`/`realloc`/`free`).
 - **Unchecked arithmetic/casts/indexing:** `unchecked-add`, `unchecked-sub`,
   `unchecked-mul`, `unchecked-div`, `unchecked-rem`, `unchecked-neg`,
   `unchecked-at`, `unchecked-set-at!`, and `unchecked-i8`/`i16`/`i32`/`i64`/
@@ -1253,19 +1246,14 @@ Only inside unsafe contexts:
   operand, no duplicate output places), memory constraints require addressable
   variable/field places, operands have scalar types, and output operands must
   be mutable scalar variable/field places. Native emits `__asm__ volatile(template
-  : outputs : inputs : clobbers)`. The interpreter emulates common integer
-  instructions (`mov`, `add`, `sub`, `imul`, `xor`, `and`, `or`, `shl`, `shr`,
-  `inc`, `dec`, `neg`, `nop`) over declared operands and rejects other
-  instructions/templates as native-only. The legacy `(asm "nop")` form with no
+  : outputs : inputs : clobbers)`. The legacy `(asm "nop")` form with no
   clauses remains accepted.
 - **Target intrinsics:** `popcount`, `clz`, `ctz`, `byte-swap`, `fence`
   (64-bit integer intrinsics; `clz`/`ctz` return 64 for zero; `fence` is a full
   memory fence).
 - **Extern canes:** `(extern [abi] name ((p T)...) -> R)` declares a C-ABI
   symbol (default `"c"`), accessible only from unsafe contexts. The native
-  backend emits an `extern` declaration and links against the runtime/C ABI; the
-  interpreter emulates a fixed set of runtime `crips_*` primitives used by the
-  standard library and rejects other extern calls as native-only.
+  backend emits an `extern` declaration and links against the runtime/C ABI.
 
 Unchecked operations have no safety checks: out-of-bounds writes, invalid
 pointer reads/writes, double frees, data races through raw pointers, and
@@ -1350,12 +1338,8 @@ See `lib/*.crips` headers for exact exported names, and
    initializers, builds cross-set dependency graph/cycle diagnostics,
    deterministic topological order, CTFE with step/depth/size limits and
    deterministic static init/exit-drop metadata.
-7. **Execution backends:**
-   - `interp.rs`: tree-walking interpreter using the same checked AST/resolution
-     tables; used by `crips test` and `crips run --interp`. Runs eager static
-     init/drop, token/cancellation model, guard release, Error-From conversion
-     selection with actual type substitutions.
-   - `codegen.rs` + `runtime.c`: native C11 lowering compiled by clang/LLVM
+7. **Code generation** (`codegen.rs` + `runtime.c`): native C11 lowering
+   compiled by clang/LLVM
      with `-std=gnu11 -O3 -march=native -flto -fuse-ld=lld -s
      -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -pthread`
      and `-lm` (fallback omits `-march=native` if rejected). Sanitizer builds retain
@@ -1375,8 +1359,8 @@ See `lib/*.crips` headers for exact exported names, and
 | Command | Purpose |
 |---|---|
 | `crips check <file.crips>` | Load, expand, type/contract/exhaustiveness check, ownership check |
-| `crips test <file.crips>` | Run `(test "name" body...)` forms in the interpreter |
-| `crips run [--interp] [--sanitize[=SPEC]] <file.crips> [args...]` | Compile and run natively, or interpret |
+| `crips test <file.crips>` | Run `(test "name" body...)` forms via the native test harness |
+| `crips run [--sanitize[=SPEC]] <file.crips> [args...]` | Compile and run natively |
 | `crips build <file.crips> [-o out] [--sanitize[=SPEC]]` | Build native executable (default output `<stem>`) |
 | `crips bench <file> [--runs N]` | Native benchmark runner (median/mean/min ms) |
 | `crips profile <file> [--runs N]` | Native timing + binary size/section profile |
@@ -1406,14 +1390,14 @@ remaining work are in `docs/plans/crips-language-plan.md`.
 non-Prelude set (preferring set `Main`). Accepted return types:
 `()`, an integer (exit status truncated to int), or `(Outcome T E)` (on `Ok`,
 exit 0 unless `T` is an integer return value; on `Err`, print `error: ...` and
-exit 1 in native/interpreter). Other return types are treated permissively
-(native ignores the value and exits 0). Before `main`/tests run, both backends
-eagerly initialize all `const`/`static` declarations in deterministic
+exit 1). Other return types are treated permissively
+(generated code ignores the value and exits 0). Before `main`/tests run, generated
+code eagerly initializes all `const`/`static` declarations in deterministic
 `decl_eval_order`; on every orderly exit (main return/Outcome Err or test
 completion) static values are dropped in reverse initialization order before
 runtime allocation-registry cleanup. Panics abort without this drop path.
-`crips test` runs each test in a fresh interpreter with static init/drop around
-each test; tests must evaluate to `()`.
+`crips test` runs each test in a fresh native test harness process with static
+init/drop around each test; tests must evaluate to `()`.
 
 ### 16.4 Crips-written compiler
 
@@ -1536,15 +1520,15 @@ and rejection checks compare diagnostic substrings rather than full diagnostics.
   topological runtime startup construction. It is not the seed's CTFE
   evaluation and does not enforce the seed's step/depth/value-size limits.
 - The macro evaluator and hygiene are partial as listed above.
-- There is no self-hosted interpreter. Some expression temporaries (for example
+- Some expression temporaries (for example
   match scrutinee copies and cloned boxed-record field reads) rely on runtime-exit
   reclamation rather than dedicated drop guards.
 - Parity tests are incomplete: only 20 of 73 conformance files run in
   `compiler/tests/run.sh`; `tests/run_selfhost_parity.sh` checks all
   conformance files but only imports each library set, and compile-fail checks
   compare expected diagnostic substrings. Default test scripts prefer
-  `build/cripsc2` when present, whose `--interp` runs natively; set `CRIPS_BIN`
-  to the Rust seed to exercise interpreter checks.
+  `build/cripsc2` when present; set `CRIPS_BIN` to select a specific compiler
+  binary.
 
 **Crips-compiler CLI and replacement behaviors:**
 
@@ -1553,9 +1537,8 @@ and rejection checks compare diagnostic substrings rather than full diagnostics.
   with ASan+UBSan/TSan flags). The legacy direct form
   `<input.crips> <output-binary>` remains for parity tooling.
 - The self-hosted `test` command always uses the native test harness with the
-  seed-compatible `test <name> ... ok` output; `run --interp` is accepted but
-  runs natively (there is no self-hosted interpreter). `check` validates the
-  frontend and prints `ok` on success. `profile` prints binary size and `size`
+  seed-compatible `test <name> ... ok` output; `run` compiles and runs natively.
+  `check` validates the frontend and prints `ok` on success. `profile` prints binary size and `size`
   sections.
 - Native builds embed the runtime and use optimized clang flags by default
   (`-O3 -march=native -flto -fuse-ld=lld -s -fno-stack-protector
@@ -1581,9 +1564,8 @@ arithmetic/SIMD/asm, stdlib/async/concurrency) have corresponding implementation
 in `compiler/compiler.crips`. Equivalent behavior is not yet established for all
 of them: see the current self-hosted limitations in §16.4 (no source-located
 diagnostics, token-based checks and analysis fallbacks, partial CTFE/macro
-parity, no interpreter, incomplete parity evidence). The Rust seed remains the
-bootstrap stage0, interpreter, and parity oracle until the acceptance gaps in
-the language plan are closed.
+parity, incomplete parity evidence). The Rust seed remains the bootstrap stage0
+and parity oracle until the acceptance gaps in the language plan are closed.
 
 ---
 
@@ -1602,16 +1584,10 @@ cases) are implemented, documented, and covered by the test suites listed in
    compilation/checking of sets, no LTO/PGO across separately compiled units
    beyond clang's single-program `-flto`; source import cycles are loaded once
    rather than diagnosed.
-2. **Interpreter vs native semantic differences:** interpreter tasks are eager
-   with deterministic token modeling but no stackful suspension, work stealing,
-   blocking pool, real concurrency/races, or channel blocking; async UDP/DNS/TCP
-   are native-only; arbitrary extern canes are native-only beyond the runtime
-   whitelist; aggregate pointer reads/writes are unsupported in the interpreter;
-   inline asm emulates only the listed integer subset; immutable native closure
-   captures are value snapshots while interpreter captures share binding cells.
-   Checked arithmetic/conversions, Error-From conversions, views, mutable
-   captures, const/static ordering/drops, and cancellation APIs align where both
-   modes implement them.
+2. **Native-only execution surface.** Programs compile ahead of time to C11 and
+   execute natively. `extern` canes and raw pointer operations require `unsafe`,
+   async UDP/DNS/TCP rely on native runtime helpers, and exotic target-specific
+   `asm`/intrinsics outside the documented subset are not exposed.
 3. **Native async helper ownership/cancellation caveat.** File/TCP/UDP helpers
    use cooperative nonblocking/poll waits and observe task cancellation/owner
    tokens; DNS/hostname lookups use an owned joined resolver pool
@@ -1621,9 +1597,7 @@ cases) are implemented, documented, and covered by the test suites listed in
    is discarded and its slot released.
 4. **Inline `asm` surface.** Structured `out`/`in`/`in-out`/`clobber` clauses,
    `%N` operand references, `%%` escaping, validation, and native extended-asm
-   emission are implemented; the interpreter emulates only the listed common
-   integer instructions/templates over declared operands and rejects other
-   instructions as native-only; exotic target-specific asm/intrinsics are not
+   emission are implemented; exotic target-specific asm/intrinsics are not
    exposed.
 5. **Surface breadth and representation limits.** SIMD covers only the listed
    128/256-bit families/intrinsics (float-only `sqrt`/`fma`, compile-time lane
@@ -1647,10 +1621,10 @@ cases) are implemented, documented, and covered by the test suites listed in
    merge/alias/unknown-place fallbacks and aggregate-contract-scheme all-input
    over-approximation may reject valid edge programs; contract implementations
    must refine the declared scheme promise (§7.1, §11.2).
-8. **Const/static implementation limits.** Both backends validate/evaluate
+8. **Const/static implementation limits.** The compiler validates/evaluates
    initializers with CTFE limits (1,000,000 steps, depth 256, size 65,536 units)
-   and eagerly rerun deterministic pure initialization in declaration order;
-   native does not embed all composite CTFE values as read-only static data
+   and eagerly reruns deterministic pure initialization in declaration order;
+   native code does not embed all composite CTFE values as read-only static data
    (pure constructors run at startup before `main`). Static direct
    `Mutex`/`RwLock` values are rejected (wrap in `Arc`/`Rc`/`Cell`/`RefCell`);
    `const` cannot hold shared handles. Panics/aborts skip static exit drops.
@@ -1670,13 +1644,13 @@ cases) are implemented, documented, and covered by the test suites listed in
     token-based type/ownership checks with safety analysis skipped for functions
     over 3000 tokens/programs over 30000 flattened tokens; const/static token
     validation plus runtime startup init rather than true CTFE; partial macro
-    evaluator/hygiene; no interpreter; some expression temporaries reclaimed only
-    at runtime exit; and incomplete parity tests (20/73 conformance files in
+    evaluator/hygiene; some expression temporaries reclaimed only at runtime
+    exit; and incomplete parity tests (20/73 conformance files in
     `compiler/tests/run.sh`, library parity only imports sets, rejection checks
-    are substring-based). The Rust compiler remains the bootstrap stage0,
-    interpreter, and parity oracle. Approved self-hosted CLI replacement
-    behaviors: `test` always uses the native test harness and ignores
-    `--interp`; `run` ignores `--interp` and runs natively; `check` validates the
+    are substring-based). The Rust compiler remains the bootstrap stage0 and
+    parity oracle. Approved self-hosted CLI replacement
+    behaviors: `test` always uses the native test harness; `run` compiles and
+    runs natively; `check` validates the
     front end and prints `ok` on success; the runtime C source is embedded into
     generated C by locating `compiler/crips_rt.c` (and `crips_rt_async.c`) from
     the input file's ancestor directories or the current directory, so builds do
@@ -1691,8 +1665,8 @@ cases) are implemented, documented, and covered by the test suites listed in
     an engineering argument plus tests and sanitizer evidence. Shared mutable
     capture cells synchronize whole-variable reads/`put!` but not concurrent
     interior mutation of enclosing collections; OS `getaddrinfo` is
-    uninterruptible; C unspecified function argument evaluation order differs
-    from the interpreter's left-to-right order; raw `alloc` memory is untracked;
+    uninterruptible; programs must not rely on C's unspecified function argument
+    evaluation order; raw `alloc` memory is untracked;
     panics skip cleanup; 256 KiB task stacks can overflow under deep recursion;
     TSan/loom-style exhaustive verification is absent; crips-compiler guarantees
     are limited to its documented surface and tests, with full seed parity still

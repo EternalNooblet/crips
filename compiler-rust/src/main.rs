@@ -220,17 +220,13 @@ fn parse_sanitize_flag(arg: &str) -> Option<Result<Option<String>, String>> {
 
 fn cmd_run(args: &[String]) -> i32 {
     if args.is_empty() {
-        eprintln!("usage: crips run [--interp] [--sanitize[=SPEC]] <file.crips> [args...]");
+        eprintln!("usage: crips run [--sanitize[=SPEC]] <file.crips> [args...]");
         return 2;
     }
-    let mut interp_mode = false;
     let mut sanitize_override: Option<Option<String>> = None;
     let mut file_idx = 0;
     while file_idx < args.len() {
-        if args[file_idx] == "--interp" {
-            interp_mode = true;
-            file_idx += 1;
-        } else if let Some(parsed) = parse_sanitize_flag(&args[file_idx]) {
+        if let Some(parsed) = parse_sanitize_flag(&args[file_idx]) {
             match parsed {
                 Ok(s) => sanitize_override = Some(s),
                 Err(e) => {
@@ -239,30 +235,19 @@ fn cmd_run(args: &[String]) -> i32 {
                 }
             }
             file_idx += 1;
+        } else if args[file_idx].starts_with('-') {
+            eprintln!("crips run: unknown option {}", args[file_idx]);
+            return 2;
         } else {
             break;
         }
     }
     if file_idx >= args.len() {
-        eprintln!("usage: crips run [--interp] [--sanitize[=SPEC]] <file.crips> [args...]");
+        eprintln!("usage: crips run [--sanitize[=SPEC]] <file.crips> [args...]");
         return 2;
     }
     let entry = &args[file_idx];
     let run_args = args[file_idx + 1..].to_vec();
-    if interp_mode {
-        let prog = match compile_program(entry) {
-            Ok(p) => p,
-            Err(c) => return c,
-        };
-        let mut it = interp::Interp::new(&prog, run_args);
-        return match it.run_main() {
-            Ok(code) => code,
-            Err(e) => {
-                eprintln!("error: {}", e);
-                1
-            }
-        };
-    }
     let stem = PathBuf::from(entry)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())

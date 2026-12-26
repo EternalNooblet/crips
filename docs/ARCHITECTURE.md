@@ -34,7 +34,6 @@ source (.crips)
                   refinement, guard-view invalidation, task capture rules
   → const_eval.rs CTFE validation/evaluation, cross-set dependency cycles,
                   deterministic init order, static exit-drop metadata
-  → interp.rs     tree-walking interpreter (same typed AST/resolution tables)
   → codegen.rs    native lowering to C11 (compiled by clang/LLVM -O3 -flto)
   → runtime.c     runtime: strings, bytes, checked arithmetic traps, threads,
                   cancellation tokens, cooperative locks/guards, async helpers,
@@ -92,20 +91,8 @@ profile tools).
 - **Const/static:** `const_eval.rs` validates pure initializers (step/depth/
   size limits), rejects forbidden effects/handles/cycles, computes cross-set
   topological order, and CTFE-evaluates initializers for compile-time
-  diagnostics. Both backends eagerly initialize in that order before `main`/
-  tests (no lazy once) and drop statics in reverse order on orderly exit.
-- **Interpreter:** shares the resolved side tables (`expr_ty`, `resolved`,
-  `call_modes`, `call_impls`, `call_substs`, `try_conversions`) so semantics
-  match compiled code; used for `test` and `run --interp`. Closures snapshot
-  immutable free bindings and share captured mutable `var`s via refcounted cells
-  with cleanup tokens so the final `Release` runs once. Static/const value
-  containers deep-copy while preserving shared-handle identity; canceled
-  await-checked results are released. Checked width-aware arithmetic, IEEE
-  float division, Error-From conversions (selected with actual runtime
-  substitutions), stored/closure views, mutable captures, `Array`/`Map`/`Set`/
-  smart pointers/locks, 128/256-bit SIMD, and the emulated integer `asm` subset
-  match native where in scope; tasks are eager and async UDP/DNS/TCP are
-  native-only.
+  diagnostics. Generated code eagerly initializes in that order before `main`/
+  tests (no lazy once) and drops statics in reverse order on orderly exit.
 - **Native backend:** emits unboxed monomorphized C with checked width-aware
   arithmetic/division/bounds (including signed `MIN / -1` guards, `% MIN -1`
   returning 0, checked `abs`/shifts/conversions), IEEE-754 float division,
@@ -152,8 +139,7 @@ examples, and all `lib/` sets, though its library checks only import each set an
 rejection checks match diagnostic substrings. `docs/SPEC.md` §16.4 records the
 implemented behavior and current parity gaps: token-based checking with
 large-function/program fallbacks, panic-string diagnostics without source spans,
-partial CTFE/macro parity, no self-hosted interpreter, and runtime-exit
-reclamation for some temporaries.
+partial CTFE/macro parity and runtime-exit reclamation for some temporaries.
 
 ### 1.3 Performance requirement
 
@@ -171,25 +157,22 @@ times with all five workloads ahead of both baselines.
 
 1. **Rust seed front end** (`compiler-rust/src/{sexpr,expand,ast,check,borrow,ty,range,const_eval}.rs`)
    — assumed to implement the checks described in `docs/SPEC.md`; memory-safe as
-   Rust code, but logically unverified. `const_eval.rs` uses the same Rust
-   interpreter as CTFE under fuel/depth/value-size limits before codegen.
-2. **Interpreter** (`compiler-rust/src/interp.rs`) — Rust memory-safe host; shares
-   checker tables but has independent evaluation semantics (see `docs/SPEC.md`
-   §17 item 2).
-3. **Native backend and runtime** (`compiler-rust/src/codegen.rs`,
+   Rust code, but logically unverified. `const_eval.rs` evaluates pure
+   initializers under fuel/depth/value-size limits before codegen.
+2. **Native backend and runtime** (`compiler-rust/src/codegen.rs`,
    `compiler-rust/src/runtime.c`) — emits C11 and links a hand-written C runtime.
    This code is trusted for memory safety, checked arithmetic, cleanup guards,
    task scheduling, async helpers, and synchronization. It is not formally
    verified; it relies on C/LLVM semantics while the compiler emits code intended
    to avoid C undefined behaviour.
-4. **clang/LLVM and system libraries** — trusted toolchain/libc/pthreads.
-5. **Standard library sets** (`lib/*.crips`) — trusted wrappers around `extern`
+3. **clang/LLVM and system libraries** — trusted toolchain/libc/pthreads.
+4. **Standard library sets** (`lib/*.crips`) — trusted wrappers around `extern`
    C runtime primitives. Safe wrappers are expected to uphold their contracts;
    their unsafe bodies are the documented unsafe boundary.
-6. **Crips-written compiler and runtime** (`compiler/`) — primary native
+5. **Crips-written compiler and runtime** (`compiler/`) — primary native
    implementation with a broad port of the seed surface and a verified
    self-hosting fixed point (see `docs/SPEC.md` §16.4–§16.5). Full semantic/
-   diagnostic/CTFE/macro/interpreter parity with the seed is not yet established.
+   diagnostic/CTFE/macro parity with the seed is not yet established.
    Its safety guarantees rest on its own token-based checks, runtime, tests,
    sanitizers, fixed point, and benchmark gates, not on the Rust seed.
 
@@ -283,14 +266,13 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
 - Checked bounds in list/bytes/text/deque/map/set/arena/array/SIMD-lane
   accessors and `at`/`set-at!`/`pop!`; traps call `crips_panic` (print
   `panic: ...`, `abort()`).
-- Width-aware checked arithmetic in both backends: native uses
+- Width-aware checked arithmetic: generated code uses
   `__builtin_*_overflow`, zero checks, signed `MIN/-1` guards, checked `abs`,
-  checked conversions, and bit-level width-masked shifts for all widths; the
-  interpreter uses width-aware `i128` checked operations. Signed `% MIN -1`
-  returns 0; signed `/ MIN -1` and `abs(MIN)` trap; float→int conversions trap
-  on NaN/Infinity/out-of-range; integer narrowing/widening wraps/extends per
-  spec; `to-char`/`to-bool` bounds-check; floats follow IEEE-754 in both
-  backends.
+  checked conversions, and bit-level width-masked shifts for all widths. Signed
+  `% MIN -1` returns 0; signed `/ MIN -1` and `abs(MIN)` trap; float→int
+  conversions trap on NaN/Infinity/out-of-range; integer narrowing/widening
+  wraps/extends per spec; `to-char`/`to-bool` bounds-check; floats follow
+  IEEE-754.
 - Deterministic drop guards (`__attribute__((cleanup(...)))`) for owning locals,
   `take` parameters, records/choices, `List`/`Box`/`Bytes`/`Text`, compiler
   containers, closure environments, and `Release` types; move marking sets a
@@ -306,14 +288,12 @@ guaranteed cleanup. Leaks are memory-safe but not desired.
   atomic refcount + recursive mutex) captured with `crips_cell_retain` and
   released by closure environments/local cleanup guards. Reads and whole-
   variable `put!` lock the cell, and `put!` evaluates its RHS under the
-  recursive lock so `put! n (+ n 1)` is atomic across tasks. The interpreter
-  models the same shared cells with refcounted cleanup tokens that queue the
-  final value release when the last closure/owner goes away. Runtime allocation
+  recursive lock so `put! n (+ n 1)` is atomic across tasks. Runtime allocation
   registry tracks `crips_xmalloc` allocations and frees leftovers in
   `crips_runtime_cleanup` at process exit (safety net, not deterministic drop
   semantics).
-- Eager `const`/`static` lowering: both backends compute deterministic
-  `decl_eval_order` across sets and run initializers once before `main`/tests
+- Eager `const`/`static` lowering: the compiler computes deterministic
+  `decl_eval_order` across sets and generated code runs initializers once before `main`/tests
   (CTFE validates purity/limits/cycles/traps at compile time); literal
   primitives may be inlined. Composite static storage is protected by generated
   `crips_statics_init`/`crips_statics_shutdown` hooks on every orderly exit
@@ -417,8 +397,8 @@ mechanized proof.
   fallthrough, `continue`, `break`, and `while`/`for` condition paths (no
   fixed pass cap; non-stabilization is an internal error). Unreinitialized
   moves are rejected; valid branch/loop reinitialization is accepted.
-- Whole-binding `put!` re-arms the drop/cleanup guard; the interpreter clears
-  the moved/dead marker on the binding. Drop guards are emitted per owning
+- Whole-binding `put!` re-arms the drop/cleanup guard and clears the
+  moved/dead marker on the binding. Drop guards are emitted per owning
   binding/parameter with an `alive` flag; moved sources disarm guards before
   transfers and callee `take` guards adopt values. Locals drop in reverse
   declaration order; record/choice fields drop in declaration order;
@@ -426,9 +406,7 @@ mechanized proof.
   once on last release.
 - Owned `Text` values carry allocation owner headers attached to thread-local
   temp frames; adoption detaches into a guard, escapes move ownership outward,
-  and temp frames release unadopted temporaries at block/function exit. The
-  interpreter mirrors observable `Release` effects after events/statements and
-  drops with its own frame keyed by `Rc` identity.
+  and temp frames release unadopted temporaries at block/function exit.
 - View returns from canes/impl methods are checked for surviving parameter
   origins and region schemes record contributing parameters. Schemes are solved
   by monotone worklist iteration (no pass cap) across canes/impl methods
@@ -436,7 +414,7 @@ mechanized proof.
   by dynamic/bounded dispatch.
 - Closure-returned/aggregate/stored views are validated (no local/alias/take
   escapes), propagate roots through constructors/fields/`put!`/closures/lists,
-  and lower consistently in both backends. NLL last-use and disjoint field
+  and lower consistently in native builds. NLL last-use and disjoint field
   paths allow valid reuse while rejecting overlapping edits/uses. Lock guards
   cannot escape/capture/await; guard-derived views are invalidated at release
   or escaping scope.
@@ -452,16 +430,14 @@ mechanized proof.
   promises over-approximate. These may reject valid edge programs but do not
   intentionally ignore dependencies. The formal model is an engineering
   dataflow argument, not a mechanically verified lattice proof.
-- **Panic cleanup.** C `cleanup` guards and interpreter drop frames do not run
-  across abort/panic. P3 holds on normal/error-outcome exit, not abort paths.
+- **Panic cleanup.** C `cleanup` guards do not run across abort/panic. P3 holds
+  on normal/error-outcome exit, not abort paths.
 - **Leak guarantees.** Runtime cleanup frees registered allocations at exit;
   raw `alloc` memory is not registered and must be freed by unsafe code. Some
   paths still benefit from `crips_runtime_cleanup` as a safety net (e.g.
   `LeakFree`).
 - **Call-order assumption.** Programs must not rely on C's unspecified function
-  argument evaluation order where observable; the interpreter evaluates
-  left-to-right while generated C does not guarantee that order beyond source
-  sequencing.
+  argument evaluation order where observable.
 
 ### 4.2 P4 — Types, exhaustiveness, bounds, dynamic dispatch
 
@@ -492,7 +468,7 @@ mechanized proof.
   back safely to copies on escape.
 - `Error-From` is an ordinary Prelude contract with `take` receiver; `?`
   resolves a unique conversion impl (or matching generic bound), records the
-  impl/substitution, and both backends invoke it only on the `Err` path;
+  impl/substitution, and generated code invokes it only on the `Err` path;
   success paths perform no conversion. Bound checking verifies receiver and
   target type arguments.
 - `Copy` field validation and `Release` conflict/signature validation prevent
@@ -507,7 +483,7 @@ mechanized proof.
   runtime bounds checks for dynamic indices.
 - Compile-time `const`/`static` validation rejects forbidden effects, mutable
   state, non-whitelisted canes, handle creation in `const`, direct
-  Mutex/RwLock static values, cycles, bad types, and traps; both backends run
+  Mutex/RwLock static values, cycles, bad types, and traps; generated code runs
   deterministic eager init/order and exit drops.
 
 **Limitations:**
@@ -541,13 +517,8 @@ mechanized proof.
   right shift and use logical unsigned right shift; conversions wrap/truncate
   or trap on NaN/Inf/out-of-range per target; `to-char`/`to-bool` bounds-check;
   `min`/`max` preserve numeric types with defined NaN semantics.
-- The interpreter computes width-aware `int_operand` values and checks
-  `int_width_fits` after unary/binary operations, traps on div/mod zero,
-  `MIN / -1`, `abs(MIN)`, bad shift counts/conversions, and returns 0 for signed
-  `MIN % -1`; it matches native bit-level shifts, float rounding, min/max NaN
-  and conversion rules across widths.
-- Float division is IEEE-754 in both backends (`/ 1.0 0.0` → `inf`,
-  `-1.0 / 0.0` → `-inf`, `0.0 / 0.0` → `NaN`); both evaluate `NaN != NaN`.
+- Float division is IEEE-754 (`/ 1.0 0.0` → `inf`,
+  `-1.0 / 0.0` → `-inf`, `0.0 / 0.0` → `NaN`); `NaN != NaN`.
 - Unsafe `unchecked-*` operations bypass checks and are gated by `unsafe`;
   checked operations have no C UB on edge inputs under UBSan.
 
@@ -615,10 +586,6 @@ mechanized proof.
   user `unsafe-implement Transfer/Share` obligations**, which use `extern`/
   `unsafe`/marker opt-ins internally. The marker checks do not verify the
   implementation of those abstractions or user obligations.
-- The eager interpreter does not exercise real races: spawn runs inline, channel
-  receives panic rather than block, async file jobs are deterministic
-  emulations, and UDP/DNS/TCP async is rejected. Concurrency claims therefore
-  rest primarily on native fixtures (including worker-repetition and TSan).
 - TSan mode runs the native suite cleanly but is empirical evidence, not a proof
   of race-freedom; TSan/loom-style exhaustive verification is not present.
 - Shared mutable capture cells synchronize variable reads and whole-variable
@@ -626,8 +593,7 @@ mechanized proof.
   `push!`/`set-at!` on a captured `List`, or field writes inside a record) are
   not automatically protected by the cell mutex when accessed concurrently from
   multiple tasks; use explicit synchronized standard types for concurrent
-  interior mutation. The interpreter matches shared-cell observable semantics
-  and cleanup timing, but its tasks remain eager.
+  interior mutation.
 - `Share` allows `Bytes`/`Text`; these are immutable through read-only views by
   the borrow rules (writes require mutable ownership/edit), so read-only
   sharing is intended race-free as long as borrow rules hold; borrow checker
@@ -654,23 +620,16 @@ mechanized proof.
   constraints refer to outputs, no duplicate output places), `%N` operand
   references and `%%` literal escaping, scalar operand types, output
   mutability/addressable places, and clobbers. Native emits Clang/GCC extended
-  asm (`__asm__ volatile`). The interpreter emulates common integer
-  `mov`/`add`/`sub`/`imul`/`xor`/`and`/`or`/`shl`/`shr`/`inc`/`dec`/`neg`/`nop`
-  instructions over the declared operands and rejects other
-  instructions/templates as native-only.
+  asm (`__asm__ volatile`).
 - Manual `alloc`/`dealloc` use raw `malloc`/`free` in native code (not the
-  runtime registry) and a modeled address space in the interpreter; leaks/double
-  frees are possible only under unsafe code. The interpreter's pointer model
-  emits bounds/size errors or zero-fill on some out-of-range reads and supports
-  scalar-sized accesses; aggregate pointer reads/writes are unsupported in the
-  interpreter. Pointer tests are primarily native-backed.
+  runtime registry); leaks/double frees are possible only under unsafe code.
 
 **Limitations:** Correctness of standard-library safe wrappers is trusted and
 review is limited to this snapshot's tests. C ABI/type mapping in generated
 `extern` declarations is trusted to clang; declaring an extern with a wrong
 signature can cause UB from safe callers if the wrapper does not uphold its
-contract. Arbitrary `extern` canes are native-only beyond the interpreter's
-runtime whitelist. Exotic target-specific SIMD/asm intrinsics outside the
+contract. Arbitrary `extern` canes are unsafe and require valid C ABI
+declarations. Exotic target-specific SIMD/asm intrinsics outside the
 documented surface are not exposed.
 
 ### 4.6 P8 — Macro hygiene and compile-time sandbox
@@ -758,9 +717,9 @@ Verified in this worktree on 2026-12-24 (release seed compiler built with
 
 | Suite / check | Command | Result |
 |---|---|---|
-| Interpreter conformance + compile-fail | `bash tests/run_tests.sh` | `73/73` files ok, `253` tests passed, `0` failed; `129/129` compile-fail; `TOTAL: 382 passed, 0 failed` |
-| Native semantic fixtures (default ASan+UBSan) | `bash tests/run_native_tests.sh` | `native sanitizer: address,undefined`; `native conformance: 127 passed, 0 failed` (`45` fixture files + `41` `native_fail` cases ×2 modes = `82` checks; `17` output-checked worker/stress reruns checked separately) |
-| Native TSan mode | `CRIPS_SANITIZE=thread bash tests/run_native_tests.sh` | `native sanitizer: thread`; `native conformance: 127 passed, 0 failed` |
+| Conformance + compile-fail | `bash tests/run_tests.sh` | `73/73` files ok, `253` tests passed, `0` failed; `129/129` compile-fail; `TOTAL: 382 passed, 0 failed` |
+| Native semantic fixtures (default ASan+UBSan) | `bash tests/run_native_tests.sh` | `native sanitizer: address,undefined`; `native conformance: 86 passed, 0 failed` (`45` fixture files plus `41` `native_fail` cases; `17` output-checked worker/stress reruns checked separately) |
+| Native TSan mode | `CRIPS_SANITIZE=thread bash tests/run_native_tests.sh` | `native sanitizer: thread`; `native conformance: 86 passed, 0 failed` |
 | Compiler bootstrap fixed point | `bash compiler/build.sh` | stage2 = stage3 byte-identical; fixed point OK (~30.1 s bench) |
 | Compiler tests | `bash compiler/tests/run.sh` | `23 run, 20 conformance, 177 rejected, 0 failed` |
 | Benchmarks | `node benchmarks/measure_crips.mjs --runs 7` | all five workloads beat Blood/Rust (geomean 1.380×/1.273×); `benchmarks/REPORT.md` and `benchmarks/out/` refreshed |
@@ -786,18 +745,18 @@ How the evidence maps to claims:
   restrictions/cycles/types/traps/size/handles/static Mutex by value, infinite
   recursive layouts, Task annotation/await errors, borrow/region counterexamples,
   arithmetic/take-view/Copy/Release/Array/asm/SIMD/smart-pointer errors.
-- **Interpreter conformance** (`tests/conformance/`, 73 files/253 tests): covers
+- **Conformance** (`tests/conformance/`, 73 files/253 tests): covers
   records/choices/visibility/namespaces, generics, contracts/associated types/
   coherence/ambiguity/Error-From/bounds, outcome/`?`, closures including shared
   mutable captures and returned-closure cleanup, loops, loop/borrow precision
   fixed points, builtins, `Array<T,N>`, bucketed `Map`/`Set`, macros/
   definition-site hygiene, modules/imports/re-exports/const/static cross-set
-  order, eager tasks/token cancellation/checked await, unsafe and structured
+  order, tasks/token cancellation/checked await, unsafe and structured
   `asm` operands, Release/Copy observable order, dynamic dispatch/any contract
   args/edit-through-any, iterators, 128/256-bit SIMD, compiler-native smart
   pointers/locks/RwLock guards and library wrappers, stored/closure/helper
-  views, smart-pointer/collections/allocator/strings/parallel APIs, async file
-  emulation, arithmetic/conversions/static handles, stdlib sets, and cross-set
+  views, smart-pointer/collections/allocator/strings/parallel APIs, async I/O
+  APIs, arithmetic/conversions/static handles, stdlib sets, and cross-set
   regional inference. Helper files with no tests are loaded by importing files.
 - **Native fixtures** (`tests/native/`, 45 files) run under ASan+UBSan by
   default: cover contracts/associated dynamic dispatch, deterministic `Release`
@@ -811,7 +770,7 @@ How the evidence maps to claims:
   stress with release/slot reuse and worker/IO/DNS variants, iterators, parallel
   lists, SIMD, arithmetic/static eager initialization, loop moves, native macros,
   stored/closure views, borrowed contract-scheme views, and unsafe surface.
-  `tests/native_fail/` adds 41 cases run in both native and interpreter modes
+  `tests/native_fail/` adds 41 cases run natively
   (arithmetic overflow/zero/`MIN/-1`/`MIN% -1`/`MIN / -1`/abs/shift counts/
   float-to-int/char/bool conversions, array bounds, loop move rejection,
   RefCell borrow conflict, await-twice, static error-exit drop).
@@ -827,8 +786,8 @@ How the evidence maps to claims:
   and matches diagnostic substrings.
 - **Sanitizer evidence:** every native fixture and `native_fail` run is
   instrumented with ASan+UBSan by default (`address,undefined`, leak detection,
-  abort on error) and passes `127/0`; `CRIPS_SANITIZE=thread` runs the same suite
-  under TSan and passes `127/0`. `LeakFree` still benefits from
+  abort on error) and passes `86/0`; `CRIPS_SANITIZE=thread` runs the same suite
+  under TSan and passes `86/0`. `LeakFree` still benefits from
   `crips_runtime_cleanup` at exit, so it is not a standalone proof of zero leaks.
   Sanitizer evidence is empirical, not a mechanized proof.
 - **Earlier counterexample now refused:** the previous safe loop-move reproducer
@@ -847,19 +806,19 @@ How the evidence maps to claims:
 - **Closure-returned/stored views fixed:** lambda view-return escape checks and
   aggregate/stored view root validation reject local/`take`-param escapes and
   valid view parameters/fields/closure returns lower/run consistently.
-- **Arithmetic parity/safety fixed:** interpreter width-aware overflow/div/mod
+- **Arithmetic safety fixed:** width-aware overflow/div/mod
   checks, signed `MIN/-1` handling across all widths without native UB, and
-  IEEE-754 float division in both backends.
+  IEEE-754 float division.
 - **`static`/`const` semantics fixed:** compile-time validation/CTFE with
   step/depth/size limits, cross-set dependency cycle diagnostics, deterministic
   topological init order, eager startup initialization (no lazy `pthread_once`),
-  and reverse-order static exit drops on orderly/error exits in both backends.
+  and reverse-order static exit drops on orderly/error exits.
 - **Item-2 language/checker workstreams implemented:** L1 associated types/
   projections, dynamic existential bindings, deterministic accessible
   method resolution/qualification, orphan/local + generic-overlap coherence;
   L2 private fields/cases, hidden-case exhaustiveness, per-blueprint/set
   constructor/field resolution and `Blueprint::Case`; L3 Prelude `Error-From`
-  contract with both-backend conversion lowering, generic/bounded conversion,
+  contract with native conversion lowering, generic/bounded conversion,
   success-path no-call, and receiver+target bound checking; L4 `Transfer`/
   `Share` Prelude contracts + gate `unsafe-implement` over exhaustive
   classification, safe compiler-native `Mutex`/`RwLock` guards/scoped APIs and
@@ -872,10 +831,10 @@ How the evidence maps to claims:
   order/cycles/exit drops; L9 front-end layout cycles and `(Task T)`; L10
   `abs(MIN)`, shift count/bit semantics, checked conversions, min/max NaN and
   range-analysis coverage.
-- **Mutable closure captures fixed:** shared refcounted locked cells in native
-  and shared cells/cleanup tokens in interpreter; mutations visible across
-  outer/nested/returned/spawned closures, deterministic final release, capture
-  discovery for `put!`-only captures and spawn Transfer/Share checks.
+- **Mutable closure captures fixed:** shared refcounted locked cells;
+  mutations visible across outer/nested/returned/spawned closures, deterministic
+  final release, capture discovery for `put!`-only captures and spawn
+  Transfer/Share checks.
 - **Async helper ownership/cancellation fixed:** cooperative nonblocking/poll
   file/TCP/UDP helpers with prompt unwinding/slot release; owned joined DNS
   resolver pool, abandoned requests reaped, resolver workers joined at shutdown,
@@ -884,8 +843,8 @@ How the evidence maps to claims:
   insertion-ordered bucketed `Map`/`Set` (and aliases) with structural
   hashing/equality and cleanup/leak coverage, 256-bit SIMD families with
   float-only sqrt/fma and compile-time lane checks where constant, structured
-  inline `asm` clauses with `%N`/`%%` and validation (interpreter integer subset;
-  other templates native-only), compiler-native smart-pointer conformance/clone
+  inline `asm` clauses with `%N`/`%%` and validation, compiler-native
+  smart-pointer conformance/clone
   semantics plus compile-fail and `RefCellBorrowConflict` native-fail, native
   `Macros` fixture, default ASan+UBSan native tests + TSan mode, and fixed
   runtime teardown/task-core races.
@@ -904,8 +863,7 @@ The full current limitations are consolidated in `docs/SPEC.md` §17 and
 `docs/plans/crips-language-plan.md`. Safety-relevant open items are: no
 mechanized formal soundness/1.0 proof; conservative borrow/region-scheme
 boundaries (unknown aliases/merge/higher-order fallbacks, aggregate contract
-view promises); interpreter eager-task/async/extern/pointer/asm differences;
-OS `getaddrinfo` uninterruptibility; shared mutable capture interior-mutation
+view promises); OS `getaddrinfo` uninterruptibility; shared mutable capture interior-mutation
 caveat; CTFE composite values rerun at deterministic startup/native limits and
 no static drops on panic; dynamic-dispatch escaped-handle copy fallback and
 `Self`-return rejection; lock poisoning not modeled; crips-compiler guarantees

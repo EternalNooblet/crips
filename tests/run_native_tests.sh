@@ -148,25 +148,19 @@ for f in tests/native_fail/*.crips; do
   if [ -f "$expected_file" ]; then
     IFS= read -r expected < "$expected_file" || true
   fi
-  for mode in native interp; do
-    echo -n "reject $name ($mode) ... "
-    if [ "$mode" = "native" ]; then
-      out="$("$CRIPS" run "$f" 2>&1)" && status=0 || status=$?
-    else
-      out="$("$CRIPS" run --interp "$f" 2>&1)" && status=0 || status=$?
-    fi
-    if [ "$status" -eq 0 ]; then
-      echo "FAILED (unexpected success)"
-      fail=$((fail + 1))
-    elif [ -n "$expected" ] && [[ "$out" != *"$expected"* ]]; then
-      echo "FAILED (missing expected diagnostic)"
-      printf '%s\n' "$out"
-      fail=$((fail + 1))
-    else
-      echo "ok"
-      pass=$((pass + 1))
-    fi
-  done
+  echo -n "reject $name (native) ... "
+  out="$("$CRIPS" run "$f" 2>&1)" && status=0 || status=$?
+  if [ "$status" -eq 0 ]; then
+    echo "FAILED (unexpected success)"
+    fail=$((fail + 1))
+  elif [ -n "$expected" ] && [[ "$out" != *"$expected"* ]]; then
+    echo "FAILED (missing expected diagnostic)"
+    printf '%s\n' "$out"
+    fail=$((fail + 1))
+  else
+    echo "ok"
+    pass=$((pass + 1))
+  fi
 done
 echo "native conformance: $pass passed, $fail failed"
 if [ "$fail" -ne 0 ]; then exit 1; fi
