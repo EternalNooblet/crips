@@ -1432,10 +1432,6 @@ button {
   padding: 7px 6px;
 }
 
-.interop-stack--right {
-  align-items: center;
-}
-
 .interop-hub {
   display: flex;
   flex-direction: column;
