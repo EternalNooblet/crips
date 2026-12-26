@@ -1,4 +1,4 @@
-/* crips.website — navigation, playground tabs, run replay, copy buttons */
+/* crips.website - navigation, playground tabs, run replay, copy buttons */
 (() => {
   "use strict";
 

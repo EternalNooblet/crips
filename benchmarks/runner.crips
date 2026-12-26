@@ -26,7 +26,6 @@
 
   (cane measure-blood ((name (view Text)) (crips_compile Int) (crips_run Int)
                        (crips_size Int) (crips_rss Int) (crips_ssize Int)) -> Bool
-    (let src (text-concat "benchmarks/blood/" name ".blood"))
     (let bin (text-concat "build/benchmarks/" name ".blood.bin"))
     (let ctimefile (text-concat "build/benchmarks/" name ".blood.ctime"))
     (let sizefile (text-concat "build/benchmarks/" name ".blood.size"))
@@ -35,7 +34,7 @@
     (let outfile (text-concat "build/benchmarks/" name ".blood.out"))
     (let stripbin (text-concat "build/benchmarks/" name ".blood.stripped.bin"))
     (let ssizefile (text-concat "build/benchmarks/" name ".blood.ssize"))
-    (let ccmd (text-concat "s=$(date +%s%N); blood build " src " -o " bin "; rc=$?; e=$(date +%s%N); echo $((e-s)) > " ctimefile "; exit $rc"))
+    (let ccmd (text-concat "s=$(date +%s%N); (cd benchmarks/blood && blood build " (text-concat name ".blood") " -o " (text-concat "../../" bin) "); rc=$?; e=$(date +%s%N); echo $((e-s)) > " ctimefile "; exit $rc"))
     (let crc (system ccmd))
     (if (not (== crc 0))
         (do
