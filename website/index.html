@@ -102,7 +102,6 @@
             </button>
           </div>
 
-          <p class="hero-footnote">One command to start.</p>
         </div>
 
         <!-- ───────────────────────────── Playground ───────────────────────────── -->
@@ -144,7 +143,7 @@
                   </span>
                   <span class="lang-tag">crips</span>
                 </div>
-                <pre class="code" aria-label="Example crips code, hello world"><code><span class="code-line">(<span class="t-kw">set</span> <span class="t-type">Hello</span></span><span class="code-line">  (<span class="t-kw">export</span> main)</span><span class="code-line">  (<span class="t-kw">cane</span> <span class="t-fn">main</span> () <span class="t-op">-&gt;</span> ()</span><span class="code-line">    (<span class="t-kw">let</span> name <span class="t-str">"world"</span>)</span><span class="code-line">    (<span class="t-kw">let</span> greeting (<span class="t-fn">format</span> <span class="t-str">"hello, <span class="t-interp">~a</span>!"</span> name))</span><span class="code-line">    (<span class="t-fn">println</span> greeting)))</span></code></pre>
+                <pre class="code" aria-label="Example crips code, hello world"><code><span class="code-line">(<span class="t-kw">set</span> <span class="t-type">Hello</span></span><span class="code-line">  (<span class="t-kw">export</span> main)</span><span class="code-line">  (<span class="t-kw">cane</span> <span class="t-fn">main</span> () <span class="t-op">-&gt;</span> ()</span><span class="code-line">    (<span class="t-fn">println</span> (<span class="t-fn">format</span> <span class="t-str">"hello crips <span class="t-interp">~a</span>"</span> (<span class="t-op">+</span> <span class="t-num">40</span> <span class="t-num">2</span>)))))</span></code></pre>
               </div>
               <div class="output-pane">
                 <div class="output-head">
@@ -153,7 +152,7 @@
                 </div>
                 <div class="output-body" data-output>
                   <span class="term-line term-cmd">$ crips run examples/hello.crips</span>
-                  <span class="term-line term-out">hello, world!</span>
+                  <span class="term-line term-out">hello crips 42</span>
                 </div>
                 <div class="output-foot">
                   <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>compiled in 79 ms</span>
@@ -392,7 +391,7 @@
                 <div class="panel-head"><span class="panel-title">~/app</span><span class="panel-meta">crips 1.0</span></div>
                 <div class="mini-term-body">
                   <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips check app.crips</span><span class="mini-ok">✓ ok</span></div>
-                  <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips test app.crips</span><span class="mini-ok">✓ 1 passed</span></div>
+                  <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips run app.crips</span><span class="mini-ok">✓ ok</span></div>
                   <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips build app.crips</span><span class="mini-ok">✓ 7,456 B</span></div>
                 </div>
               </div>
