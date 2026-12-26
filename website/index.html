@@ -71,7 +71,7 @@
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <p class="hero-meta"><span>crips 1.0 in public beta</span><span>GPL-3.0</span></p>
+          <p class="hero-meta"><span>crips 0.1.0 in public beta</span><span>GPL-3.0</span></p>
 
           <h1 class="hero-title" id="hero-title">
             <span>Code like a</span>
@@ -143,7 +143,7 @@
                   </span>
                   <span class="lang-tag">crips</span>
                 </div>
-                <pre class="code" aria-label="Example crips code, hello world"><code><span class="code-line">(<span class="t-kw">set</span> <span class="t-type">Hello</span></span><span class="code-line">  (<span class="t-kw">export</span> main)</span><span class="code-line">  (<span class="t-kw">cane</span> <span class="t-fn">main</span> () <span class="t-op">-&gt;</span> ()</span><span class="code-line">    (<span class="t-fn">println</span> (<span class="t-fn">format</span> <span class="t-str">"hello crips <span class="t-interp">~a</span>"</span> (<span class="t-op">+</span> <span class="t-num">40</span> <span class="t-num">2</span>)))))</span></code></pre>
+                <pre class="code" aria-label="Example crips code, hello world"><code><span class="code-line">(<span class="t-kw">set</span> <span class="t-type">Hello</span></span><span class="code-line">  (<span class="t-kw">export</span> main)</span><span class="code-line">  (<span class="t-kw">cane</span> <span class="t-fn">main</span> () <span class="t-op">-&gt;</span> ()</span><span class="code-line">    (<span class="t-fn">println</span> <span class="t-str">"hello, world!"</span>)))</span></code></pre>
               </div>
               <div class="output-pane">
                 <div class="output-head">
@@ -152,7 +152,7 @@
                 </div>
                 <div class="output-body" data-output>
                   <span class="term-line term-cmd">$ crips run examples/hello.crips</span>
-                  <span class="term-line term-out">hello crips 42</span>
+                  <span class="term-line term-out">hello, world!</span>
                 </div>
                 <div class="output-foot">
                   <span class="foot-ok"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>compiled in 79 ms</span>
@@ -228,13 +228,13 @@
         <h2 class="sr-only" id="metrics-title">crips in numbers</h2>
         <div class="metrics-grid">
           <div class="metric">
-            <div class="metric-value">1.364<span class="metric-unit">×</span></div>
+            <div class="metric-value">1.144<span class="metric-unit">×</span></div>
             <div class="metric-label">Faster than Blood</div>
-            <p class="metric-desc">1.258× faster than Rust</p>
+            <p class="metric-desc">1.2× faster than Rust</p>
             <div class="metric-graph metric-graph--time" aria-hidden="true">
               <div class="metric-graph-row">
                 <span class="metric-graph-name">crips</span>
-                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 73.3%"></span></span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 87.4%"></span></span>
               </div>
               <div class="metric-graph-row">
                 <span class="metric-graph-name">blood</span>
@@ -244,13 +244,13 @@
             </div>
           </div>
           <div class="metric">
-            <div class="metric-value">10.75<span class="metric-unit">×</span></div>
+            <div class="metric-value">5.33<span class="metric-unit">×</span></div>
             <div class="metric-label">Smaller binaries than Blood</div>
-            <p class="metric-desc">35.80× smaller than Rust</p>
+            <p class="metric-desc">200× smaller than Rust</p>
             <div class="metric-graph metric-graph--size" aria-hidden="true">
               <div class="metric-graph-row">
                 <span class="metric-graph-name">crips</span>
-                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 9.3%"></span></span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 18.8%"></span></span>
               </div>
               <div class="metric-graph-row">
                 <span class="metric-graph-name">blood</span>
@@ -260,13 +260,13 @@
             </div>
           </div>
           <div class="metric">
-            <div class="metric-value">7.74<span class="metric-unit">×</span></div>
+            <div class="metric-value">3.44<span class="metric-unit">×</span></div>
             <div class="metric-label">Faster compiles than Blood</div>
-            <p class="metric-desc">18.16× faster than Rust</p>
+            <p class="metric-desc">8× faster than Rust</p>
             <div class="metric-graph metric-graph--time" aria-hidden="true">
               <div class="metric-graph-row">
                 <span class="metric-graph-name">crips</span>
-                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 12.9%"></span></span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 29.1%"></span></span>
               </div>
               <div class="metric-graph-row">
                 <span class="metric-graph-name">blood</span>
@@ -276,13 +276,13 @@
             </div>
           </div>
           <div class="metric">
-            <div class="metric-value">61<span class="metric-unit">×</span></div>
+            <div class="metric-value">90<span class="metric-unit">×</span></div>
             <div class="metric-label">Smaller compiler than Blood</div>
-            <p class="metric-desc">Blood is 52+192 MB</p>
+            <p class="metric-desc">Blood is 52+196 MB</p>
             <div class="metric-graph metric-graph--size" aria-hidden="true">
               <div class="metric-graph-row">
                 <span class="metric-graph-name">crips</span>
-                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 1.6%"></span></span>
+                <span class="metric-graph-track"><span class="metric-graph-fill" style="width: 1.1%"></span></span>
               </div>
               <div class="metric-graph-row">
                 <span class="metric-graph-name">blood</span>
@@ -314,22 +314,22 @@
             </div>
             <div class="feature-visual">
               <div class="panel bench-panel" aria-hidden="true">
-                <div class="panel-head"><span class="panel-title">Five-workload geomean</span><span class="panel-meta">relative speed · median of 7 runs</span></div>
+                <div class="panel-head"><span class="panel-title">Four-workload geomean</span><span class="panel-meta">relative speed · median of 7 runs</span></div>
                 <div class="bench-list">
                   <div class="bench-row bench-row--top">
                     <div class="bench-label"><span class="bench-name">crips</span><span class="bench-val">1.00×</span></div>
                     <div class="bench-track"><span class="bench-fill" style="width: 100%"></span></div>
                   </div>
                   <div class="bench-row">
-                    <div class="bench-label"><span class="bench-name">rust</span><span class="bench-val">0.80×</span></div>
-                    <div class="bench-track"><span class="bench-fill" style="width: 79.5%"></span></div>
+                    <div class="bench-label"><span class="bench-name">rust</span><span class="bench-val">0.83×</span></div>
+                    <div class="bench-track"><span class="bench-fill" style="width: 83.3%"></span></div>
                   </div>
                   <div class="bench-row">
-                    <div class="bench-label"><span class="bench-name">blood</span><span class="bench-val">0.73×</span></div>
-                    <div class="bench-track"><span class="bench-fill bench-fill--blood" style="width: 73.3%"></span></div>
+                    <div class="bench-label"><span class="bench-name">blood</span><span class="bench-val">0.87×</span></div>
+                    <div class="bench-track"><span class="bench-fill bench-fill--blood" style="width: 87.4%"></span></div>
                   </div>
                 </div>
-                <div class="panel-foot"><span class="panel-badge">1.364× vs Blood</span><span>1.258× vs Rust · matching checksums</span></div>
+                <div class="panel-foot"><span class="panel-badge">1.144× vs Blood</span><span>1.201× vs Rust · matching checksums</span></div>
               </div>
             </div>
           </article>
@@ -388,7 +388,7 @@
             </div>
             <div class="feature-visual">
               <div class="panel mini-term" aria-hidden="true">
-                <div class="panel-head"><span class="panel-title">~/app</span><span class="panel-meta">crips 1.0</span></div>
+                <div class="panel-head"><span class="panel-title">~/app</span><span class="panel-meta">crips 0.1.0</span></div>
                 <div class="mini-term-body">
                   <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips check app.crips</span><span class="mini-ok">✓ ok</span></div>
                   <div class="mini-row"><span class="mini-prompt">$</span><span class="mini-cmd">crips run app.crips</span><span class="mini-ok">✓ ok</span></div>
@@ -430,14 +430,14 @@
             <div class="feature-index" aria-hidden="true">06</div>
             <div class="feature-copy">
               <h3>Seamless interop</h3>
-              <p>Bring your existing stack with you. Call C directly through native C-ABI externs, keep unsafe code behind explicit unsafe canes and blocks, and build with the same clang toolchain.</p>
+              <p>Call native runtime primitives through extern declarations, wrap low-level calls in explicit unsafe blocks, and link native Crips objects and shared libraries. Programs compile directly to ELF64 or PE64 with no C toolchain or C runtime.</p>
             </div>
             <div class="feature-visual">
               <div class="panel interop-panel" aria-hidden="true">
                 <div class="interop-stack">
-                  <span class="stack-chip">C libraries</span>
-                  <span class="stack-chip">C ABI</span>
+                  <span class="stack-chip">Native primitives</span>
                   <span class="stack-chip">Unsafe blocks</span>
+                  <span class="stack-chip">Crips libraries</span>
                 </div>
                 <svg class="interop-wires" viewBox="0 0 80 150" preserveAspectRatio="none">
                   <path d="M0 25C40 25 40 75 80 75"/>
@@ -452,7 +452,7 @@
                   <path d="M0 75H80"/>
                 </svg>
                 <div class="interop-stack interop-stack--right">
-                  <span class="stack-chip">Your stack</span>
+                  <span class="stack-chip">ELF64 / PE64</span>
                 </div>
               </div>
             </div>
@@ -527,9 +527,9 @@
                   <div class="cmd-row">
                     <span class="cmd-line">
                       <span class="cmd-prompt" aria-hidden="true">$</span>
-                      <code>crips run hello.crips</code>
+                      <code>./hello</code>
                     </span>
-                    <button class="copy-btn copy-btn--icon" type="button" data-copy="crips run hello.crips" aria-label="Copy run command" title="Copy command">
+                    <button class="copy-btn copy-btn--icon" type="button" data-copy="./hello" aria-label="Copy run command" title="Copy command">
                       <span class="copy-icons" aria-hidden="true">
                         <svg class="icon icon-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10.5v-5a2 2 0 0 1 2-2h5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                         <svg class="icon icon-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -539,8 +539,6 @@
                 </div>
 
                 <div class="term-result">
-                  <span class="term-result-line"><span class="term-ok">✓</span> built in 79 ms</span>
-                  <span class="term-result-line"><span class="term-ok">✓</span> ran in 79 ms · 0 warnings</span>
                   <span class="term-result-out">hello, world!</span>
                   <span class="term-cmd-line" aria-hidden="true"><span class="cmd-prompt">❯</span><span class="term-cursor"></span></span>
                 </div>
@@ -556,7 +554,7 @@
       <div class="container">
         <div class="cta-panel">
           <div class="cta-content">
-            <p class="cta-label">crips 1.0 · public beta</p>
+            <p class="cta-label">crips 0.1.0 · public beta</p>
             <h2 id="closing-title">Ready to write<br>something gangsta?</h2>
             <p class="cta-text">Join the public beta and ship your next idea at native speed. It takes less than a minute to start.</p>
             <div class="cta-actions">

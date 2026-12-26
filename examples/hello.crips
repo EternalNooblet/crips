@@ -1,4 +1,4 @@
 (set Hello
   (export main)
   (cane main () -> ()
-    (println (format "hello crips ~a" (+ 40 2)))))
+    (println "hello, world!")))

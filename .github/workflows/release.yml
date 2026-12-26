@@ -23,7 +23,7 @@ jobs:
           mkdir -p "$smoke"
           cp build/crips "$smoke/crips"
           cp examples/hello.crips "$smoke/hello.crips"
-          (cd "$smoke" && ./crips run hello.crips | grep -qx 'hello crips 42')
+          (cd "$smoke" && ./crips run hello.crips | grep -qx 'hello, world!')
 
       - name: Package
         run: |
