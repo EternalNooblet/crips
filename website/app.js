@@ -2725,7 +2725,7 @@ void main() {
   /* ─── Pretext-style glyph swarm on feature paragraphs ─────────────── */
   const initGlyphSwarm = () => {
     if (reducedMotion.matches) return;
-    const paragraphs = $$(".feature-copy p");
+    const paragraphs = $$(".feature-copy p, .section-head > p:nth-child(3)");
     if (!paragraphs.length) return;
 
     const makeGlyphs = (p) => {
