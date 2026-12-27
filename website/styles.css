@@ -93,6 +93,12 @@
   --dither-red: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='2' height='2' fill='%23c47a80'/%3E%3Crect x='2' y='2' width='2' height='2' fill='%23c47a80'/%3E%3C/svg%3E");
   --dither-grey: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='2' height='2' fill='%237a8aa3'/%3E%3Crect x='2' y='2' width='2' height='2' fill='%237a8aa3'/%3E%3C/svg%3E");
   --chart-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect x='9' y='0' width='1' height='10' fill='%23344055'/%3E%3C/svg%3E");
+  --blueprint-bg-color: #04121f;
+  --blueprint-gradient:
+    radial-gradient(ellipse 68% 90% at 12% -10%, rgba(13, 110, 253, 0.2), transparent 62%),
+    radial-gradient(ellipse 52% 80% at 78% 8%, rgba(56, 232, 255, 0.1), transparent 60%),
+    radial-gradient(ellipse 64% 86% at 54% 118%, rgba(155, 140, 255, 0.12), transparent 62%),
+    radial-gradient(ellipse 48% 60% at 104% 88%, rgba(10, 42, 74, 0.85), transparent 72%);
 }
 
 /* ─── Reset / base ──────────────────────────────────────────────────── */
@@ -1441,8 +1447,9 @@ button {
   max-width: 44ch;
   margin-top: 14px;
   color: var(--text-soft);
-  font-size: 15.5px;
-  line-height: 1.68;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.66;
 }
 
 .feature-visual {
@@ -1651,7 +1658,7 @@ button {
 }
 
 .snippet-panel:hover .snippet-code {
-  background: #070c15;
+  background-color: rgba(7, 12, 21, 0.35);
 }
 
 .js .feature-row .snippet-panel {
@@ -2605,25 +2612,7 @@ button {
 /* Metrics ledger: dither fills + tick rulers + pointer hairline */
 .metrics-grid {
   position: relative;
-  background-color: var(--bg-alt);
-}
-
-.metrics-grid::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: var(--mx, 50%);
-  z-index: 2;
-  width: 1px;
-  background: var(--blue-line);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-out);
-}
-
-.metrics-grid:hover::after {
-  opacity: 1;
+  background-color: transparent;
 }
 
 .metric {
@@ -3174,7 +3163,7 @@ button {
   border-bottom-color: var(--border-strong);
 }
 
-.cta-tubes {
+.closing-voronoi {
   position: absolute;
   inset: 0;
   z-index: 0;
@@ -3232,16 +3221,67 @@ button {
 }
 
 /* Muted Neat "blueprint" gradient backdrop */
-.site-footer {
-  border-top: 1px solid var(--border);
-  background-color: #04121f;
-  background-image:
-    radial-gradient(ellipse 68% 90% at 12% -10%, rgba(13, 110, 253, 0.2), transparent 62%),
-    radial-gradient(ellipse 52% 80% at 78% 8%, rgba(56, 232, 255, 0.1), transparent 60%),
-    radial-gradient(ellipse 64% 86% at 54% 118%, rgba(155, 140, 255, 0.12), transparent 62%),
-    radial-gradient(ellipse 48% 60% at 104% 88%, rgba(10, 42, 74, 0.85), transparent 72%);
+.metrics-section,
+.site-footer,
+.panel,
+.quickstart-term {
+  background-color: var(--blueprint-bg-color);
+  background-image: var(--blueprint-gradient);
   background-repeat: no-repeat;
   background-size: 100% 100%;
+}
+
+.quickstart-term {
+  border-radius: var(--radius-lg);
+}
+
+.quickstart-term .term-shell,
+.quickstart-term .term-top,
+.quickstart-term .term-body {
+  background-color: transparent;
+}
+
+.quickstart-term .cmd-row {
+  background-color: rgba(6, 10, 17, 0.42);
+}
+
+.quickstart-term .cmd-row:hover {
+  background-color: rgba(8, 14, 24, 0.58);
+}
+
+.panel .panel-head,
+.panel .panel-foot,
+.panel .snippet-code,
+.panel .mini-term-body,
+.panel .safe-list,
+.panel .bench-list {
+  background-color: transparent;
+}
+
+.bench-panel,
+.safe-panel {
+  padding: 2px 18px 16px;
+}
+
+.site-footer {
+  position: relative;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+}
+
+.footer-neon {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.site-footer > .container {
+  position: relative;
+  z-index: 1;
 }
 
 .footer-col a {
@@ -3264,6 +3304,44 @@ button {
 .footer-col a:hover::after,
 .footer-col a:focus-visible::after {
   transform: scaleX(1);
+}
+
+/* CLI spinner shapes on feature indexes */
+.feature-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 26px;
+  border: 1px solid var(--blue-line);
+  border-radius: 2px;
+  background: var(--blue-soft);
+  color: var(--blue-bright);
+  font-family: var(--font-mono);
+  font-size: 17px;
+  line-height: 1;
+  white-space: pre;
+}
+
+.feature-spinner::before {
+  content: attr(data-frame);
+  display: block;
+}
+
+/* Pretext-style per-glyph spring swarm on feature paragraphs */
+.feature-copy p .glyph-word {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.feature-copy p .glyph {
+  display: inline-block;
+  color: hsl(calc((var(--glyph-hue, 210) + var(--glyph-offset, 0)) * 1deg) 78% 72%);
+  transform-origin: 50% 55%;
+}
+
+.feature-copy p.is-swarming .glyph {
+  will-change: transform;
 }
 
 /* GSAP-style split + masked + scrambled hero title */
@@ -3786,7 +3864,7 @@ html.is-hidden-tab *::after {
   }
 
   .feature-copy p {
-    font-size: 15px;
+    font-size: 16px;
   }
 
   .flow-panel {
@@ -3884,6 +3962,11 @@ html.is-hidden-tab *::after {
   .feature-index {
     padding-top: 0;
     font-size: 2.1rem;
+  }
+
+  .bench-panel,
+  .safe-panel {
+    padding: 2px 12px 14px;
   }
 
   .feature-visual {
@@ -4149,6 +4232,11 @@ html.is-hidden-tab *::after {
   .title-char {
     animation: none !important;
     opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .feature-copy p .glyph {
+    color: var(--text-soft) !important;
     transform: none !important;
   }
 

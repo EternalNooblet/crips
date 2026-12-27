@@ -809,20 +809,6 @@ void main() {
   }
   updateScrollFades();
 
-  /* ─── Metrics pointer hairline ────────────────────────────────────── */
-  const metricsGrid = $(".metrics-grid");
-  if (metricsGrid) {
-    metricsGrid.addEventListener(
-      "pointermove",
-      (event) => {
-        const rect = metricsGrid.getBoundingClientRect();
-        const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
-        metricsGrid.style.setProperty("--mx", `${x}px`);
-      },
-      { passive: true }
-    );
-  }
-
   /* ─── Hero fallback dither field ──────────────────────────────────── */
   const initHeroDither = (canvas) => {
     const hero = $(".hero");
@@ -2132,12 +2118,12 @@ void main() {
 
   };
 
-  /* ─── Closing neon-tube cursor field ──────────────────────────────── */
-  const initCtaTubes = () => {
-    const section = $(".closing");
-    const canvas = $("[data-cta-tubes]");
+  /* ─── Footer neon-tube cursor field ───────────────────────────────── */
+  const initFooterNeon = () => {
+    const section = $(".site-footer");
+    const canvas = $("[data-footer-neon]");
     if (!section || !canvas || !canvas.getContext) return;
-    const ctx = canvas.getContext("2d", { alpha: false });
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return;
 
     const tubeDefs = [
@@ -2201,8 +2187,7 @@ void main() {
       canvas.width = bw;
       canvas.height = bh;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = "#05070c";
-      ctx.fillRect(0, 0, width, height);
+      ctx.clearRect(0, 0, width, height);
       seedTrail(performance.now() + 1400);
     };
 
@@ -2222,13 +2207,12 @@ void main() {
 
     const render = (now, animate) => {
       if (animate) {
-        ctx.globalCompositeOperation = "source-over";
-        ctx.fillStyle = "rgba(5, 7, 12, 0.26)";
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
         ctx.fillRect(0, 0, width, height);
       } else {
         ctx.globalCompositeOperation = "source-over";
-        ctx.fillStyle = "#05070c";
-        ctx.fillRect(0, 0, width, height);
+        ctx.clearRect(0, 0, width, height);
       }
       const target = pointerActive ? pointer : getIdle(now);
       const scale = clamp(width / 1100, 0.65, 1.15);
@@ -2335,6 +2319,733 @@ void main() {
 
   };
 
+  /* ─── Closing Voronoi stained-glass field ─────────────────────────── */
+  const initVoronoiGlass = () => {
+    const section = $(".closing");
+    const canvas = $("[data-voronoi-field]");
+    if (!section || !canvas || !canvas.getContext) return;
+    const ctx = canvas.getContext("2d", { alpha: true });
+    if (!ctx) return;
+
+    const palette = [
+      { hue: 0.58, sat: 0.8 },
+      { hue: 0.51, sat: 0.82 },
+      { hue: 0.66, sat: 0.78 },
+      { hue: 0.74, sat: 0.72 },
+      { hue: 0.43, sat: 0.72 },
+      { hue: 0.88, sat: 0.72 },
+      { hue: 0.1, sat: 0.68 },
+    ];
+    let width = 1;
+    let height = 1;
+    let scale = 1;
+    let points = [];
+    let rafId = 0;
+    let lastTs = 0;
+    let active = false;
+    let time = 0;
+    let pulse = 0;
+    const pointerState = { x: 0, y: 0, active: false };
+
+    const makePoint = (x, y) => {
+      const entry = palette[Math.floor(Math.random() * palette.length)];
+      const hue = entry.hue + (Math.random() - 0.5) * 0.05;
+      const rgb = hsvToRgb(hue, entry.sat + Math.random() * 0.14, 0.72 + Math.random() * 0.22).map((v) => Math.round(v * 255));
+      const speed = 5 + Math.random() * 10;
+      const angle = Math.random() * Math.PI * 2;
+      return {
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        rgb,
+        phase: Math.random() * Math.PI * 2,
+      };
+    };
+
+    const seed = () => {
+      const count = clamp(Math.round((width * height) / 11000), 22, 64);
+      points = [];
+      for (let i = 0; i < count; i++) {
+        points.push(makePoint(Math.random() * width, Math.random() * height));
+      }
+    };
+
+    const clipHalfPlane = (poly, nx, ny, mx, my) => {
+      if (!poly.length) return poly;
+      const out = [];
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        const da = (a.x - mx) * nx + (a.y - my) * ny;
+        const db = (b.x - mx) * nx + (b.y - my) * ny;
+        const insideA = da <= 0;
+        const insideB = db <= 0;
+        if (insideA) out.push(a);
+        if (insideA !== insideB) {
+          const t = da / (da - db);
+          out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+        }
+      }
+      return out;
+    };
+
+    const computeCell = (index) => {
+      const p = points[index];
+      let poly = [
+        { x: -40, y: -40 },
+        { x: width + 40, y: -40 },
+        { x: width + 40, y: height + 40 },
+        { x: -40, y: height + 40 },
+      ];
+      for (let j = 0; j < points.length; j++) {
+        if (j === index) continue;
+        const q = points[j];
+        const nx = q.x - p.x;
+        const ny = q.y - p.y;
+        if (nx * nx + ny * ny < 0.01) continue;
+        poly = clipHalfPlane(poly, nx, ny, (p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
+        if (poly.length < 3) break;
+      }
+      return poly;
+    };
+
+    const render = (dt) => {
+      if (dt > 0) {
+        time += dt;
+        for (const p of points) {
+          if (pointerState.active) {
+            const dx = p.x - pointerState.x;
+            const dy = p.y - pointerState.y;
+            const d = Math.hypot(dx, dy) || 1;
+            if (d < 150) {
+              const force = (1 - d / 150) * 34;
+              p.vx += (dx / d) * force * dt;
+              p.vy += (dy / d) * force * dt;
+            }
+          }
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          const drag = Math.pow(0.996, dt * 60);
+          p.vx *= drag;
+          p.vy *= drag;
+          if (Math.hypot(p.vx, p.vy) < 5) {
+            const angle = Math.random() * Math.PI * 2;
+            p.vx = Math.cos(angle) * 10;
+            p.vy = Math.sin(angle) * 10;
+          }
+          if (p.x < -20) p.x = width + 20;
+          else if (p.x > width + 20) p.x = -20;
+          if (p.y < -20) p.y = height + 20;
+          else if (p.y > height + 20) p.y = -20;
+        }
+        pulse = Math.max(0, pulse - dt * 1.6);
+      }
+
+      ctx.clearRect(0, 0, width, height);
+      const cells = points.map((_, index) => computeCell(index));
+      const lightX = pointerState.active ? pointerState.x : width * (0.68 + 0.12 * Math.sin(time * 0.35));
+      const lightY = pointerState.active ? pointerState.y : height * (0.48 + 0.16 * Math.cos(time * 0.28));
+      const lightRadius = Math.max(width, height) * 0.65;
+
+      for (let i = 0; i < cells.length; i++) {
+        const poly = cells[i];
+        if (poly.length < 3) continue;
+        const p = points[i];
+        const [r, g, b] = p.rgb;
+        let cx = 0;
+        let cy = 0;
+        for (const v of poly) {
+          cx += v.x;
+          cy += v.y;
+        }
+        cx /= poly.length;
+        cy /= poly.length;
+        const light = Math.max(0, 1 - Math.hypot(cx - lightX, cy - lightY) / lightRadius);
+        const shimmer = 0.76 + 0.24 * Math.sin(time * 1.1 + p.phase);
+        const alpha = (0.12 + light * 0.2 + pulse * 0.06) * shimmer;
+
+        ctx.beginPath();
+        ctx.moveTo(poly[0].x, poly[0].y);
+        for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k].x, poly[k].y);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        ctx.fill();
+
+        const inner = poly.map((v) => ({
+          x: cx + (v.x - cx) * 0.72,
+          y: cy + (v.y - cy) * 0.72,
+        }));
+        ctx.beginPath();
+        ctx.moveTo(inner[0].x, inner[0].y);
+        for (let k = 1; k < inner.length; k++) ctx.lineTo(inner[k].x, inner[k].y);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(255, 255, 255, ${0.025 + light * 0.055})`;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(poly[0].x, poly[0].y);
+        for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k].x, poly[k].y);
+        ctx.closePath();
+        ctx.lineJoin = "round";
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = "rgba(4, 8, 15, 0.72)";
+        ctx.stroke();
+        ctx.lineWidth = 0.8;
+        ctx.strokeStyle = `rgba(${Math.min(255, r + 90)}, ${Math.min(255, g + 90)}, ${Math.min(255, b + 90)}, ${0.08 + light * 0.36})`;
+        ctx.stroke();
+      }
+
+      if (pulse > 0) {
+        ctx.beginPath();
+        ctx.arc(pointerState.x, pointerState.y, (1 - pulse) * 140 + 8, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(138, 180, 255, ${pulse * 0.35})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+    };
+
+    const resize = () => {
+      const rect = section.getBoundingClientRect();
+      width = Math.max(1, Math.round(rect.width));
+      height = Math.max(1, Math.round(rect.height));
+      const pixelBudget = 1400000;
+      const rawScale = Math.min(window.devicePixelRatio || 1, 1.5) * 0.85;
+      const budgetScale = Math.sqrt(pixelBudget / Math.max(1, width * height));
+      scale = Math.min(rawScale, budgetScale);
+      const bw = Math.max(2, Math.round(width * scale));
+      const bh = Math.max(2, Math.round(height * scale));
+      if (canvas.width === bw && canvas.height === bh && points.length) return;
+      canvas.width = bw;
+      canvas.height = bh;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      seed();
+      render(0);
+    };
+
+    const stop = () => {
+      if (!rafId) return;
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    };
+    const loop = (ts) => {
+      rafId = 0;
+      if (!active || reducedMotion.matches) return;
+      rafId = window.requestAnimationFrame(loop);
+      if (ts - lastTs < 32) return;
+      const dt = clamp((ts - lastTs) / 1000, 0.01, 0.05);
+      lastTs = ts;
+      render(dt);
+    };
+    const start = () => {
+      if (rafId || !active || reducedMotion.matches || document.hidden) return;
+      lastTs = 0;
+      rafId = window.requestAnimationFrame(loop);
+    };
+
+    section.addEventListener(
+      "pointermove",
+      (event) => {
+        if (reducedMotion.matches) return;
+        const rect = section.getBoundingClientRect();
+        pointerState.x = clamp(event.clientX - rect.left, 0, width);
+        pointerState.y = clamp(event.clientY - rect.top, 0, height);
+        pointerState.active = true;
+      },
+      { passive: true }
+    );
+    section.addEventListener("pointerleave", () => {
+      pointerState.active = false;
+    });
+    section.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (reducedMotion.matches) return;
+        if (event.target.closest("a, button")) return;
+        const rect = section.getBoundingClientRect();
+        pointerState.x = clamp(event.clientX - rect.left, 0, width);
+        pointerState.y = clamp(event.clientY - rect.top, 0, height);
+        pointerState.active = true;
+        pulse = 1;
+        for (const p of points) {
+          const dx = p.x - pointerState.x;
+          const dy = p.y - pointerState.y;
+          const d = Math.hypot(dx, dy) || 1;
+          if (d < 220) {
+            const force = (1 - d / 220) * 180;
+            p.vx += (dx / d) * force;
+            p.vy += (dy / d) * force;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    resize();
+    observeVisibility(section, (visible) => {
+      active = visible;
+      if (!visible) stop();
+      else if (reducedMotion.matches) render(0);
+      else start();
+    });
+    if ("ResizeObserver" in window) {
+      const observer = new ResizeObserver(() => {
+        resize();
+        if (reducedMotion.matches || !active) render(0);
+      });
+      observer.observe(section);
+    } else {
+      window.addEventListener("resize", resize);
+    }
+    reducedMotion.addEventListener?.("change", () => {
+      stop();
+      if (reducedMotion.matches) render(0);
+      else if (active) start();
+    });
+  };
+
+  /* ─── Feature index shape spinners (cli-spinners Shapes) ──────────── */
+  const initFeatureSpinners = () => {
+    const indexes = $$(".feature-index");
+    if (!indexes.length) return;
+    const shapeSpinners = [
+      { name: "star", interval: 70, frames: ["✶", "✸", "✹", "✺", "✹", "✷"] },
+      { name: "balloon", interval: 140, frames: [" ", ".", "o", "O", "@", "*", " "] },
+      { name: "balloon2", interval: 120, frames: [".", "o", "O", "°", "O", "o", "."] },
+      { name: "arc", interval: 100, frames: ["◜", "◠", "◝", "◞", "◡", "◟"] },
+      { name: "circle", interval: 120, frames: ["◡", "⊙", "◠"] },
+      { name: "circleQuarters", interval: 120, frames: ["◴", "◷", "◶", "◵"] },
+      { name: "circleHalves", interval: 50, frames: ["◐", "◓", "◑", "◒"] },
+      { name: "toggle", interval: 250, frames: ["⊶", "⊷"] },
+      { name: "toggle6", interval: 300, frames: ["ဝ", "၀"] },
+      { name: "toggle7", interval: 80, frames: ["⦾", "⦿"] },
+      { name: "toggle8", interval: 100, frames: ["◍", "◌"] },
+      { name: "toggle9", interval: 100, frames: ["◉", "◎"] },
+      { name: "toggle10", interval: 100, frames: ["㊂", "㊀", "㊁"] },
+      { name: "toggle11", interval: 50, frames: ["⧇", "⧆"] },
+      { name: "toggle12", interval: 120, frames: ["☗", "☖"] },
+      { name: "point", interval: 125, frames: ["∙∙∙", "●∙∙", "∙●∙", "∙∙●", "∙∙∙"] },
+    ];
+    const pool = shapeSpinners.slice();
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const entries = indexes.map((container, index) => {
+      const def = pool[index % pool.length];
+      const spinner = document.createElement("span");
+      spinner.className = "feature-spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      spinner.dataset.spinner = def.name;
+      spinner.dataset.frame = def.frames[0];
+      container.appendChild(spinner);
+      return { el: spinner, row: container.closest(".feature-row"), def, frameIndex: 0, last: 0 };
+    });
+    if (reducedMotion.matches) return;
+
+    let rafId = 0;
+    const visible = new Set();
+    const tick = (ts) => {
+      rafId = 0;
+      if (reducedMotion.matches || document.hidden) return;
+      let anyVisible = false;
+      for (const entry of entries) {
+        if (!entry.row || !visible.has(entry.row)) continue;
+        anyVisible = true;
+        if (!entry.last) entry.last = ts;
+        const elapsed = ts - entry.last;
+        if (elapsed >= entry.def.interval) {
+          const steps = Math.floor(elapsed / entry.def.interval);
+          entry.frameIndex = (entry.frameIndex + steps) % entry.def.frames.length;
+          entry.el.dataset.frame = entry.def.frames[entry.frameIndex];
+          entry.last += steps * entry.def.interval;
+        }
+      }
+      if (anyVisible) rafId = window.requestAnimationFrame(tick);
+    };
+    const start = () => {
+      if (rafId || reducedMotion.matches || document.hidden || !visible.size) return;
+      rafId = window.requestAnimationFrame(tick);
+    };
+    if ("IntersectionObserver" in window) {
+      const observer = new IntersectionObserver(
+        (records) => {
+          records.forEach((record) => {
+            if (record.isIntersecting) {
+              visible.add(record.target);
+              start();
+            } else {
+              visible.delete(record.target);
+            }
+          });
+        },
+        { threshold: 0 }
+      );
+      entries.forEach((entry) => {
+        if (entry.row) observer.observe(entry.row);
+      });
+    } else {
+      entries.forEach((entry) => {
+        if (entry.row) visible.add(entry.row);
+      });
+      start();
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        entries.forEach((entry) => {
+          entry.last = 0;
+        });
+        start();
+      }
+    });
+    reducedMotion.addEventListener?.("change", (event) => {
+      if (event.matches) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        entries.forEach((entry) => {
+          entry.frameIndex = 0;
+          entry.el.dataset.frame = entry.def.frames[0];
+        });
+      } else {
+        entries.forEach((entry) => {
+          entry.last = 0;
+        });
+        start();
+      }
+    });
+  };
+
+  /* ─── Pretext-style glyph swarm on feature paragraphs ─────────────── */
+  const initGlyphSwarm = () => {
+    if (reducedMotion.matches) return;
+    const paragraphs = $$(".feature-copy p");
+    if (!paragraphs.length) return;
+
+    const makeGlyphs = (p) => {
+      const text = p.textContent || "";
+      p.textContent = "";
+      const glyphs = [];
+      for (const part of text.split(/(\s+)/)) {
+        if (!part) continue;
+        if (/^\s+$/.test(part)) {
+          p.appendChild(document.createTextNode(part));
+          continue;
+        }
+        const word = document.createElement("span");
+        word.className = "glyph-word";
+        for (const ch of Array.from(part)) {
+          const span = document.createElement("span");
+          span.className = "glyph";
+          span.textContent = ch;
+          word.appendChild(span);
+          glyphs.push({ el: span, cx: 0, cy: 0, x: 0, y: 0, vx: 0, vy: 0, rot: 0, vr: 0 });
+        }
+        p.appendChild(word);
+      }
+      return glyphs;
+    };
+
+    const entries = paragraphs.map((p, entryIndex) => {
+      const glyphs = makeGlyphs(p);
+      glyphs.forEach((g, glyphIndex) => {
+        g.hueOffset = (glyphIndex / Math.max(1, glyphs.length)) * 105;
+        g.el.style.setProperty("--glyph-offset", g.hueOffset.toFixed(1));
+      });
+      return {
+        p,
+        glyphs,
+        entryIndex,
+        pointerActive: false,
+        px: 0,
+        py: 0,
+        entered: false,
+        active: false,
+      };
+    });
+
+    const resetGlyph = (g) => {
+      g.x = 0;
+      g.y = 0;
+      g.vx = 0;
+      g.vy = 0;
+      g.rot = 0;
+      g.vr = 0;
+      g.el.style.transform = "";
+    };
+
+    const measure = (entry) => {
+      if (entry.active) {
+        entry.glyphs.forEach(resetGlyph);
+      }
+      const rect = entry.p.getBoundingClientRect();
+      for (const g of entry.glyphs) {
+        const r = g.el.getBoundingClientRect();
+        g.cx = r.left - rect.left + r.width / 2;
+        g.cy = r.top - rect.top + r.height / 2;
+      }
+    };
+
+    const activeSet = new Set();
+    let rafId = 0;
+    let lastTs = 0;
+    const settleEntry = (entry) => {
+      entry.glyphs.forEach(resetGlyph);
+      entry.active = false;
+      entry.pointerActive = false;
+      entry.p.classList.remove("is-swarming");
+      activeSet.delete(entry);
+    };
+    const wake = (entry) => {
+      if (reducedMotion.matches) return;
+      entry.active = true;
+      entry.p.classList.add("is-swarming");
+      activeSet.add(entry);
+      if (!rafId) {
+        lastTs = 0;
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    const tick = (ts) => {
+      rafId = 0;
+      if (reducedMotion.matches) {
+        activeSet.forEach(settleEntry);
+        return;
+      }
+      const dt = Math.min(0.032, lastTs ? (ts - lastTs) / 1000 : 1 / 60);
+      lastTs = ts;
+      for (const entry of activeSet) {
+        let moving = false;
+        const stiffness = 150;
+        const damping = 15;
+        for (const g of entry.glyphs) {
+          if (entry.pointerActive) {
+            const dx = g.cx - entry.px;
+            const dy = g.cy - entry.py;
+            const dist = Math.hypot(dx, dy) || 1;
+            const radius = 105;
+            if (dist < radius) {
+              const force = (1 - dist / radius) * 1250;
+              g.vx += ((dx / dist) * force - (dy / dist) * force * 0.28) * dt;
+              g.vy += ((dy / dist) * force + (dx / dist) * force * 0.28) * dt;
+              g.vr += (Math.random() - 0.5) * 80 * dt;
+            }
+          }
+          g.vx += (-stiffness * g.x - damping * g.vx) * dt;
+          g.vy += (-stiffness * g.y - damping * g.vy) * dt;
+          g.vr += (-stiffness * 0.75 * g.rot - damping * 1.15 * g.vr) * dt;
+          g.x += g.vx * dt;
+          g.y += g.vy * dt;
+          g.rot += g.vr * dt;
+          const disp = Math.hypot(g.x, g.y);
+          if (disp > 34) {
+            const ratio = 34 / disp;
+            g.x *= ratio;
+            g.y *= ratio;
+          }
+          g.rot = clamp(g.rot, -28, 28);
+          if (
+            Math.abs(g.x) + Math.abs(g.y) + Math.abs(g.vx) + Math.abs(g.vy) +
+            Math.abs(g.rot) + Math.abs(g.vr) > 0.08
+          ) {
+            moving = true;
+          }
+          g.el.style.transform = `translate3d(${g.x.toFixed(2)}px, ${g.y.toFixed(2)}px, 0) rotate(${g.rot.toFixed(2)}deg)`;
+        }
+        if (!entry.pointerActive && !moving) settleEntry(entry);
+      }
+      if (activeSet.size) rafId = window.requestAnimationFrame(tick);
+      else lastTs = 0;
+    };
+
+    const burst = (entry, rect, clientX, clientY, strong) => {
+      if (reducedMotion.matches) return;
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      const radius = strong ? 170 : 105;
+      for (const g of entry.glyphs) {
+        const dx = g.cx - px;
+        const dy = g.cy - py;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist < radius) {
+          const force = (1 - dist / radius) * (strong ? 360 : 160);
+          g.vx += (dx / dist) * force + (Math.random() - 0.5) * force * 0.5;
+          g.vy += (dy / dist) * force + (Math.random() - 0.5) * force * 0.5;
+          g.vr += (Math.random() - 0.5) * force * 1.4;
+        }
+      }
+    };
+
+    entries.forEach((entry) => {
+      const p = entry.p;
+      p.addEventListener(
+        "pointermove",
+        (event) => {
+          if (reducedMotion.matches) return;
+          const rect = p.getBoundingClientRect();
+          entry.px = event.clientX - rect.left;
+          entry.py = event.clientY - rect.top;
+          entry.pointerActive = true;
+          entry.entered = true;
+          wake(entry);
+        },
+        { passive: true }
+      );
+      p.addEventListener("pointerleave", () => {
+        entry.pointerActive = false;
+        if (entry.active) wake(entry);
+      });
+      p.addEventListener(
+        "pointerdown",
+        (event) => {
+          if (reducedMotion.matches) return;
+          if (event.target.closest("a, button")) return;
+          const rect = p.getBoundingClientRect();
+          entry.px = event.clientX - rect.left;
+          entry.py = event.clientY - rect.top;
+          entry.pointerActive = true;
+          entry.entered = true;
+          burst(entry, rect, event.clientX, event.clientY, true);
+          wake(entry);
+        },
+        { passive: true }
+      );
+
+      if ("IntersectionObserver" in window) {
+        const observer = new IntersectionObserver(
+          (records) => {
+            records.forEach((record) => {
+              if (!record.isIntersecting || entry.entered || reducedMotion.matches) return;
+              entry.entered = true;
+              for (const g of entry.glyphs) {
+                const angle = Math.random() * Math.PI * 2;
+                const mag = 6 + Math.random() * 8;
+                g.x = Math.cos(angle) * mag;
+                g.y = Math.sin(angle) * mag * 0.7;
+                g.vx = (Math.random() - 0.5) * 45;
+                g.vy = (Math.random() - 0.5) * 45;
+                g.rot = (Math.random() - 0.5) * 8;
+                g.vr = (Math.random() - 0.5) * 55;
+              }
+              wake(entry);
+              observer.disconnect();
+            });
+          },
+          { threshold: 0.25 }
+        );
+        observer.observe(p);
+      } else {
+        entry.entered = true;
+      }
+
+      measure(entry);
+      if ("ResizeObserver" in window) {
+        let resizeTimer = 0;
+        const observer = new ResizeObserver(() => {
+          window.clearTimeout(resizeTimer);
+          resizeTimer = window.setTimeout(() => {
+            if (activeSet.has(entry)) settleEntry(entry);
+            measure(entry);
+          }, 80);
+        });
+        observer.observe(p);
+      }
+    });
+
+    const visibleParagraphs = new Set();
+    let colorRaf = 0;
+    let colorLast = 0;
+    let hueTime = 0;
+    const colorTick = (ts) => {
+      colorRaf = 0;
+      if (reducedMotion.matches || document.hidden || !visibleParagraphs.size) return;
+      if (ts - colorLast < 50) {
+        colorRaf = window.requestAnimationFrame(colorTick);
+        return;
+      }
+      const dt = Math.min(0.1, colorLast ? (ts - colorLast) / 1000 : 0.05);
+      colorLast = ts;
+      hueTime += dt;
+      for (const entry of visibleParagraphs) {
+        const baseHue = 205 + 30 * Math.sin(hueTime * 0.9 + entry.entryIndex * 0.9);
+        entry.p.style.setProperty("--glyph-hue", baseHue.toFixed(1));
+      }
+      colorRaf = window.requestAnimationFrame(colorTick);
+    };
+    const startColor = () => {
+      if (colorRaf || reducedMotion.matches || document.hidden || !visibleParagraphs.size) return;
+      colorLast = 0;
+      colorRaf = window.requestAnimationFrame(colorTick);
+    };
+    if ("IntersectionObserver" in window) {
+      const colorObserver = new IntersectionObserver(
+        (records) => {
+          records.forEach((record) => {
+            const entry = entries.find((item) => item.p === record.target);
+            if (!entry) return;
+            if (record.isIntersecting) {
+              visibleParagraphs.add(entry);
+              entry.p.style.setProperty("--glyph-hue", "205");
+              startColor();
+            } else {
+              visibleParagraphs.delete(entry);
+            }
+          });
+        },
+        { threshold: 0 }
+      );
+      entries.forEach((entry) => colorObserver.observe(entry.p));
+    } else {
+      entries.forEach((entry) => {
+        visibleParagraphs.add(entry);
+        entry.p.style.setProperty("--glyph-hue", "205");
+      });
+      startColor();
+    }
+
+    document.fonts?.ready
+      .then(() => {
+        entries.forEach((entry) => {
+          if (!entry.active) measure(entry);
+        });
+      })
+      .catch(() => {});
+    window.addEventListener("resize", () => {
+      entries.forEach((entry) => {
+        if (activeSet.has(entry)) settleEntry(entry);
+        measure(entry);
+      });
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (colorRaf) {
+          window.cancelAnimationFrame(colorRaf);
+          colorRaf = 0;
+        }
+      } else if (visibleParagraphs.size) {
+        startColor();
+      }
+    });
+    reducedMotion.addEventListener?.("change", (event) => {
+      if (!event.matches) return;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (colorRaf) {
+        window.cancelAnimationFrame(colorRaf);
+        colorRaf = 0;
+      }
+      entries.forEach(settleEntry);
+    });
+  };
+
   try {
     if (!initHeroFluid()) {
       const oldCanvas = $("[data-hero-field]");
@@ -2354,7 +3065,16 @@ void main() {
     initConstellationField();
   } catch {}
   try {
-    initCtaTubes();
+    initFooterNeon();
+  } catch {}
+  try {
+    initVoronoiGlass();
+  } catch {}
+  try {
+    initFeatureSpinners();
+  } catch {}
+  try {
+    initGlyphSwarm();
   } catch {}
 
   /* ─── Current year ────────────────────────────────────────────────── */
