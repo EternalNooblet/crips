@@ -92,8 +92,6 @@
   --dither-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='2' height='2' fill='%2360a5fa'/%3E%3Crect x='2' y='2' width='2' height='2' fill='%2360a5fa'/%3E%3C/svg%3E");
   --dither-red: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='2' height='2' fill='%23c47a80'/%3E%3Crect x='2' y='2' width='2' height='2' fill='%23c47a80'/%3E%3C/svg%3E");
   --dither-grey: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect width='2' height='2' fill='%237a8aa3'/%3E%3Crect x='2' y='2' width='2' height='2' fill='%237a8aa3'/%3E%3C/svg%3E");
-  --dot-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Crect x='1' y='1' width='2' height='2' fill='%2360a5fa' fill-opacity='.26'/%3E%3C/svg%3E");
-  --dot-grid-white: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Crect x='1' y='1' width='2' height='2' fill='%23ffffff' fill-opacity='.16'/%3E%3C/svg%3E");
   --chart-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Crect x='9' y='0' width='1' height='10' fill='%23344055'/%3E%3C/svg%3E");
 }
 
@@ -2585,8 +2583,6 @@ button {
 
 .editor-window .output-pane {
   background-color: #04080e;
-  background-image: var(--dot-grid);
-  background-size: 18px 18px;
 }
 
 .code-pane {
@@ -2610,8 +2606,6 @@ button {
 .metrics-grid {
   position: relative;
   background-color: var(--bg-alt);
-  background-image: var(--dot-grid);
-  background-size: 18px 18px;
 }
 
 .metrics-grid::after {
@@ -2693,46 +2687,51 @@ button {
   border-right-color: var(--red-muted);
 }
 
-/* Section backdrop textures */
-.language {
-  position: relative;
-  overflow: hidden;
+/* Section backdrops */
+.section.language {
+  padding-top: 0;
 }
 
-.language::before {
-  content: "";
-  position: absolute;
+.language {
+  position: relative;
+  isolation: isolate;
+  background: var(--bg);
+}
+
+.constellation-field {
+  position: sticky;
   top: 0;
-  right: 0;
-  width: min(46vw, 620px);
-  height: 380px;
-  background-image: var(--dot-grid);
-  background-size: 18px 18px;
-  opacity: 0.5;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100vh;
+  height: 100svh;
+  margin-bottom: -100vh;
+  margin-bottom: -100svh;
   pointer-events: none;
 }
 
 .language > .container {
   position: relative;
   z-index: 1;
+  padding-top: 104px;
 }
 
 .quickstart {
   position: relative;
   overflow: hidden;
+  background: var(--bg-alt);
 }
 
-.quickstart::before {
-  content: "";
+.quickstart-field {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: min(42vw, 520px);
-  height: 320px;
-  background-image: var(--dot-grid);
-  background-size: 18px 18px;
-  opacity: 0.45;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
+  opacity: 0.86;
 }
 
 .quickstart .container {
@@ -2988,8 +2987,6 @@ button {
 .mini-term-body {
   position: relative;
   padding-bottom: 26px;
-  background-image: var(--dot-grid);
-  background-size: 18px 18px;
 }
 
 .mini-term-body::after {
@@ -3021,8 +3018,6 @@ button {
   border-top-color: var(--border-strong);
   border-radius: 2px;
   background-color: var(--bg-alt);
-  background-image: var(--dot-grid);
-  background-size: 18px 18px;
   transition: border-color var(--dur-fast) var(--ease-out);
 }
 
@@ -3119,8 +3114,6 @@ button {
 
 .term-body {
   padding: 8px 20px 22px;
-  background-image: var(--dot-grid);
-  background-size: 18px 18px;
 }
 
 .step-head {
@@ -3174,21 +3167,26 @@ button {
   animation: copyPop 320ms var(--ease-out);
 }
 
-/* Closing blue moment */
+/* Closing neon-tube moment */
 .closing {
-  background-color: var(--blue);
-  border-top-color: var(--blue-strong);
-  border-bottom-color: var(--blue-strong);
+  background-color: #05070c;
+  border-top-color: var(--border-strong);
+  border-bottom-color: var(--border-strong);
 }
 
-.closing::before {
-  content: "";
+.cta-tubes {
   position: absolute;
   inset: 0;
-  background-image: var(--dot-grid-white);
-  background-size: 18px 18px;
-  opacity: 0.75;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
+}
+
+.closing .container {
+  position: relative;
+  z-index: 1;
 }
 
 .cta-panel {
@@ -3198,19 +3196,11 @@ button {
 }
 
 .cta-panel::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 20px;
-  width: 12px;
-  height: 12px;
-  border-left: 1px solid rgba(255, 255, 255, 0.55);
-  border-top: 1px solid rgba(255, 255, 255, 0.55);
-  pointer-events: none;
+  content: none;
 }
 
 .cta-panel::after {
-  opacity: 0.24;
+  content: none;
 }
 
 .cta-panel h2 {
@@ -3219,13 +3209,41 @@ button {
   letter-spacing: -0.055em;
 }
 
-.btn-dark:hover {
-  background: #fff;
-  border-color: #fff;
+.closing .btn-dark {
+  background: var(--blue);
+  border-color: var(--blue);
   color: #05070c;
 }
 
-/* Footer link underline */
+.closing .btn-dark:hover {
+  background: var(--blue-bright);
+  border-color: var(--blue-bright);
+  color: #05070c;
+}
+
+.closing .install--dark {
+  background: #090e17;
+  border-color: var(--border-strong);
+}
+
+.closing .install--dark:hover {
+  background: #0e1624;
+  border-color: var(--blue-line);
+}
+
+/* Muted Neat "blueprint" gradient backdrop */
+.site-footer {
+  border-top: 1px solid var(--border);
+  background-color: #04121f;
+  background-image:
+    radial-gradient(ellipse 68% 90% at 12% -10%, rgba(13, 110, 253, 0.2), transparent 62%),
+    radial-gradient(ellipse 52% 80% at 78% 8%, rgba(56, 232, 255, 0.1), transparent 60%),
+    radial-gradient(ellipse 64% 86% at 54% 118%, rgba(155, 140, 255, 0.12), transparent 62%),
+    radial-gradient(ellipse 48% 60% at 104% 88%, rgba(10, 42, 74, 0.85), transparent 72%);
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
+
 .footer-col a {
   position: relative;
 }
@@ -3246,6 +3264,76 @@ button {
 .footer-col a:hover::after,
 .footer-col a:focus-visible::after {
   transform: scaleX(1);
+}
+
+/* GSAP-style split + masked + scrambled hero title */
+.hero-title .title-line-mask {
+  display: block;
+  overflow: clip;
+  padding-block: 0.06em 0.14em;
+  margin-block: -0.06em -0.14em;
+}
+
+.hero-title .title-line {
+  display: block;
+}
+
+.hero-title .title-word {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.hero-title .title-char {
+  display: inline-block;
+  transform-origin: 50% 100%;
+  will-change: transform, opacity;
+}
+
+.js .hero-title.is-animating .title-char {
+  opacity: 0;
+  transform: translateY(112%) rotate(4deg);
+}
+
+.js .hero-title.is-playing .title-char {
+  animation: charRise 720ms var(--ease-out) both;
+  animation-delay: calc(var(--char-i, 0) * 24ms);
+}
+
+.title-char.is-scrambling {
+  color: var(--blue-bright);
+}
+
+/* Shiki Magic Move-style code morph overlay */
+.editor-window.is-morphing .tab-panel:not([hidden]) {
+  animation: none;
+}
+
+.editor-window.is-morphing .tab-panel:not([hidden]) .code {
+  opacity: 0;
+}
+
+.editor-window.is-morphing .output-pane {
+  animation: panelIn 220ms var(--ease-out) both;
+}
+
+.code-morph {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.code-morph-token {
+  position: absolute;
+  display: block;
+  font-family: var(--font-mono);
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: normal;
+  white-space: pre;
+  transform-origin: left top;
+  will-change: transform, opacity;
 }
 
 /* Pause new looping decorations when their exhibit is offscreen */
@@ -3340,6 +3428,17 @@ button {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes charRise {
+  from {
+    transform: translateY(112%) rotate(4deg);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0) rotate(0);
+    opacity: 1;
   }
 }
 
@@ -3483,6 +3582,10 @@ html.is-hidden-tab *::after {
 
   .section-head {
     margin-bottom: 50px;
+  }
+
+  .language > .container {
+    padding-top: 82px;
   }
 
   .section-head::before,
@@ -3740,6 +3843,10 @@ html.is-hidden-tab *::after {
 
   .section-head {
     margin-bottom: 42px;
+  }
+
+  .language > .container {
+    padding-top: 64px;
   }
 
   .section-head::before,
@@ -4037,5 +4144,19 @@ html.is-hidden-tab *::after {
 
   .copy-btn.is-copied {
     animation: none !important;
+  }
+
+  .title-char {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .code-morph {
+    display: none !important;
+  }
+
+  .editor-window.is-morphing .code {
+    opacity: 1 !important;
   }
 }
