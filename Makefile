@@ -9,7 +9,7 @@ TOOLS := build/crips-fmt build/crips-doc build/crips-prof build/crips-pkg build/
 APPS := build/apps/expr_compiler build/apps/sysutil build/apps/job_runner \
         build/apps/http_service build/apps/taskboard
 
-.PHONY: all test benchmarks tools apps docs fuzz fmt-check clean
+.PHONY: all test benchmarks tools apps docs-check fuzz fmt-check clean
 
 all: build/crips
 
@@ -59,14 +59,16 @@ build/apps/%: apps/%.crips build/crips
 	mkdir -p build/apps
 	./build/crips $< -o $@
 
-docs: build/crips-doc
-	./build/crips-doc -o docs/stdlib.md lib/*.crips
+docs-check: build/crips-doc
+	./build/crips-doc --check lib/*.crips
+	@test ! -e docs/stdlib.md || { echo "docs/stdlib.md must not exist; reference Markdown lives under docs/reference/"; exit 1; }
+	@test ! -e docs/reference/src || { echo "docs/reference/src must not exist; stdlib pages are maintained directly under docs/reference/stdlib/"; exit 1; }
 
 fmt-check: build/crips-fmt
 	@./build/crips-fmt --check lib/*.crips tools/*.crips apps/*.crips examples/*.crips > build/crips-fmt-check.log || { cat build/crips-fmt-check.log; exit 1; }
 	@echo "formatting check passed"
 
-test: build/test-harness
+test: build/test-harness docs-check
 	./build/test-harness ./build/crips
 
 benchmarks: build/bench-runner
