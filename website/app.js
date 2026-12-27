@@ -2725,30 +2725,43 @@ void main() {
   /* ─── Pretext-style glyph swarm on feature paragraphs ─────────────── */
   const initGlyphSwarm = () => {
     if (reducedMotion.matches) return;
-    const paragraphs = $$(".feature-copy p, .section-head > p:nth-child(3)");
+    const paragraphs = $$(".feature-copy p, .section-head > p:nth-child(3), .hero-sub");
     if (!paragraphs.length) return;
 
     const makeGlyphs = (p) => {
-      const text = p.textContent || "";
-      p.textContent = "";
       const glyphs = [];
-      for (const part of text.split(/(\s+)/)) {
-        if (!part) continue;
-        if (/^\s+$/.test(part)) {
-          p.appendChild(document.createTextNode(part));
-          continue;
+      const wrapText = (node) => {
+        const text = node.textContent || "";
+        const fragment = document.createDocumentFragment();
+        for (const part of text.split(/(\s+)/)) {
+          if (!part) continue;
+          if (/^\s+$/.test(part)) {
+            fragment.appendChild(document.createTextNode(part));
+            continue;
+          }
+          const word = document.createElement("span");
+          word.className = "glyph-word";
+          for (const ch of Array.from(part)) {
+            const span = document.createElement("span");
+            span.className = "glyph";
+            span.textContent = ch;
+            word.appendChild(span);
+            glyphs.push({ el: span, cx: 0, cy: 0, x: 0, y: 0, vx: 0, vy: 0, rot: 0, vr: 0 });
+          }
+          fragment.appendChild(word);
         }
-        const word = document.createElement("span");
-        word.className = "glyph-word";
-        for (const ch of Array.from(part)) {
-          const span = document.createElement("span");
-          span.className = "glyph";
-          span.textContent = ch;
-          word.appendChild(span);
-          glyphs.push({ el: span, cx: 0, cy: 0, x: 0, y: 0, vx: 0, vy: 0, rot: 0, vr: 0 });
+        if (node.parentNode) node.parentNode.replaceChild(fragment, node);
+      };
+      const walk = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          wrapText(node);
+          return;
         }
-        p.appendChild(word);
-      }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          Array.from(node.childNodes).forEach(walk);
+        }
+      };
+      Array.from(p.childNodes).forEach(walk);
       return glyphs;
     };
 

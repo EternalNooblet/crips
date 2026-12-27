@@ -732,7 +732,8 @@ button {
   margin-top: 26px;
   color: var(--text-soft);
   font-size: clamp(1.02rem, 1.25vw, 1.16rem);
-  line-height: 1.65;
+  font-weight: 500;
+  line-height: 1.66;
   letter-spacing: -0.008em;
 }
 
@@ -3335,20 +3336,23 @@ button {
 }
 
 .feature-copy p .glyph-word,
-.section-head > p:nth-child(3) .glyph-word {
+.section-head > p:nth-child(3) .glyph-word,
+.hero-sub .glyph-word {
   display: inline-block;
   white-space: nowrap;
 }
 
 .feature-copy p .glyph,
-.section-head > p:nth-child(3) .glyph {
+.section-head > p:nth-child(3) .glyph,
+.hero-sub .glyph {
   display: inline-block;
   color: hsl(calc((var(--glyph-hue, 210) + var(--glyph-offset, 0)) * 1deg) 78% 72%);
   transform-origin: 50% 55%;
 }
 
 .feature-copy p.is-swarming .glyph,
-.section-head > p:nth-child(3).is-swarming .glyph {
+.section-head > p:nth-child(3).is-swarming .glyph,
+.hero-sub.is-swarming .glyph {
   will-change: transform;
 }
 
@@ -4244,7 +4248,8 @@ html.is-hidden-tab *::after {
   }
 
   .feature-copy p .glyph,
-  .section-head > p:nth-child(3) .glyph {
+  .section-head > p:nth-child(3) .glyph,
+  .hero-sub .glyph {
     color: var(--text-soft) !important;
     transform: none !important;
   }
